@@ -1,0 +1,9 @@
+#!/bin/bash
+# Fails if any fighter login is on this Sprite. Prints paths only, never contents.
+bad=0
+for p in /etc/td/claude.env /home/{fighter,sprite}/.claude/.credentials.json /home/{fighter,sprite}/.codex/auth.json; do
+  [ -e "$p" ] && { echo "LOGIN PRESENT: $p"; bad=1; }
+done
+grep -rlIE 'sk-ant-|"refresh_token"|"access_token"|CLAUDE_CODE_OAUTH_TOKEN=|OPENAI_API_KEY=|fm2_[A-Za-z0-9]' /home /etc /srv /root /tmp /var/tmp /opt/td --exclude=td-check-clean 2>/dev/null | sed 's/^/TOKEN-LIKE TEXT: /' | grep . && bad=1
+[ $bad = 0 ] && echo "clean: no logins"
+exit $bad

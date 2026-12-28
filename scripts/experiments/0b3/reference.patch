@@ -1,0 +1,13 @@
+--- a/tabsplit/split.py
++++ b/tabsplit/split.py
+@@ -7,8 +7,8 @@
+         raise ValueError("people must be at least 1")
+     if total_cents < 0:
+         raise ValueError("total_cents must not be negative")
+-    share = total_cents // people
+-    return [share] * people
++    share, extra = divmod(total_cents, people)
++    return [share + 1] * extra + [share] * (people - extra)
+
+
+ def format_cents(cents: int) -> str:

@@ -1,0 +1,1 @@
+{"rules":[{"domain":"chatgpt.com","action":"allow"},{"domain":"auth.openai.com","action":"allow"}]}

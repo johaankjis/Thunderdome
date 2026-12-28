@@ -1,0 +1,17 @@
+#!/bin/bash
+# td-fight SECONDS COMMAND...: run as the fighter user. Can reach the network
+# (limited by the Sprite's policy) but not the Sprite's own control API.
+set -euo pipefail
+secs="$1"; shift
+ca=/.fly/run/egress; env=()
+if [ -e $ca/ca-bundle.pem ]; then
+  for v in SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE CODEX_CA_CERTIFICATE; do env+=(-E "$v=$ca/ca-bundle.pem"); done
+  env+=(-E "NODE_EXTRA_CA_CERTS=$ca/extra-ca.pem")
+fi
+[ -e /etc/td/claude.env ] && env+=(-p EnvironmentFile=/etc/td/claude.env)
+tty=--pipe; [ -t 0 ] && tty=--pty
+exec systemd-run --quiet $tty --wait --collect --uid=fighter "${env[@]}" \
+  -E HOME=/home/fighter -E PATH=/opt/td/venv/bin:/opt/s2-default/bin:/usr/bin:/bin -E TERM="${TERM:-dumb}" \
+  -p RuntimeMaxSec="$secs" -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectSystem=strict \
+  -p "ReadWritePaths=/home/fighter /srv/td/fight" -p "InaccessiblePaths=/.sprite /home/sprite" \
+  -p IPAddressDeny=198.18.0.1 --working-directory=/srv/td/fight/project /usr/bin/env "$@"

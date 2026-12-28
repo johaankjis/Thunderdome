@@ -1,0 +1,14 @@
+# Local tools, Fly login state, fight output
+/.tools/
+
+# Secrets
+.env
+.env.*
+auth.json
+.credentials.json
+
+# Python and Node
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Project-local Fly CLI. The binary, login and logs stay in the ignored .tools/ folder.
+d="$(cd "$(dirname "$0")/../../.." && pwd)/.tools"
+export FLY_CONFIG_DIR="$d/fly-config" FLY_NO_UPDATE_CHECK=1
+exec "$d/bin/flyctl" "$@"
