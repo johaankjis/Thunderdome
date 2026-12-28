@@ -19,31 +19,49 @@ Browser ──> td-ref (FastAPI, React, SQLite)
               └── td-fighter-b (tool 2)
 ```
 
-There is no spare Sprite for a template. Keep a `clean` checkpoint on each fighter and restore it before every fight.
+There is no spare Sprite for a template. Each fighter keeps two checkpoints:
+
+| Checkpoint | Contains | Restore it |
+| --- | --- | --- |
+| `grade` | Tools, dependencies and the original code. **No login** and no hidden tests | Before and after grading |
+| `fight` | The same, plus that tool's login. Private: never fork or share it | Before every fight |
+
+Take `grade` before signing in, and `fight` after. Install the dependencies for every planned bug before taking `grade`, because adding them later means signing in again.
 
 ## Security rules
 
 1. **The referee never runs fighter code.** It has the connectors, and any code on a Sprite can use the connectors that Sprite was granted. Treat a fix as text on `td-ref`.
 2. **Fighters get no connectors.** Limit every connector to the name prefix `td-ref`. Never use "Allow all sprites." Forks copy labels, so do not rely on labels here.
-3. **Fighters cannot reach GitHub or web search.** Otherwise they could find the real fix.
-4. **Each fighter holds only its own tool's login.** Sign in after the Sprites are separated, then take the `clean` checkpoint.
+3. **Fighters cannot reach GitHub or web search.** Otherwise they could find the real fix. Allow only the hosts the tool needs, and deny everything else. Web search can run on the model provider's servers, where our network rules cannot see it, so turn it off in each tool's admin settings too.
+4. **Each fighter holds only its own tool's login.** Sign in after the Sprites are separated, then take the `fight` checkpoint.
 5. **The public cannot start fights.** Starting, approving and deleting require Johaan's login.
 6. **Clean replays before saving.** Remove tokens, emails, home folder paths and login output.
+7. **Fighter code cannot reach Fly's control API.** By default, any program on a Sprite can use that API, even without admin rights, to restore or delete checkpoints. Run every tool and every test in a sandbox that blocks `/.sprite/api.sock` and `198.18.0.1`, as an unprivileged user.
+8. **No login is present while grading.** Deny all network access, restore `grade`, and check that no login exists before running a fix.
 
 ## One fight, step by step
 
 1. `td-ref` loads the bug and creates a fight record.
-2. Both fighters restore their `clean` checkpoint.
+2. Both fighters restore their `fight` checkpoint.
 3. Both receive the same code archive and bug report. The archive has no `.git` folder and no hidden tests.
 4. Dependencies are installed ahead of time, so install speed does not affect the result.
-5. Both tools start together with the same time limit.
+5. Both tools start together with the same time limit. Force stop anything still running at the limit, because a program can ignore a normal stop signal.
 6. Output streams back to `td-ref` as events and appears on screen.
 7. When a fighter finishes or runs out of time, `td-ref` collects its fix as a patch.
-8. **Grading happens on the fighter's own Sprite, after its tool has stopped:** restore `clean`, unpack the original code, apply the patch, add the hidden tests, run everything, return the results.
-9. Restore `clean` again, so the hidden tests are gone.
+8. **Grading happens on the fighter's own Sprite, after its tool has stopped:** deny all network access, restore `grade`, confirm no login is present, unpack the original code, apply the patch, add the hidden tests, run everything, return the results.
+9. Restore `grade` again, so the hidden tests are gone.
 10. `td-ref` calculates the score, writes the decision and updates the records.
 
 Grading output comes from a machine that ran untrusted code. Use a machine readable test report, check that the expected tests actually ran, and treat a missing or strange report as a failed grade.
+
+**Known grading limits**
+
+- The fix runs in the same process as the hidden tests, so a malicious fix could read them and fake a full pass. **Solve this before scoring real fights.** Until then, a person reads every patch.
+- A tool can read its own login. The output check finds plain tokens, not disguised ones.
+- A patch that adds a binary file is rejected.
+- Hidden tests for real fights must never be committed to this repository.
+
+A working example is in `scripts/experiments/0b3/`.
 
 ## Running the tools
 
@@ -201,3 +219,6 @@ scripts/          setup and bug import
 | Dec 28 | Grade on fighter Sprites | Keeps untrusted code away from connectors |
 | Dec 28 | Replay past bugs | Gives us a known right answer |
 | Dec 28 | Box and Pinecone are must have | They do real work and match partner prizes |
+| Dec 28 | Separate `grade` and `fight` checkpoints | Untrusted code never runs next to a login |
+| Dec 28 | Block Fly's control API for fighters and tests | It can restore or delete checkpoints |
+| Dec 28 | Johaan's machine controls the first experiment | The Free plan has no slot for `td-ref` yet |

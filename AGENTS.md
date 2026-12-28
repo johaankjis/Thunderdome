@@ -110,6 +110,20 @@ Then push with that same explicit refspec, without `--dry-run`. If something sli
 - The referee Sprite never runs code written by a fighter. See `docs/ARCHITECTURE.md`
 - Only Johaan can start a fight. The public gets replays
 
+### Keep everything inside this project
+
+Every agent, including delegated workers, must follow this. Tools, MCP servers, dependencies, scripts, settings and logins added for Thunderdome belong to this project only.
+
+- Put command line tools in `.tools/bin/`, which Git ignores. Run Fly through `scripts/experiments/0b3/tdfly`, which keeps its login and logs in `.tools/`. Never run `flyctl` directly, because it writes to the home folder
+- Use a Python virtual environment and Node packages inside the project
+- Use the coding tool's project level settings for MCP servers, such as `.mcp.json` for Claude Code
+- Keep logins separate from the machine's shared logins wherever the tool supports it
+- Never commit downloaded programs, virtual environments, caches, login state or raw fight output
+- Do not change global T3 settings, global MCP settings, shared skills, shared logins, container images or other projects
+- Do not use `sudo` or global installs on Johaan's machine. `sudo` inside a fighter Sprite is fine
+
+If a tool cannot work this way, stop and ask Johaan before making an exception.
+
 ## Rule 3: be honest in the product
 
 - Code decides who wins. A language model never picks a winner or changes a score
