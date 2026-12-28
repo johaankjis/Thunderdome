@@ -1,0 +1,203 @@
+# Architecture
+
+Facts about Fly.io here were checked on December 28, 2026. Items marked **TEST FIRST** are assumptions. Prove them before building on them.
+
+## The three Sprites
+
+Fly's Free plan allows three Sprites in total, running or not. We use all three.
+
+| Sprite | Job | Connectors | Outbound network |
+| --- | --- | --- | --- |
+| `td-ref` | Referee: API, website, database, scoring | Yes | Connector gateway and Fly API |
+| `td-fighter-a` | Runs one coding tool, then grades its fix | **None** | Only what that tool needs to reach its model |
+| `td-fighter-b` | Same as above | **None** | Same as above |
+
+```
+Browser ──> td-ref (FastAPI, React, SQLite)
+              ├── connector gateway ──> GitHub, Deepgram, others
+              ├── td-fighter-a (tool 1)
+              └── td-fighter-b (tool 2)
+```
+
+There is no spare Sprite for a template. Keep a `clean` checkpoint on each fighter and restore it before every fight.
+
+## Security rules
+
+1. **The referee never runs fighter code.** It has the connectors, and any code on a Sprite can use the connectors that Sprite was granted. Treat a fix as text on `td-ref`.
+2. **Fighters get no connectors.** Limit every connector to the name prefix `td-ref`. Never use "Allow all sprites." Forks copy labels, so do not rely on labels here.
+3. **Fighters cannot reach GitHub or web search.** Otherwise they could find the real fix.
+4. **Each fighter holds only its own tool's login.** Sign in after the Sprites are separated, then take the `clean` checkpoint.
+5. **The public cannot start fights.** Starting, approving and deleting require Johaan's login.
+6. **Clean replays before saving.** Remove tokens, emails, home folder paths and login output.
+
+## One fight, step by step
+
+1. `td-ref` loads the bug and creates a fight record.
+2. Both fighters restore their `clean` checkpoint.
+3. Both receive the same code archive and bug report. The archive has no `.git` folder and no hidden tests.
+4. Dependencies are installed ahead of time, so install speed does not affect the result.
+5. Both tools start together with the same time limit.
+6. Output streams back to `td-ref` as events and appears on screen.
+7. When a fighter finishes or runs out of time, `td-ref` collects its fix as a patch.
+8. **Grading happens on the fighter's own Sprite, after its tool has stopped:** restore `clean`, unpack the original code, apply the patch, add the hidden tests, run everything, return the results.
+9. Restore `clean` again, so the hidden tests are gone.
+10. `td-ref` calculates the score, writes the decision and updates the records.
+
+Grading output comes from a machine that ran untrusted code. Use a machine readable test report, check that the expected tests actually ran, and treat a missing or strange report as a failed grade.
+
+## Running the tools
+
+| Tool | Command to start from |
+| --- | --- |
+| Claude Code | `claude -p "<prompt>" --output-format stream-json` |
+| Codex | `codex exec --json --sandbox workspace-write "<prompt>"` |
+| Gemini CLI | `gemini -p "<prompt>" --output-format stream-json` |
+
+**TEST FIRST:** the exact flags, each tool's sign in on a Sprite with no browser, and whether it can edit files and run commands without stopping to ask. Check `--help` for the installed version. Also confirm that each plan's terms allow automated use, and how that usage is billed.
+
+Write one adapter per tool with the same interface:
+
+```python
+class Fighter(Protocol):
+    name: str
+    def version(self) -> str: ...
+    def start(self, prompt: str, workdir: str, time_limit_s: int) -> Iterator[Event]: ...
+    def stop(self) -> None: ...
+```
+
+Save the tool version and model name with every fight.
+
+## Sprites commands
+
+```bash
+fly sprites create -o <org> --skip-console <name>
+fly sprites fork <name> --name <new-name>
+fly sprites exec --help
+fly sprites checkpoint create --help
+fly sprites checkpoint restore --help
+fly sprites file push --help
+```
+
+- Sprites 2 needs `flyctl` 0.5.34 or newer
+- A restore or fork brings back files, not running programs. Restart services afterward
+- A fork copies the disk, settings, labels and network policy
+- Creating a checkpoint from inside a Sprite works from a shell or service, but fails with a 409 error through HTTP exec
+- An idle Sprite can sleep. Hold it awake during a fight, for example with `sprite-env keep-awake --for 30m`
+
+**TEST FIRST: how the referee controls the fighters.** Try these in order:
+
+1. A scoped Fly token on `td-ref` that can control only the two fighters. Store it outside the repository and never on a fighter.
+2. A small runner service on each fighter, reached over the Sprites internal network with a service grant to `td-ref` only.
+
+Record the choice in the decisions table below.
+
+## Connectors
+
+Connector calls need no key. On Sprites 2 the address looks like this:
+
+```
+http://sprite.internal/v1/gateway/<provider>/<connection_id>/<path>
+```
+
+Run `sprite-env connectors find <provider>` inside `td-ref` to get the exact address. A new connector does nothing until it has an access policy.
+
+| Connector | Use | Priority |
+| --- | --- | --- |
+| GitHub | Read bugs and past fixes, open approved pull requests | Must have |
+| Deepgram | Announcer voice with `POST /v1/speak` | Should have |
+| A model provider | Write announcer lines | Should have |
+| Box | Save the full record of every fight | Must have |
+| Pinecone | Find similar past fights | Must have |
+| WorkOS | Owner login | If time |
+
+- **Deepgram** has no live streaming through the connector. Create each audio clip from a finished line and save it.
+- **GitHub:** Fly documents web API calls, not `git push`. **TEST FIRST** whether the API route can create a branch, commit and pull request.
+- **Box** is the archive, and SQLite stays the source of truth. After each fight, upload one folder named `fight-<id>` with `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl` and `decision.json`. Clean the files first (see Security rules). **TEST FIRST** which actions the connector allows.
+- **Pinecone** is the memory. Store one record per finished fight: the bug report as the searchable text, with bug type, language, fight ID, winner and tools as metadata. Never store hidden tests, patches or logins. **TEST FIRST** whether the connector can create embeddings, or whether we need another model for that.
+- **If Box or Pinecone is down,** the fight still finishes. Queue the upload, retry later, and recommend by bug type in the meantime.
+- **Commit identity:** a pull request created through the connector must show Johaan as author and committer, with no co-author. If it shows anything else, save the winning fix as a patch and let Johaan commit it himself. See Rule 1 in `AGENTS.md`.
+
+## Data
+
+SQLite on `td-ref`.
+
+| Table | Holds |
+| --- | --- |
+| `bugs` | Repository, commit before the fix, bug report, hidden tests, bug type |
+| `fights` | Bug, status, start and end time, winner, reason |
+| `corners` | One per fighter per fight: tool, version, model, patch, grade, score |
+| `events` | Numbered, timestamped fight log |
+| `calls` | Announcer line, the event it describes, audio file |
+
+Calculate records from finished fights. Never store a win count that could drift from the fights behind it.
+
+### Events
+
+```json
+{
+  "id": 42,
+  "fight_id": "f_007",
+  "corner": "a",
+  "t_ms": 81250,
+  "type": "test_run",
+  "data": { "passed": 11, "failed": 1 }
+}
+```
+
+Types: `fight_start`, `thinking`, `file_edit`, `command`, `test_run`, `finished`, `timeout`, `crash`, `grade`, `foul`, `decision`.
+
+The live view and the replay use the same events and the same screen component.
+
+## API
+
+| Method and path | Access |
+| --- | --- |
+| `GET /api/fights` | Public |
+| `GET /api/fights/{id}` | Public |
+| `GET /api/fights/{id}/events` | Public, live stream |
+| `GET /api/scoreboard` | Public |
+| `POST /api/bugs` | Johaan |
+| `POST /api/fights` | Johaan |
+| `POST /api/fights/{id}/pull-request` | Johaan |
+| `POST /api/recommend` | Johaan |
+
+## Folder layout
+
+```
+AGENTS.md
+CLAUDE.md
+README.md
+.githooks/commit-msg
+docs/
+backend/
+  thunderdome/
+    api/          routes
+    fighters/     one adapter per tool
+    arena/        Sprite control and fight steps
+    referee/      grading, scoring, fouls
+    announcer/    lines and audio
+    records/      scoreboard and recommendations
+  tests/
+frontend/
+scripts/          setup and bug import
+```
+
+## When things go wrong
+
+| Problem | What to do |
+| --- | --- |
+| One tool crashes | It loses if the tool was at fault. Call it a no contest if our setup was at fault |
+| A login expires | No contest. Tell Johaan which tool |
+| Usage limit reached | No contest. Never count it as a loss |
+| Restore fails | Stop the fight. Never start from a dirty Sprite |
+| Referee restarts mid fight | Mark the fight as no contest, then clean both fighters |
+| Deepgram is down | Show captions without audio |
+
+## Decisions
+
+| Date | Decision | Why |
+| --- | --- | --- |
+| Dec 28 | Three Sprites, two fighters | Free plan limit |
+| Dec 28 | Grade on fighter Sprites | Keeps untrusted code away from connectors |
+| Dec 28 | Replay past bugs | Gives us a known right answer |
+| Dec 28 | Box and Pinecone are must have | They do real work and match partner prizes |
