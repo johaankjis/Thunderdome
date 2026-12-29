@@ -250,7 +250,7 @@ class RecordedRun:
             if object_value(report).get("reason") == "patch does not apply":
                 applied = False
             added, removed = line_counts(changes)
-            fouls = fouls_in(changes, commands)
+            fouls = fouls_in(changes, commands, baseline=EXPERIMENT / "fixture")
             corner.update(
                 lines_added=added if patch is not None else None,
                 lines_removed=removed if patch is not None else None,
