@@ -1,0 +1,441 @@
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .live_events import LiveEvents, LogProblem
+from .live_results import BUG_ID, REASONS, STANDINS, no_contest_code
+from .runners import EXPERIMENT, TOOLS, RecordedRun, fixture_bug, read_json, timestamp
+from .storage import ROOT, Problem, no_contest_event, sample_corner
+
+# Wait until SQLite has recorded the child identity before giving it control of the fighters.
+LAUNCH = """import os, sys
+fd = int(sys.argv[1])
+go = os.read(fd, 1)
+os.close(fd)
+if go:
+    os.execv(sys.argv[2], sys.argv[2:])
+"""
+
+
+@dataclass(frozen=True)
+class LiveTiming:
+    poll: float = 0.05
+    stop_grace: float = 180
+    overtime: float = 900
+    second_start_grace: float = 0.5
+
+
+def process_stat(pid):
+    if pid is None:
+        return None
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if fields[0] != "Z":
+            return fields[19], int(fields[2]), int(fields[3])
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        pass
+    return None
+
+
+def process_start(pid):
+    stat = process_stat(pid)
+    return stat[0] if stat else None
+
+
+def same_process(pid, start):
+    return start is not None and process_start(pid) == start
+
+
+def signal_process(pid, start, sig):
+    if not same_process(pid, start):
+        return
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+    try:
+        if same_process(pid, start):
+            signal.pidfd_send_signal(fd, sig)
+    except ProcessLookupError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def kill_orphan(pid, start):
+    if process_stat(pid) == (start, pid, pid):
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdecimal() or int(entry.name) == pid:
+                continue
+            member = int(entry.name)
+            stat = process_stat(member)
+            if stat is not None and stat[1:] == (pid, pid) and same_process(pid, start):
+                signal_process(member, stat[0], signal.SIGKILL)
+    signal_process(pid, start, signal.SIGKILL)
+
+
+@dataclass
+class Run:
+    fight_id: str
+    process: subprocess.Popen
+    events: LiveEvents
+    deadline: float
+    partial_start: float | None = None
+
+
+class LiveController:
+    def __init__(self, database, mode, *, directory=None, command=None, timing=None):
+        self.database = database
+        self.mode = mode if mode in ("standin", "real") else "off"
+        self.directory = Path(directory) if directory is not None else (
+            ROOT / ".tools" / "experiment-0b3" / ("runs" if self.mode == "real" else "local-standin-runs")
+        )
+        self.command = command
+        self.timing = timing or LiveTiming()
+        self.pid = os.getpid()
+        self.start_time = process_start(self.pid)
+        self.run = None
+        self.closing = threading.Event()
+        self.wake = threading.Event()
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self.supervise, name="thunderdome-controller")
+
+    def initialize(self):
+        self.database.initialize()
+        with self.database.transaction(write=True) as db:
+            if self.mode != "off":
+                self.database.insert_bug(db, fixture_bug(), existing_ok=True)
+            # Version 1 had no controller process to recover.
+            for row in db.execute("SELECT id FROM fights WHERE stage IS NULL AND status IN ('running', 'grading')"):
+                self.end(db, row["id"], "referee_restarted")
+            recovering = self.recover(db)
+        if self.mode != "off" or recovering:
+            self.thread.start()
+
+    def shutdown(self):
+        self.closing.set()
+        self.wake.set()
+        if self.thread.ident is not None:
+            self.thread.join()
+
+    def options(self):
+        active = self.active_id()
+        if self.mode == "off":
+            a = b = kind = None
+            bugs, scripts = [], []
+            limits = {"min": 1000, "max": 600000, "default": 60000}
+        else:
+            kind = "sample" if self.mode == "standin" else "experiment"
+            with self.database.transaction() as db:
+                bug = self.database.bug(db, BUG_ID)
+            bugs = [{key: bug[key] for key in ("id", "title", "type")}]
+            fighters = self.fighters()
+            a, b = fighters["a"], fighters["b"]
+            scripts = list(STANDINS) if kind == "sample" else []
+            limits = {"min": 1000, "max": 600000, "default": 60000} if scripts else dict.fromkeys(
+                ("min", "max", "default"), 600000,
+            )
+        return {"live_mode": self.mode, "kind": kind, "bugs": bugs, "a": a, "b": b,
+                "standin_scripts": scripts, "limit_ms": limits, "active_fight_id": active}
+
+    def fighters(self):
+        fighters = {}
+        for key, real in TOOLS.items():
+            if self.mode == "real":
+                tool, name = real
+            else:
+                sample = sample_corner(key)
+                tool, name = sample["tool"], sample["tool_name"]
+            fighters[key] = {"tool": tool, "tool_name": name}
+        return fighters
+
+    def active_id(self):
+        with self.database.transaction() as db:
+            row = self.database.active(db)
+            return row["id"] if row else None
+
+    def validate_start(self, db, fight_id):
+        row = self.database.require_fight(db, fight_id)
+        if self.mode == "off":
+            raise Problem(409, "live_fights_disabled", "Live fights are disabled")
+        if row["status"] != "pending":
+            raise Problem(409, "not_pending", "This fight is no longer pending")
+        if row["kind"] == "official":
+            raise Problem(409, "rules_not_approved", "Official fights are not approved")
+        real = self.mode == "real"
+        fight = self.database.materialize(db, row)
+        tools = (json.loads(row["requested_tools"]) if row["requested_tools"] else
+                 {key: corner["tool"] for key, corner in fight["corners"].items()})
+        if (row["kind"] != ("experiment" if real else "sample") or row["bug_id"] != BUG_ID
+                or not 1000 <= row["limit_ms"] <= 600000 or (real and row["limit_ms"] != 600000)
+                or any(tools[key] != fighter["tool"]
+                       for key, fighter in self.fighters().items())):
+            raise Problem(409, "wrong_mode", "This fight does not fit the live mode")
+        if self.database.active(db) is not None or self.closing.is_set():
+            raise Problem(409, "fight_in_progress", "A fight is already in progress")
+        return row
+
+    def start(self, fight_id):
+        with self.lock:
+            return self.launch(fight_id)
+
+    def launch(self, fight_id):
+        process = None
+        gate = None
+        try:
+            with self.database.transaction(write=True) as db:
+                row = self.validate_start(db, fight_id)
+                events = LiveEvents(self.directory / fight_id[2:], self.mode, row["limit_ms"])
+                try:
+                    self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    if events.directory.exists() or events.directory.is_symlink():
+                        raise FileExistsError
+                    process, gate = self.spawn(row)
+                    identity = process_start(process.pid)
+                    if identity is None:
+                        raise OSError("The controller could not start")
+                except OSError:
+                    if process is not None:
+                        process.kill()
+                        process.wait()
+                    db.execute("UPDATE fights SET stage = 'preparing' WHERE id = ?", (fight_id,))
+                    response = self.database.fight(db, fight_id)
+                    self.end(db, fight_id, "setup_failed")
+                    return response
+                db.execute(
+                    """UPDATE fights SET stage = 'preparing', referee_pid = ?, referee_start = ?,
+                       controller_pid = ?, controller_start = ? WHERE id = ?""",
+                    (self.pid, self.start_time, process.pid, identity, fight_id),
+                )
+                response = self.database.fight(db, fight_id)
+            self.run = Run(fight_id, process, events, time.monotonic() + row["limit_ms"] / 1000
+                           + self.timing.overtime)
+            try:
+                os.write(gate, b"1")
+            except BrokenPipeError:
+                pass
+            self.wake.set()
+            return response
+        except BaseException:
+            if process is not None:
+                process.kill()
+                process.wait()
+            raise
+        finally:
+            if gate is not None:
+                os.close(gate)
+
+    def spawn(self, row):
+        env = {key: os.environ[key] for key in ("HOME", "PATH", "LANG") if key in os.environ}
+        env["TD_RUN_ID"] = row["id"][2:]
+        cwd = ROOT
+        if self.command is not None:
+            command = self.command
+        elif self.mode == "real":
+            command = [str(EXPERIMENT / "run-fight.sh"), "--approved-by-johaan"]
+        else:
+            cwd = ROOT / "backend"
+            scripts = json.loads(row["standin"]) if row["standin"] else {"a": "good", "b": "wrong"}
+            command = [sys.executable, "-m", "thunderdome.standin_controller", str(self.directory.resolve()),
+                       str(row["limit_ms"]), scripts["a"], scripts["b"]]
+        read_end, write_end = os.pipe()
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-I", "-c", LAUNCH, str(read_end), *command], cwd=cwd, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True, pass_fds=(read_end,),
+            )
+        except BaseException:
+            os.close(write_end)
+            raise
+        finally:
+            os.close(read_end)
+        return process, write_end
+
+    def cancel(self, fight_id):
+        with self.database.transaction(write=True) as db:
+            row = self.database.require_fight(db, fight_id)
+            if row["stage"] is None:
+                raise Problem(409, "not_active", "This fight is not active")
+            if row["stage"] != "stopping":
+                self.mark_stopping(db, fight_id, "cancelled")
+            response = self.database.fight(db, fight_id)
+        self.wake.set()
+        return response
+
+    @staticmethod
+    def mark_stopping(db, fight_id, code):
+        db.execute("UPDATE fights SET stage = 'stopping', stop_code = ? WHERE id = ?", (code, fight_id))
+
+    def stop(self, db, row):
+        pid, start = row["controller_pid"], row["controller_start"]
+        if row["stopped_at"] is None:
+            signal_process(pid, start, signal.SIGTERM)
+            db.execute("UPDATE fights SET stopped_at = ? WHERE id = ?", (time.monotonic(), row["id"]))
+        elif time.monotonic() - row["stopped_at"] >= self.timing.stop_grace and same_process(pid, start):
+            if self.run is not None:
+                # Our unreaped child still owns this process group.
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                kill_orphan(pid, start)
+            if row["stop_code"] != "timed_out":
+                self.mark_stopping(db, row["id"], "cleanup_failed")
+
+    @staticmethod
+    def orphaned(row):
+        return row is not None and not same_process(row["referee_pid"], row["referee_start"])
+
+    def recover(self, db):
+        row = self.database.active(db)
+        if not self.orphaned(row):
+            return False
+        if same_process(row["controller_pid"], row["controller_start"]):
+            if row["stop_code"] not in ("referee_restarted", "cleanup_failed"):
+                self.mark_stopping(db, row["id"], "referee_restarted")
+                db.execute("UPDATE fights SET stopped_at = NULL WHERE id = ?", (row["id"],))
+            self.stop(db, self.database.require_fight(db, row["id"]))
+            return True
+        self.clean_standin(row)
+        code = "cleanup_failed" if row["stop_code"] == "cleanup_failed" else "referee_restarted"
+        self.end(db, row["id"], code)
+        return False
+
+    def supervise(self):
+        while True:
+            with self.lock:
+                recovering = False
+                if self.run is None:
+                    with self.database.transaction() as db:
+                        recovering = self.orphaned(self.database.active(db))
+                    if recovering:
+                        with self.database.transaction(write=True) as db:
+                            recovering = self.recover(db)
+                    if (self.closing.is_set() or self.mode == "off") and not recovering:
+                        return
+                else:
+                    self.tick(self.run)
+                idle = self.run is None and not recovering
+            self.wake.wait(max(0.25, self.timing.poll) if idle else self.timing.poll)
+            self.wake.clear()
+
+    def tick(self, run):
+        exit_code = run.process.poll()
+        final = exit_code is not None
+        with self.database.transaction(write=True) as db:
+            if exit_code == 4:
+                self.end(db, run.fight_id, "setup_failed")
+                self.run = None
+                return
+            row = self.database.require_fight(db, run.fight_id)
+            code = row["stop_code"]
+            if not final:
+                if time.monotonic() >= run.deadline and code in (None, "cancelled"):
+                    code = "timed_out"
+                elif self.closing.is_set():
+                    code = code or "cancelled"
+            try:
+                if code not in ("unsafe_output", "other"):
+                    self.publish(db, run, final=final, stopping=code is not None)
+                    if final:
+                        run.events.scan_artifacts()
+            except LogProblem as problem:
+                code = problem.code
+            except (ValueError, OSError, RecursionError):
+                code = code or "setup_failed"
+            if final:
+                self.clean_standin(row)
+                self.finish(db, run, exit_code, code)
+                self.run = None
+            elif code:
+                self.mark_stopping(db, run.fight_id, code)
+                self.stop(db, self.database.require_fight(db, run.fight_id))
+
+    def clean_standin(self, row):
+        if row["kind"] == "sample":
+            shutil.rmtree(self.directory / f".{row['id'][2:]}.work", ignore_errors=True)
+
+    def publish(self, db, run, *, final, stopping):
+        live = run.events
+        live.refresh(final=final)
+        timings = live.timings(final=final)
+        starts = live.read_starts(timings)
+        stage_file = live.directory / "stage"
+        try:
+            with stage_file.open() as source:
+                stage = source.read(16).strip()
+        except FileNotFoundError:
+            stage = ""
+        if live.opening_ms is None and starts:
+            if stage in ("fighting", "grading") and run.partial_start is None:
+                run.partial_start = time.monotonic()
+            grace_elapsed = run.partial_start is not None and (
+                time.monotonic() - run.partial_start >= self.timing.second_start_grace
+            )
+            if len(starts) == 2 or final or stage == "grading" or grace_elapsed:
+                live.opening_ms = min(starts.values())
+                self.database.transition(db, run.fight_id, "running", at=timestamp(live.opening_ms))
+                if not stopping:
+                    db.execute("UPDATE fights SET stage = 'fighting' WHERE id = ?", (run.fight_id,))
+        if live.opening_ms is not None and stage == "grading":
+            if self.database.require_fight(db, run.fight_id)["status"] == "running":
+                self.database.transition(db, run.fight_id, "grading")
+                if not stopping:
+                    db.execute("UPDATE fights SET stage = 'grading' WHERE id = ?", (run.fight_id,))
+        self.database.append_events(db, run.fight_id, live.drain(timings, final=final))
+
+    def finish(self, db, run, exit_code, code):
+        live = run.events
+        try:
+            result = read_json(live.directory / "result.json", max_bytes=65536)
+        except (ValueError, OSError):
+            result = None
+            code = code or "setup_failed"
+        result_code = no_contest_code(result)
+        if result_code in ("cleanup_failed", "unsafe_output") and code != "timed_out":
+            code = result_code
+        if code is None and exit_code != 0:
+            code = result_code if exit_code == 3 else "setup_failed"
+        if code in ("unsafe_output", "timed_out", "cleanup_failed"):
+            if code != "unsafe_output":
+                self.database.append_events(db, run.fight_id, live.remainder())
+            self.end(db, run.fight_id, code)
+            return
+        try:
+            recording = RecordedRun(live.directory).run(run.fight_id, live=live) if exit_code in (0, 3) else None
+        except (OSError, ValueError, RecursionError):
+            recording = None
+        row = self.database.require_fight(db, run.fight_id)
+        if recording is None or row["status"] == "pending":
+            self.database.append_events(db, run.fight_id, live.remainder())
+            self.end(db, run.fight_id, code or ("setup_failed" if row["status"] == "pending" else "grading_failed"))
+            return
+        fight, events = recording
+        if code is None and fight["status"] == "no_contest":
+            code = fight["no_contest_code"]
+        if code and fight["status"] != "no_contest":
+            self.database.append_events(db, run.fight_id, live.remainder())
+            self.end(db, run.fight_id, code)
+            return
+        if code:
+            events[-1] = no_contest_event(REASONS[code])
+        elif row["status"] == "running":
+            self.database.transition(db, run.fight_id, "grading")
+        self.database.save_corners(db, run.fight_id, fight["corners"])
+        self.database.transition(
+            db, run.fight_id, fight["status"], decision=fight["decision"],
+            reason=REASONS[code] if code else None, no_contest_code=code,
+            scoring_version=fight["scoring_version"], events=events,
+        )
+
+    def end(self, db, fight_id, code):
+        self.database.transition(db, fight_id, "no_contest", reason=REASONS[code], no_contest_code=code)

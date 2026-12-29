@@ -10,8 +10,10 @@ def main():
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--official", action="store_true")
     args = parser.parse_args()
+    if args.official:
+        parser.exit(1, "Tabsplit cannot be an official fight because its hidden tests are in this repository.\n")
     database = Database(database_path())
-    runner = RecordedRun(args.run_dir, official=args.official)
+    runner = RecordedRun(args.run_dir)
     try:
         database.initialize()
         added = import_recording(database, runner, runner.fight_id)

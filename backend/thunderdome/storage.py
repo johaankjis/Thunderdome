@@ -80,7 +80,7 @@ class Database:
         finally:
             db.close()
 
-    def initialize(self, *, recover=False):
+    def initialize(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         db = self.connect()
         try:
@@ -100,12 +100,6 @@ class Database:
                         db.execute(statement)
                         statement = ""
                 db.execute(f"PRAGMA user_version = {number}")
-            if recover:
-                active = db.execute("SELECT id FROM fights WHERE status IN ('running', 'grading')")
-                for row in active.fetchall():
-                    self.transition(
-                        db, row["id"], "no_contest", reason="The referee restarted during the fight",
-                    )
 
     @staticmethod
     def bug(db, bug_id):
@@ -128,9 +122,11 @@ class Database:
     @staticmethod
     def insert_pending(db, fight):
         db.execute(
-            """INSERT INTO fights (id, bug_id, kind, status, limit_ms, created_at)
-               VALUES (?, ?, ?, 'pending', ?, ?)""",
-            (fight["id"], fight["bug"]["id"], fight["kind"], fight["limit_ms"], fight["created_at"]),
+            """INSERT INTO fights (id, bug_id, kind, status, limit_ms, created_at, standin, requested_tools)
+               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)""",
+            (fight["id"], fight["bug"]["id"], fight["kind"], fight["limit_ms"], fight["created_at"],
+             json.dumps(fight["standin"]) if fight.get("standin") else None,
+             json.dumps(fight["requested_tools"]) if fight.get("requested_tools") else None),
         )
         db.executemany(
             "INSERT INTO corners (fight_id, corner, data) VALUES (?, ?, ?)",
@@ -147,6 +143,8 @@ class Database:
             fight = {
                 "id": f"f_{uuid4().hex}", "kind": kind, "limit_ms": fields["limit_ms"],
                 "bug": self.bug(db, fields["bug_id"]), "created_at": now(), "corners": corners,
+                "standin": fields.get("standin"),
+                "requested_tools": {key: fields[key]["tool"] for key in corners} if kind == "sample" else None,
             }
             self.insert_pending(db, fight)
             return self.fight(db, fight["id"])
@@ -162,7 +160,10 @@ class Database:
         return self.materialize(db, self.require_fight(db, fight_id), summary=summary)
 
     def materialize(self, db, row, *, summary=False):
-        fight = dict(row)
+        fight = {key: row[key] for key in (
+            "id", "kind", "status", "limit_ms", "created_at", "started_at", "ended_at",
+            "scoring_version", "decision", "no_contest_reason", "no_contest_code", "stage", "bug_id",
+        )}
         fight["bug"] = self.bug(db, fight.pop("bug_id"))
         if summary:
             fight["bug"]["report"] = None
@@ -174,6 +175,17 @@ class Database:
                 data["patch"] = None
             fight["corners"][corner["corner"]] = data
         return fight
+
+    @staticmethod
+    def active(db):
+        return db.execute("SELECT * FROM fights WHERE stage IS NOT NULL").fetchone()
+
+    @staticmethod
+    def save_corners(db, fight_id, corners):
+        db.executemany(
+            "UPDATE corners SET data = ? WHERE fight_id = ? AND corner = ?",
+            [(json.dumps(value), fight_id, key) for key, value in corners.items()],
+        )
 
     def list_fights(self, db, kind=None, status=None, limit=None, *, summary=False):
         conditions, args = [], []
@@ -198,16 +210,17 @@ class Database:
             db.execute("INSERT INTO events VALUES (?, ?, ?)", (fight_id, i, json.dumps(data)))
 
     @staticmethod
-    def events(db, fight_id, after=0):
+    def events(db, fight_id, after=0, *, limit=-1):
         if after >= 2**63 - 1:
             return []
         rows = db.execute(
-            "SELECT data FROM events WHERE fight_id = ? AND id > ? ORDER BY id", (fight_id, after),
+            "SELECT data FROM events WHERE fight_id = ? AND id > ? ORDER BY id LIMIT ?",
+            (fight_id, after, limit),
         )
         return [json.loads(row["data"]) for row in rows]
 
     def transition(self, db, fight_id, target, *, at=None, reason=None, decision=None,
-                   scoring_version=None, events=None, recorded=False):
+                   scoring_version=None, events=None, recorded=False, no_contest_code=None):
         row = self.require_fight(db, fight_id)
         current = row["status"]
         if current in TERMINAL:
@@ -223,8 +236,11 @@ class Database:
             reason = redact(reason)
             db.execute(
                 """UPDATE fights SET status = ?, ended_at = ?, decision = ?,
-                   no_contest_reason = ?, scoring_version = ? WHERE id = ?""",
-                (target, at, json.dumps(decision) if decision else None, reason, scoring_version, fight_id),
+                   no_contest_reason = ?, scoring_version = ?, no_contest_code = ?, stage = NULL,
+                   referee_pid = NULL, referee_start = NULL, controller_pid = NULL, controller_start = NULL,
+                   stop_code = NULL, stopped_at = NULL WHERE id = ?""",
+                (target, at, json.dumps(decision) if decision else None, reason, scoring_version,
+                 (no_contest_code or "other") if target == "no_contest" else None, fight_id),
             )
             if target == "no_contest" and events is None:
                 events = [no_contest_event(reason)]
@@ -247,6 +263,6 @@ class Database:
             self.transition(
                 db, fight_id, status, at=fight["ended_at"], reason=fight["no_contest_reason"],
                 decision=fight["decision"], scoring_version=fight["scoring_version"],
-                events=events, recorded=True,
+                events=events, recorded=True, no_contest_code=fight.get("no_contest_code"),
             )
         return True
