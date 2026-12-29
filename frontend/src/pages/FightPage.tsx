@@ -17,6 +17,7 @@ import {
   getFightClockMs,
   getVisibleEvents,
   isDecisionRevealed,
+  timeNotice,
   type ReplaySpeed,
   type ScheduledEvent,
 } from '../lib/replayTiming';
@@ -53,28 +54,13 @@ function wrapLiveEvents(events: FightEvent[]): ScheduledEvent[] {
   }));
 }
 
-function computeLiveCornerEstimated(events: FightEvent[]): Record<CornerId, boolean> {
-  const result: Record<CornerId, boolean> = { a: false, b: false };
-  const cornerEnded: Record<CornerId, boolean> = { a: false, b: false };
-  for (const event of events) {
-    if (event.corner === null) {
-      continue;
-    }
-    if (event.type === 'grade') {
-      cornerEnded[event.corner] = true;
-      continue;
-    }
-    if (event.type === 'foul' && cornerEnded[event.corner] && event.t_ms === null) {
-      continue;
-    }
-    if (event.t_ms === null) {
-      result[event.corner] = true;
-    }
-    if (event.type === 'finished' || event.type === 'timeout' || event.type === 'crash') {
-      cornerEnded[event.corner] = true;
-    }
-  }
-  return result;
+function computeLiveTimeNotice(events: FightEvent[]): Record<CornerId, string | null> {
+  // The referee writes grades and fouls after the action, so they never have a time.
+  const steps = events.filter((event) => event.type !== 'grade' && event.type !== 'foul');
+  return {
+    a: timeNotice(steps.filter((event) => event.corner === 'a')),
+    b: timeNotice(steps.filter((event) => event.corner === 'b')),
+  };
 }
 
 export function FightPage({ fightId }: { fightId: string }) {
@@ -337,7 +323,7 @@ export function FightPage({ fightId }: { fightId: string }) {
           visibleEvents={visibleEvents}
           fightClockMs={fightClockMs}
           cornerClockMs={cornerClockMs}
-          cornerHasEstimatedTimes={timeline.cornerHasEstimatedTimes}
+          cornerTimeNotice={timeline.cornerTimeNotice}
           decisionRevealed={revealed}
           announcement={announcement}
           replayControls={{
@@ -400,7 +386,7 @@ export function FightPage({ fightId }: { fightId: string }) {
         visibleEvents={wrappedLive}
         fightClockMs={liveClockMs}
         cornerClockMs={cornerClockMs}
-        cornerHasEstimatedTimes={computeLiveCornerEstimated(liveEvents)}
+        cornerTimeNotice={computeLiveTimeNotice(liveEvents)}
         decisionRevealed={false}
         liveConnectionState={streamStatus}
         onReconnect={reconnectStream}

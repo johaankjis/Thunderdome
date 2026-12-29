@@ -3,6 +3,8 @@ import replayKnockoutJson from '../../../contracts/examples/replay-f_sample_knoc
 import replayNoContestJson from '../../../contracts/examples/replay-f_sample_no_contest.json';
 import replayPointsJson from '../../../contracts/examples/replay-f_sample_points.json';
 import {
+  ESTIMATED_TIME_NOTICE,
+  PARTLY_ESTIMATED_TIME_NOTICE,
   advanceClock,
   buildReplayTimeline,
   clampReplayTime,
@@ -11,6 +13,7 @@ import {
   getVisibleEvents,
   isDecisionRevealed,
 } from '../lib/replayTiming';
+import { formatClockMs, formatDurationMs } from '../lib/format';
 import type { Fight, FightEvent, Replay } from '../types/api';
 
 const replayPoints = replayPointsJson as unknown as Replay;
@@ -32,8 +35,8 @@ describe('replayTiming', () => {
   it('handles mixed timed and null-time corners (replay-f_sample_points)', () => {
     const timeline = buildReplayTimeline(replayPoints.fight, replayPoints.events);
 
-    expect(timeline.cornerHasEstimatedTimes.a).toBe(false);
-    expect(timeline.cornerHasEstimatedTimes.b).toBe(true);
+    expect(timeline.cornerTimeNotice.a).toBeNull();
+    expect(timeline.cornerTimeNotice.b).toBe(ESTIMATED_TIME_NOTICE);
     expect(timeline.actionEndMs).toBe(200000);
     expect(timeline.decisionAtMs).toBeGreaterThan(timeline.actionEndMs);
 
@@ -60,8 +63,8 @@ describe('replayTiming', () => {
   it('does not mark corners as estimated when only post-fight grade events have null t_ms', () => {
     const timeline = buildReplayTimeline(replayKnockout.fight, replayKnockout.events);
 
-    expect(timeline.cornerHasEstimatedTimes.a).toBe(false);
-    expect(timeline.cornerHasEstimatedTimes.b).toBe(false);
+    expect(timeline.cornerTimeNotice.a).toBeNull();
+    expect(timeline.cornerTimeNotice.b).toBeNull();
     expect(timeline.actionEndMs).toBe(140000);
     expect(timeline.decisionAtMs).toBeGreaterThan(140000);
   });
@@ -123,8 +126,8 @@ describe('replayTiming', () => {
     ];
 
     const timeline = buildReplayTimeline(fight, events);
-    expect(timeline.cornerHasEstimatedTimes.a).toBe(true);
-    expect(timeline.cornerHasEstimatedTimes.b).toBe(true);
+    expect(timeline.cornerTimeNotice.a).toBe(ESTIMATED_TIME_NOTICE);
+    expect(timeline.cornerTimeNotice.b).toBe(ESTIMATED_TIME_NOTICE);
 
     const aTimes = timeline.scheduled
       .filter((s) => s.event.corner === 'a')
@@ -204,8 +207,8 @@ describe('replayTiming', () => {
     ];
 
     const timeline = buildReplayTimeline(fight, events);
-    expect(timeline.cornerHasEstimatedTimes.a).toBe(true);
-    expect(timeline.cornerHasEstimatedTimes.b).toBe(false);
+    expect(timeline.cornerTimeNotice.a).toBe(PARTLY_ESTIMATED_TIME_NOTICE);
+    expect(timeline.cornerTimeNotice.b).toBeNull();
     expect(timeline.scheduled.map((s) => s.displayMs)).toEqual([
       10000, 20000, 40000, 60000, 80000, 100000,
     ]);
@@ -214,8 +217,8 @@ describe('replayTiming', () => {
   it('handles one-corner no_contest replay cleanly', () => {
     const timeline = buildReplayTimeline(replayNoContest.fight, replayNoContest.events);
 
-    expect(timeline.cornerHasEstimatedTimes.a).toBe(false);
-    expect(timeline.cornerHasEstimatedTimes.b).toBe(false);
+    expect(timeline.cornerTimeNotice.a).toBeNull();
+    expect(timeline.cornerTimeNotice.b).toBeNull();
     expect(timeline.actionEndMs).toBe(2100);
     expect(timeline.decisionAtMs).toBeGreaterThan(2100);
     expect(isDecisionRevealed(timeline, 2100)).toBe(false);
@@ -252,5 +255,13 @@ describe('replayTiming', () => {
     expect(getCornerClockMs(timeline, replayPoints.fight, 'b', 150000)).toBe(150000);
     // Fight clock caps at actionEndMs during grading/decision phase.
     expect(getFightClockMs(timeline, timeline.decisionAtMs)).toBe(200000);
+  });
+});
+
+describe('clock formatting', () => {
+  it('shows the same tenth on the clock and in the result', () => {
+    expect(formatClockMs(18481)).toBe('00:18.5');
+    expect(formatDurationMs(18481)).toBe('0:18.5');
+    expect(formatClockMs(59960)).toBe('01:00.0');
   });
 });

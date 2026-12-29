@@ -100,7 +100,7 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 | `decision` | `outcome`, `winner`, `reason` |
 | `no_contest` | `reason` |
 
-**Missing times.** `t_ms` counts from the opening bell. Some tools do not record when each step happened. Those events have `t_ms: null`, and only their order is known. A replay may space them evenly, but must say `Order recorded, exact times not recorded` for that corner. Never invent a time.
+**Missing times.** `t_ms` counts from the opening bell. Some tools do not record when each step happened. Those events have `t_ms: null`, and only their order is known. A replay may space them evenly, but must say `Order recorded, exact times not recorded` for that corner. If only some steps lack a time, it says `Order recorded, some exact times not recorded`. Never invent a time.
 
 ## Scoreboard
 

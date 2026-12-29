@@ -17,11 +17,21 @@ export interface ReplayTimeline {
   decisionAtMs: number;
   durationMs: number;
   cornerEndMs: Record<CornerId, number>;
-  cornerHasEstimatedTimes: Record<CornerId, boolean>;
+  cornerTimeNotice: Record<CornerId, string | null>;
   hasDecisionEvent: boolean;
 }
 
 export const ESTIMATED_TIME_NOTICE = 'Order recorded, exact times not recorded';
+export const PARTLY_ESTIMATED_TIME_NOTICE = 'Order recorded, some exact times not recorded';
+
+export function timeNotice(events: readonly FightEvent[]): string | null {
+  if (events.every((event) => event.t_ms !== null)) {
+    return null;
+  }
+  return events.some((event) => event.t_ms !== null && !isCornerTerminalEvent(event))
+    ? PARTLY_ESTIMATED_TIME_NOTICE
+    : ESTIMATED_TIME_NOTICE;
+}
 
 const GRADING_STEP_MS = 1000;
 const DECISION_GAP_MS = 1500;
@@ -44,21 +54,18 @@ function resolveCornerFightEvents(
   cornerTimeMs: number | null,
   otherCornerTimeMs: number | null,
   limitMs: number,
-): { scheduled: ScheduledEvent[]; hasEstimated: boolean; endMs: number } {
+): { scheduled: ScheduledEvent[]; endMs: number } {
   if (items.length === 0) {
     return {
       scheduled: [],
-      hasEstimated: false,
       endMs: cornerTimeMs !== null ? Math.max(0, cornerTimeMs) : 0,
     };
   }
 
-  let hasEstimated = false;
   const rawAnchors: Array<number | null> = items.map((event) => {
     if (event.t_ms !== null) {
       return Math.max(0, event.t_ms);
     }
-    hasEstimated = true;
     if (isCornerTerminalEvent(event) && Number.isFinite(event.data.time_ms)) {
       return Math.max(0, event.data.time_ms);
     }
@@ -132,7 +139,6 @@ function resolveCornerFightEvents(
 
   return {
     scheduled,
-    hasEstimated,
     endMs,
   };
 }
@@ -302,9 +308,9 @@ export function buildReplayTimeline(
       a: cornerAResolved.endMs,
       b: cornerBResolved.endMs,
     },
-    cornerHasEstimatedTimes: {
-      a: cornerAResolved.hasEstimated,
-      b: cornerBResolved.hasEstimated,
+    cornerTimeNotice: {
+      a: timeNotice(cornerFightEvents.a),
+      b: timeNotice(cornerFightEvents.b),
     },
     hasDecisionEvent: decisionEvents.length > 0,
   };

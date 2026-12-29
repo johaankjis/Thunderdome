@@ -25,10 +25,11 @@ export function formatDurationMs(ms: number | null): string {
 
 export function formatClockMs(ms: number): string {
   const safe = Math.max(0, Number.isFinite(ms) ? ms : 0);
-  const totalSeconds = Math.floor(safe / 1000);
+  const totalTenths = Math.round(safe / 100);
+  const tenths = totalTenths % 10;
+  const totalSeconds = Math.floor(totalTenths / 10);
   const seconds = totalSeconds % 60;
   const minutes = Math.floor(totalSeconds / 60);
-  const tenths = Math.floor((safe % 1000) / 100);
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${tenths}`;
 }
 

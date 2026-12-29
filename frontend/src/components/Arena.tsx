@@ -10,7 +10,6 @@ import {
   modelSourceLabel,
 } from '../lib/format';
 import {
-  ESTIMATED_TIME_NOTICE,
   type ReplaySpeed,
   type ScheduledEvent,
 } from '../lib/replayTiming';
@@ -38,7 +37,7 @@ export interface ArenaProps {
   visibleEvents: ScheduledEvent[];
   fightClockMs: number;
   cornerClockMs: Record<CornerId, number>;
-  cornerHasEstimatedTimes: Record<CornerId, boolean>;
+  cornerTimeNotice: Record<CornerId, string | null>;
   decisionRevealed: boolean;
   liveConnectionState?: 'connecting' | 'connected' | 'reconnecting' | 'closed';
   onReconnect?: () => void;
@@ -135,7 +134,7 @@ export function Arena({
   visibleEvents,
   fightClockMs,
   cornerClockMs,
-  cornerHasEstimatedTimes,
+  cornerTimeNotice,
   decisionRevealed,
   liveConnectionState,
   onReconnect,
@@ -382,7 +381,7 @@ export function Arena({
           {(['a', 'b'] as const).map((cornerKey) => {
             const corner = fight.corners[cornerKey];
             const items = cornerKey === 'a' ? cornerAEvents : cornerBEvents;
-            const hasEstimated = cornerHasEstimatedTimes[cornerKey];
+            const notice = cornerTimeNotice[cornerKey];
 
             return (
               <section
@@ -402,9 +401,9 @@ export function Arena({
                   </span>
                 </header>
 
-                {hasEstimated ? (
+                {notice ? (
                   <p className="estimated-notice" role="note">
-                    {ESTIMATED_TIME_NOTICE}
+                    {notice}
                   </p>
                 ) : null}
 
