@@ -78,7 +78,7 @@ def test_early_no_contest(tmp_path, contract):
     assert fight["status"] == "no_contest"
     assert fight["decision"] is None
     assert fight["started_at"] is fight["ended_at"] is None
-    assert fight["no_contest_reason"] == "setup failed; path [redacted home]"
+    assert fight["no_contest_reason"] == "The fight could not be set up."
     assert all(c["grade"] is None and c["time_ms"] is None for c in fight["corners"].values())
     assert [e["type"] for e in data["events"]] == ["no_contest"]  # The bell never rang.
 
@@ -144,7 +144,7 @@ def test_codex_completed_command_only_and_own_command_line():
 
 def test_merge_keeps_sequences_and_known_times():
     def item(corner, value):
-        return event("message", {"message": str(value)}, corner, value)
+        return event("message", {}, corner, value)
     a = [item("a", time) for time in (None, 5, 20)]
     b = [item("b", time) for time in (None, 10, None, 15)]
     merged = list(merge_corners([a, b]))

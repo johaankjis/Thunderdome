@@ -1,86 +1,26 @@
-import json
 import logging
 import os
 import random
-import re
 import sqlite3
 import time
 from datetime import UTC, datetime
-from hashlib import sha256
-from pathlib import Path
 from threading import Event, Lock, Thread
 from uuid import uuid4
 
 from fastapi import APIRouter
 
-from .export_box import BoxClient, ExportError, json_bytes, retry_delay
-from .grades import inventory
-from .redaction import redact, redact_patch
-from .storage import Problem
+from . import packages
+from .export_box import BoxClient, ExportError, retry_delay
+from .storage import Problem, now as time_now
 
 LOG = logging.getLogger(__name__)
 MAX_ATTEMPTS = 10
 MAX_DELAY = 6 * 60 * 60
 LEASE_SECONDS = 60
-FILES_TOTAL = 7
-HIDDEN_DIRECTORY = Path(__file__).resolve().parents[2] / "scripts/experiments/0b3/hidden"
-HIDDEN_PATH = re.compile(r"(?i)(?:\btest_hidden_\w+|\bhidden[/\\]test_[\w.]+)")
-EXPORT_COLUMNS = ("fight_id", "status", "attempts", "next_attempt_at", "last_error", "files_done", "finished_at")
-
-
-def text_values(value):
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            yield key
-            yield from text_values(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from text_values(item)
-
-
-def check_files(files):
-    hidden = inventory(HIDDEN_DIRECTORY)
-    names = set(hidden) | {module for module, _ in hidden.values()}
-    private = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b") if names else None
-    for name, contents in files.items():
-        text = contents.decode()
-        if name.endswith(".diff"):
-            values, clean = (text,), redact_patch
-        elif name.endswith((".json", ".jsonl")):
-            values = (value for line in text.split("\n") if line for value in text_values(json.loads(line)))
-            clean = redact
-        else:
-            values, clean = (text,), redact
-        if any(clean(value) != value or HIDDEN_PATH.search(value) or (private and private.search(value))
-               for value in values):
-            raise ExportError(f"Export leak check failed for {name}")
-
-
-def package_replay(fight, events):
-    corners = fight["corners"]
-    files = {
-        "bug.md": (fight["bug"]["report"] or "").encode(),
-        "patch-a.diff": (corners["a"]["patch"] or "").encode(),
-        "patch-b.diff": (corners["b"]["patch"] or "").encode(),
-        "grades.json": json_bytes({key: corners[key]["grade"] for key in ("a", "b")}),
-        "events.jsonl": b"".join(map(json_bytes, events)),
-        "decision.json": json_bytes(fight["decision"]),
-    }
-    files["manifest.json"] = json_bytes({
-        "fight_id": fight["id"],
-        "kind": fight["kind"],
-        "scoring_version": fight["scoring_version"],
-        "description": ("This was an official fight." if fight["kind"] == "official"
-                        else "This was an unscored setup test."),
-        "files": {
-            name: {"size": len(contents), "sha256": sha256(contents).hexdigest()}
-            for name, contents in files.items()
-        },
-    })
-    check_files(files)
-    return files
+HELD = "EXISTS (SELECT 1 FROM export_holds WHERE lifted_at IS NULL)"
+SHOWN = ", ".join(f"exports.{key}" for key in (
+    "fight_id", "status", "attempts", "next_attempt_at", "last_error", "files_done", "finished_at",
+)) + ", (SELECT COUNT(*) FROM export_files WHERE fight_id = exports.fight_id) AS files_total"
 
 
 def iso_time(value):
@@ -91,7 +31,6 @@ def iso_time(value):
 
 def public_row(row):
     data = dict(row)
-    data["files_total"] = FILES_TOTAL
     for key in ("next_attempt_at", "finished_at"):
         data[key] = iso_time(data[key])
     return data
@@ -158,9 +97,9 @@ class ExportWorker:
                 return None
             now = self.clock()
             return db.execute(
-                """UPDATE exports SET status = 'uploading', attempts = attempts + 1,
+                f"""UPDATE exports SET status = 'uploading', attempts = attempts + 1,
                        next_attempt_at = NULL, lease_token = ?, lease_until = ?
-                   WHERE fight_id = (
+                   WHERE NOT {HELD} AND fight_id = (
                        SELECT fight_id FROM exports WHERE status = 'queued'
                            AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                            AND (lease_until IS NULL OR lease_until <= ?)
@@ -169,16 +108,19 @@ class ExportWorker:
                 (uuid4().hex, now + LEASE_SECONDS, now, now),
             ).fetchone()
 
-    def _update(self, row, assignments, *values):
+    def _update(self, row, assignments, *values, unless_held=False):
+        condition = f"AND NOT {HELD}" if unless_held else ""
         with self.database.transaction(write=True) as db:
             return db.execute(
                 f"""UPDATE exports SET {assignments}
-                    WHERE fight_id = ? AND lease_token = ? AND status = 'uploading' AND lease_until > ?""",
+                    WHERE fight_id = ? AND lease_token = ? AND status = 'uploading' AND lease_until > ? {condition}""",
                 (*values, row["fight_id"], row["lease_token"], self.clock()),
             ).rowcount == 1
 
     def _renew(self, row):
-        return not self._stop.is_set() and self._update(row, "lease_until = ?", self.clock() + LEASE_SECONDS)
+        """Ask before every request to Box. The answer is no while exports are on hold."""
+        return not self._stop.is_set() and self._update(
+            row, "lease_until = ?", self.clock() + LEASE_SECONDS, unless_held=True)
 
     def _finish(self, row, error=None):
         now = self.clock()
@@ -194,7 +136,7 @@ class ExportWorker:
                              lease_token = NULL, lease_until = NULL""", status, due, message, finished)
 
     def _release(self, row):
-        """Give back an attempt that a shutdown cut short. One that outlived its lease still counts."""
+        """Give back an attempt that a shutdown or a hold cut short. One that outlived its lease still counts."""
         with self.database.transaction(write=True) as db:
             db.execute(
                 """UPDATE exports SET status = 'queued',
@@ -219,12 +161,10 @@ class ExportWorker:
     def _upload(self, row):
         fight_id = row["fight_id"]
         with self.database.transaction() as db:
-            fight = self.database.fight(db, fight_id)
-            events = self.database.events(db, fight_id)
-        try:
-            files = package_replay(fight, events)
-        except (UnicodeError, ValueError, TypeError, KeyError, OSError) as exc:
-            raise ExportError("Could not package the public fight record") from exc
+            try:
+                files = packages.approved(db, fight_id)
+            except packages.NotApproved as exc:
+                raise ExportError(str(exc)) from exc
 
         folder_id = row["folder_id"]
         if folder_id is None:
@@ -247,27 +187,41 @@ class ExportWorker:
             self._finish(row)
 
     def list_exports(self):
-        columns = ", ".join(f"exports.{key}" for key in EXPORT_COLUMNS)
         with self.database.transaction() as db:
             rows = db.execute(
-                f"""SELECT {columns} FROM exports JOIN fights ON fights.id = exports.fight_id
+                f"""SELECT {SHOWN}
+                    FROM exports JOIN fights ON fights.id = exports.fight_id
                     ORDER BY COALESCE(fights.ended_at, fights.created_at) DESC, exports.rowid DESC"""
             )
-            return {"connected": self.box is not None, "exports": [public_row(row) for row in rows]}
+            exports = [public_row(row) for row in rows]
+            held = db.execute("SELECT fight_id FROM export_holds WHERE lifted_at IS NULL ORDER BY since, rowid").fetchall()
+        return {"connected": self.box is not None, "held_by": [row["fight_id"] for row in held], "exports": exports}
+
+    def lift_hold(self, fight_id):
+        """The owner has checked this fight, so exports may go on."""
+        with self.database.transaction(write=True) as db:
+            if self.database.require_fight(db, fight_id)["stage"] is not None:
+                raise Problem(409, "fight_active", "Wait until this fight has ended")
+            if not db.execute("UPDATE export_holds SET lifted_at = ? WHERE fight_id = ? AND lifted_at IS NULL",
+                              (time_now(), fight_id)).rowcount:
+                raise Problem(404, "not_found", "This fight does not hold up any export")
+        return self.list_exports()
 
     def retry(self, fight_id):
         with self.database.transaction(write=True) as db:
             self._discover(db)
+            if (db.execute("SELECT 1 FROM exports WHERE fight_id = ? AND status = 'failed'", (fight_id,)).fetchone()
+                    and not db.execute("SELECT 1 FROM export_files WHERE fight_id = ?", (fight_id,)).fetchone()):
+                packages.approve(self.database, db, fight_id)  # A fight from before approvals existed.
             # Leave an upload that is still running alone, so it keeps its lease and progress.
-            row = db.execute(
-                f"""UPDATE exports SET status = 'queued', attempts = 0, last_error = NULL,
+            db.execute(
+                """UPDATE exports SET status = 'queued', attempts = 0, last_error = NULL,
                        next_attempt_at = ?, finished_at = NULL
-                    WHERE fight_id = ? AND status NOT IN ('done', 'uploading')
-                    RETURNING {", ".join(EXPORT_COLUMNS)}""",
+                    WHERE fight_id = ? AND status NOT IN ('done', 'uploading')""",
                 (self.clock(), fight_id),
-            ).fetchone()
-            row = row or db.execute(
-                f"SELECT {', '.join(EXPORT_COLUMNS)} FROM exports WHERE fight_id = ?", (fight_id,)).fetchone()
+            )
+            row = db.execute(
+                f"SELECT {SHOWN} FROM exports WHERE fight_id = ?", (fight_id,)).fetchone()
             if row and row["status"] != "done":
                 return public_row(row)
             if row:
@@ -281,5 +235,6 @@ def register_exports(app, database):
     router = APIRouter(prefix="/api/owner/exports")
     router.add_api_route("", worker.list_exports, methods=["GET"])
     router.add_api_route("/{fight_id}/retry", worker.retry, methods=["POST"], status_code=202)
+    router.add_api_route("/{fight_id}/lift-hold", worker.lift_hold, methods=["POST"])
     app.include_router(router)
     return worker

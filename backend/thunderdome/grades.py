@@ -54,6 +54,20 @@ def report_counts(report, visible, hidden):
     return counts, True
 
 
+def own_suite(report, visible):
+    """The tests that ran and were not skipped in the fighter's own project. An original one needs all its cases.
+
+    None means that nobody looked. If its project did not report at all, no test is known to have run.
+    """
+    if not isinstance(report, dict) or "own_suite" not in report:
+        return None
+    names = report["own_suite"]
+    if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+        return set()
+    ran = Counter(name.split("[", 1)[0] for name in names)
+    return {name for name in ran if name not in visible or ran[name] >= visible[name][1]}
+
+
 def grade_fix(*, report, visible, hidden, applied, lines, fouls):
     counts, usable = report_counts(report, visible, hidden)
     visible_count, hidden_count = counts
@@ -66,7 +80,7 @@ def grade_fix(*, report, visible, hidden, applied, lines, fouls):
         for label, count in zip(("visible", "hidden"), counts):
             if count["passed"] != count["total"]:
                 reasons.append(f"{label}_tests_failed")
-    if not lines:
+    if lines == 0:
         reasons.append("no_source_change")
     if fouls:
         reasons.append("foul")

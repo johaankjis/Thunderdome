@@ -9,6 +9,7 @@ import {
   getOwnerExports,
   getOwnerOptions,
   isSampleModeEnabled,
+  liftExportHold,
   retryOwnerExport,
   startFight,
 } from '../lib/api';
@@ -453,6 +454,29 @@ export function OwnerPage() {
     } finally {
       retryingExportsRef.current.delete(fightId);
       setRetryingExports((prev) => ({ ...prev, [fightId]: false }));
+    }
+  };
+
+  const handleLiftHold = async (fightId: string) => {
+    if (sampleMode || !token) {
+      return;
+    }
+    setExportError(null);
+    setActionNotice(null);
+    try {
+      setExportsData(await liftExportHold(token, fightId));
+      setActionNotice(`Exports are no longer held by ${fightId}.`);
+    } catch (err: unknown) {
+      if (err instanceof ApiError) {
+        const message = formatOwnerError(err.status, err.code, err.message);
+        if (err.status === 401) {
+          handleUnauthorized(message);
+          return;
+        }
+        setExportError(message);
+      } else {
+        setExportError('Could not lift the hold. Try again.');
+      }
     }
   };
 
@@ -946,6 +970,23 @@ export function OwnerPage() {
                         are uploaded automatically.
                       </p>
                     )}
+
+                    {exportsData.held_by.map((fightId) => (
+                      <div key={fightId} className="owner-alert owner-alert--error" role="alert">
+                        <p>
+                          All exports are on hold. The output of {fightId} may hold a login. Check
+                          its run folder, and replace the login if it leaked.
+                        </p>
+                        <button
+                          type="button"
+                          className="btn btn--small btn--secondary"
+                          disabled={sampleMode}
+                          onClick={() => handleLiftHold(fightId)}
+                        >
+                          I checked it, allow exports
+                        </button>
+                      </div>
+                    ))}
 
                     {exportsData.exports.length === 0 ? (
                       <p className="owner-card__note">No exports in the queue yet.</p>

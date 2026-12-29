@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from .redaction import redact
+from .publication import line, private_text, public_data
+from . import packages
 from .scoring import SCORING_VERSION, decide
 from .wording import describe
 
@@ -19,6 +20,9 @@ TRANSITIONS = {
     "finished": set(),
     "no_contest": set(),
 }
+
+
+MIGRATIONS = {int(file.name.split("_")[0]): file for file in sorted(Path(__file__).with_name("migrations").glob("*.sql"))}
 
 
 class Problem(Exception):
@@ -41,7 +45,7 @@ def empty_corner(key, tool, tool_name):
         "corner": key, "tool": tool, "tool_name": tool_name,
         "version": None, "model": None, "model_source": None, "time_ms": None,
         "timed_out": None, "exit_code": None, "lines_added": None, "lines_removed": None,
-        "lines_changed": None, "patch": None, "fouls": [], "reviews": [], "grade": None, "score": None,
+        "lines_changed": None, "patch": None, "patch_status": "none", "fouls": [], "reviews": [], "grade": None, "score": None,
     }
 
 
@@ -50,11 +54,37 @@ def sample_corner(key):
 
 
 def event(kind, data, corner=None, t_ms=None):
+    """A public event. Only the allowed fields of the data survive, and the text is written from those alone."""
+    data = public_data(kind, data)
     return {"type": kind, "data": data, "text": describe(kind, data), "corner": corner, "t_ms": t_ms}
 
 
 def start_event(limit_ms):
     return event("fight_start", {"limit_ms": limit_ms}, t_ms=0)
+
+
+def public_event(entry):
+    """The public form of a private step or of a saved event, however old it is."""
+    return {**entry, **event(entry["type"], entry["data"], entry["corner"], entry["t_ms"])}
+
+
+def public_corner(corner):
+    """What is shown of a saved corner. Older versions altered patches, so one without a status is not shown."""
+    corner.setdefault("reviews", [])
+    if "patch_status" not in corner:
+        corner["patch_status"] = "withheld" if corner.get("patch") else "none"
+    if corner["patch_status"] != "published":
+        corner["patch"] = None
+    for found in (*corner.get("fouls", ()), *corner["reviews"]):
+        found.update({name: line(found[name]) for name in ("evidence", "note") if name in found})
+    return corner
+
+
+def require_public(*texts):
+    """Refuse the owner's own text instead of changing it."""
+    if any(text is not None and private_text(text) for text in texts):
+        raise Problem(422, "private_text", "This text looks like it holds a login, an email address or a home folder. "
+                                           "Take that out and try again")
 
 
 def no_contest_event(reason):
@@ -101,8 +131,10 @@ class Database:
             db.close()
         with self.transaction(write=True) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            for file in sorted(Path(__file__).with_name("migrations").glob("*.sql")):
-                number = int(file.name.split("_")[0])
+            if version > max(MIGRATIONS):
+                raise RuntimeError("This database was made by a newer version of Thunderdome. Use that version, "
+                                   "or restore the backup from before its upgrade.")
+            for number, file in MIGRATIONS.items():
                 if number <= version:
                     continue
                 statement = ""
@@ -126,7 +158,8 @@ class Database:
         db.execute("INSERT INTO bugs (id, title, type, report) VALUES (:id, :title, :type, :report)" + conflict, bug)
 
     def create_bug(self, fields):
-        bug = {"id": f"b_{uuid4().hex}", **redact(fields)}
+        require_public(fields["title"], fields["report"])
+        bug = {"id": f"b_{uuid4().hex}", **fields}
         with self.transaction(write=True) as db:
             self.insert_bug(db, bug)
         return bug
@@ -146,10 +179,11 @@ class Database:
         )
 
     def create_fight(self, fields):
+        require_public(*(fields[key][name] for key in ("a", "b") for name in ("tool", "tool_name")))
         with self.transaction(write=True) as db:
             kind = fields["kind"]
             corners = {
-                key: sample_corner(key) if kind == "sample" else empty_corner(key, **redact(fields[key]))
+                key: sample_corner(key) if kind == "sample" else empty_corner(key, **fields[key])
                 for key in ("a", "b")
             }
             fight = {
@@ -179,11 +213,11 @@ class Database:
         fight["bug"] = self.bug(db, fight.pop("bug_id"))
         if summary:
             fight["bug"]["report"] = None
+        fight["no_contest_reason"] = line(fight["no_contest_reason"])
         fight["decision"] = json.loads(fight["decision"]) if fight["decision"] else None
         fight["corners"] = {}
         for corner in db.execute("SELECT corner, data FROM corners WHERE fight_id = ? ORDER BY corner", (row["id"],)):
-            data = json.loads(corner["data"])
-            data.setdefault("reviews", [])  # Fights saved before reviews existed.
+            data = public_corner(json.loads(corner["data"]))
             if summary:
                 data["patch"] = None
             fight["corners"][corner["corner"]] = data
@@ -219,6 +253,8 @@ class Database:
     def append_events(db, fight_id, events):
         index = db.execute("SELECT MAX(id) FROM events WHERE fight_id = ?", (fight_id,)).fetchone()[0] or 0
         for i, entry in enumerate(events, start=index + 1):
+            if public_event(entry) != entry:
+                raise ValueError("Only public events can be saved")
             data = {**entry, "fight_id": fight_id, "id": i}
             db.execute("INSERT INTO events VALUES (?, ?, ?)", (fight_id, i, json.dumps(data)))
 
@@ -230,7 +266,8 @@ class Database:
             "SELECT data FROM events WHERE fight_id = ? AND id > ? ORDER BY id LIMIT ?",
             (fight_id, after, limit),
         )
-        return [json.loads(row["data"]) for row in rows]
+        # Events saved by older versions can hold raw commands and messages. They are kept, but never sent.
+        return [public_event(json.loads(row["data"])) for row in rows]
 
     def transition(self, db, fight_id, target, *, at=None, reason=None, decision=None,
                    scoring_version=None, events=None, recorded=False, no_contest_code=None):
@@ -246,7 +283,6 @@ class Database:
             if events is None:
                 events = [start_event(row["limit_ms"])]
         elif target in TERMINAL:
-            reason = redact(reason)
             db.execute(
                 """UPDATE fights SET status = ?, ended_at = ?, decision = ?,
                    no_contest_reason = ?, scoring_version = ?, no_contest_code = ?, stage = NULL,
@@ -260,6 +296,14 @@ class Database:
         else:
             db.execute("UPDATE fights SET status = ? WHERE id = ?", (target, fight_id))
         self.append_events(db, fight_id, events or ())
+        if target == "finished" and row["kind"] != "sample":
+            packages.approve(self, db, fight_id)
+
+    @staticmethod
+    def hold_exports(db, fight_id):
+        """Stop every export, because something private may have come out. Only the owner can lift this."""
+        db.execute("INSERT INTO export_holds (fight_id, since) VALUES (?, ?) ON CONFLICT(fight_id) DO NOTHING",
+                   (fight_id, now()))
 
     def wait_for_review(self, db, fight_id, events):
         """Free the ring, but leave the fight open until a person has ruled."""
@@ -278,10 +322,11 @@ class Database:
         corner = corners[key]
         if index >= len(corner["reviews"]):
             raise Problem(404, "not_found", "No review with that number")
+        require_public(note)
         review = corner["reviews"][index]
         if review not in open_reviews(corner):
             raise Problem(409, "already_ruled", "This review no longer needs a ruling")
-        review.update(ruling=ruling, note=redact(note))
+        review.update(ruling=ruling, note=note)
         foul = {name: review[name] for name in ("code", "evidence")}
         events = [event("ruling", dict(review), key)]
         if ruling == "foul":
@@ -291,14 +336,15 @@ class Database:
             events.append(event("foul", foul, key))
         if needs_review(corners):
             self.append_events(db, fight_id, events)
+            self.save_corners(db, fight_id, corners)
         else:
             decision, scores = decide(fight["kind"], corners)
             for scored, score in scores.items():
                 corners[scored]["score"] = score
+            self.save_corners(db, fight_id, corners)
             events.append(event("decision", {k: v for k, v in decision.items() if k != "reason_code"}))
             self.transition(db, fight_id, "finished", decision=decision, scoring_version=SCORING_VERSION,
                             events=events)
-        self.save_corners(db, fight_id, corners)
 
     def import_replay(self, fight, events):
         fight_id = fight["id"]

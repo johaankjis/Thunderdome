@@ -473,12 +473,6 @@ export function Arena({
                           </div>
                           <p className="event-text">{item.event.text}</p>
                           {detail ? <p className="event-detail mono">{detail}</p> : null}
-                          {item.event.type === 'message' && item.event.data.message.length > item.event.text.length ? (
-                            <details className="event-full">
-                              <summary>Full message</summary>
-                              <p>{item.event.data.message}</p>
-                            </details>
-                          ) : null}
                         </li>
                       );
                     })}

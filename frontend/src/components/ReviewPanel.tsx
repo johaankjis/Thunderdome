@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ApiError, ruleOnReview } from '../lib/api';
+import { ApiError, getOriginalPatch, ruleOnReview } from '../lib/api';
 import { formatOwnerError, foulCodeText, openReviews } from '../lib/format';
 import type { CornerId, Fight, Ruling } from '../types/api';
 import { DiffView } from './DiffView';
@@ -16,6 +16,27 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const download = async (corner: CornerId) => {
+    if (!token) {
+      return;
+    }
+    setError(null);
+    try {
+      const url = URL.createObjectURL(await getOriginalPatch(token, fight.id, corner));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${fight.id}-patch-${corner}.diff`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setError(err instanceof ApiError ? err.message : 'Could not get the patch. Try again.');
+    }
+  };
 
   const rule = async (corner: CornerId, review: number, ruling: Ruling) => {
     if (!token || saving) {
@@ -112,10 +133,20 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
               title={corner.tool_name}
               corner={key}
               patch={corner.patch}
+              status={corner.patch_status}
               linesAdded={corner.lines_added}
               linesRemoved={corner.lines_removed}
               linesChanged={corner.lines_changed}
             />
+            {token !== null && corner.patch_status === 'withheld' ? (
+              <button
+                type="button"
+                className="btn btn--small btn--secondary"
+                onClick={() => download(key)}
+              >
+                Download the original patch (private)
+              </button>
+            ) : null}
           </div>
         );
       })}

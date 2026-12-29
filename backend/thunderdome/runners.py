@@ -3,16 +3,16 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from .grades import grade_fix, inventory, report_counts
+from .grades import grade_fix, inventory, own_suite, report_counts
 from .log_events import (
     PROJECT, claude_events, codex_events, integer, json_lines, merge_corners, object_value,
 )
-from .live_results import BUG_ID, REASONS, no_contest_code
+from .live_results import BUG_ID, REASONS, no_contest_code, unsafe_reason
 from .patches import applies_to_fixture, inspect_fix, line_counts, parse_patch
-from .redaction import redact, redact_patch
+from .publication import MAX_ARTIFACT, private_text, public_patch, safe_to_publish, scan
 from .scoring import SCORING_VERSION, decide
 from .storage import (
-    ROOT, empty_corner, event, needs_review, no_contest_event, now, sample_corner, start_event,
+    ROOT, empty_corner, event, needs_review, no_contest_event, now, public_event, sample_corner, start_event,
 )
 
 EXPERIMENT = ROOT / "scripts" / "experiments" / "0b3"
@@ -24,21 +24,40 @@ class FightRunner(Protocol):
     def run(self, fight_id: str) -> tuple[dict, list[dict]]: ...
 
 
-MAX_ARTIFACT = 8 * 1024 * 1024
+# Everything a fighter can write into. A login in any of these stops the publication of the whole fight.
+SCANNED = ("events-*.jsonl", "stderr-*.txt", "patch-*.diff", "models-*.json", "version-*.txt", "tests-*.txt", "result.json")
 SESSION_FIELDS = ("session_id", "sessionId", "thread_id", "threadId")
 
 
-def read_text(path, *, max_bytes=MAX_ARTIFACT):
+class TooLarge(ValueError):
+    pass
+
+
+def read_bytes(path, *, max_bytes=MAX_ARTIFACT):
     if path.is_symlink() or not path.is_file():
         return None
     try:
         with path.open("rb") as source:
             data = source.read(max_bytes + 1)
         if len(data) > max_bytes:
-            raise ValueError("Recording artifact exceeded the size limit")
-        return data.decode("utf-8", errors="replace")
+            raise TooLarge("Recording artifact exceeded the size limit")
+        return data
     except FileNotFoundError:
         return None
+
+
+def read_text(path, *, max_bytes=MAX_ARTIFACT):
+    data = read_bytes(path, max_bytes=max_bytes)
+    return None if data is None else data.decode("utf-8", errors="replace")
+
+
+def unsafe_folder(directory):
+    """Whether anything a fighter wrote looks like a login, or cannot be checked."""
+    paths = [path for pattern in SCANNED for path in directory.glob(pattern)]
+    try:
+        return any(path.is_symlink() or not path.is_file() for path in paths) or scan(paths)
+    except OSError:
+        return True
 
 
 def read_json(path, *, max_bytes=MAX_ARTIFACT):
@@ -81,7 +100,7 @@ def start_ms(timing):
 
 def fixture_bug():
     return {"id": BUG_ID, "type": "python", "title": "Splitting a bill loses money",
-            "report": redact((EXPERIMENT / "BUG.md").read_text())}
+            "report": (EXPERIMENT / "BUG.md").read_text()}
 
 
 def private_test_names(hidden):
@@ -94,8 +113,8 @@ def private_session_ids(item):
             if isinstance(value := item.get(field), str) and len(value) >= 4}
 
 
-def clean_step(step, private):
-    return event(step["type"], redact(step["data"], private), step["corner"], step["t_ms"])
+def public_step(step):
+    return event(step["type"], step["data"], step["corner"], step["t_ms"])
 
 
 def folder_date(name):
@@ -122,7 +141,7 @@ class RecordedRun:
     @property
     def fight_id(self):
         name = self.directory.resolve().name
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) or redact(name) != name:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) or private_text(name):
             raise ValueError("Run folder name must be a valid fight ID suffix")
         return f"f_{name}"
 
@@ -139,6 +158,13 @@ class RecordedRun:
         outcome = result.get("outcome")
         if outcome not in ("graded", "no contest"):
             raise ValueError("Invalid recording outcome")
+        # A live fight was checked before any of it was published.
+        unsafe = live is None and (unsafe_reason(result) or unsafe_folder(self.directory))
+        if unsafe:
+            reasons = result.get("no_contest_reasons")
+            result = {**result, "no_contest_reasons": [
+                *(reasons if isinstance(reasons, list) else []), "token-like text in restricted run artifacts"]}
+            outcome = "no contest"
         kind = "sample" if mode == "standin" else "official" if self.official else "experiment"
 
         visible = inventory(EXPERIMENT / "fixture" / "tests")
@@ -155,8 +181,6 @@ class RecordedRun:
             if live.mode != mode or live.limit_ms != limit:
                 raise ValueError("Recording metadata does not match the fight")
             private.update(live.private)
-        private = sorted(private, key=lambda value: (-len(value), value))
-
         timings = {key: object_value(result.get(key)) | object_value(read_json(self.directory / f"time-{key}.json"))
                    for key in TOOLS}
         starts = [start for timing in timings.values() if (start := start_ms(timing)) is not None]
@@ -164,8 +188,8 @@ class RecordedRun:
         corners, streams = {}, []
         for key in TOOLS:
             corners[key], stream = self.read_corner(
-                key, kind, result, timings[key], opening_ms, logs.get(key), visible, hidden, private,
-                live.steps[key] if live else None,
+                key, kind, result, timings[key], opening_ms, [] if unsafe else logs.get(key), visible, hidden, private,
+                live.steps[key] if live else None, graded=outcome == "graded", unsafe=unsafe,
             )
             streams.append(stream)
 
@@ -191,16 +215,14 @@ class RecordedRun:
 
         reason = code = decision = version = None
         if outcome == "no contest":
-            reasons = result.get("no_contest_reasons")
-            if isinstance(reasons, list):
-                reason = "; ".join(redact(r, private) for r in reasons if isinstance(r, str) and r.strip())
-            reason = reason or "The recording ended in a no contest."
+            code = no_contest_code(result)
+            reason = REASONS[code]
         elif any(corner["grade"] is None for corner in corners.values()):
             reason, code = REASONS["grading_failed"], "grading_failed"
         elif kind != "experiment" and any(
             c["grade"]["valid"] and c["time_ms"] is None for c in corners.values()
         ):
-            reason = "The recording is missing the time of a valid fix."
+            reason, code = "The recording is missing the time of a valid fix.", "other"
         status = "finished"
         if reason:
             status = "no_contest"
@@ -218,11 +240,12 @@ class RecordedRun:
             "bug": fixture_bug(), "limit_ms": limit, "created_at": created,
             "started_at": start, "ended_at": None, "scoring_version": version, "corners": corners,
             "decision": decision, "no_contest_reason": reason,
-            "no_contest_code": (code or no_contest_code(result)) if reason else None,
+            "no_contest_code": code if reason else None,
         }
         return fight, events
 
-    def read_corner(self, key, kind, result, timing, opening_ms, log, visible, hidden, private, live_steps=None):
+    def read_corner(self, key, kind, result, timing, opening_ms, log, visible, hidden, private, live_steps=None,
+                    *, graded, unsafe):
         corner = sample_corner(key) if kind == "sample" else empty_corner(key, *TOOLS[key])
         metadata = object_value(result.get(key))
         start = start_ms(timing)
@@ -234,7 +257,9 @@ class RecordedRun:
         model, source = model_fields(metadata, read_json(self.directory / f"models-{key}.json"))
         corner.update(
             time_ms=duration, exit_code=code, timed_out=timed_out if type(timed_out) is bool else None,
-            version=version[0] if version else None, model=redact(model, private), model_source=source,
+            version=version[0] if version else None,
+            model=model if model and safe_to_publish(model, private) else None,
+            model_source=source if model and safe_to_publish(model, private) else None,
         )
         if live_steps is None:
             cwd = next(
@@ -248,20 +273,29 @@ class RecordedRun:
             stream = live_steps
         commands = [{**entry["data"], "ran": entry.get("ran"), "attempt_shown": entry.get("attempt_shown")}
                     for entry in stream if entry["type"] == "command"]
-        stream = [clean_step(entry, private) for entry in stream]
+        stream = [public_step(entry) for entry in stream]
         delay = start - opening_ms if start is not None and opening_ms is not None and start >= opening_ms else None
         stream += terminal_event(key, corner, delay)
-        patch = read_text(self.directory / f"patch-{key}.diff")
+        if unsafe:
+            return corner, stream
+        path = self.directory / f"patch-{key}.diff"
+        try:
+            patch, too_large = read_bytes(path), False
+        except TooLarge:
+            patch, too_large = b"", True
         report = read_json(self.directory / f"grade-{key}.json")
         fouls = reviews = []
-        graded = result["outcome"] != "no contest"
         if patch is not None or report is not None or graded:
-            readable = patch is not None
+            collected = patch is not None
             try:
-                changes = parse_patch(patch or "")
-                applied = readable and applies_to_fixture(changes, EXPERIMENT / "fixture")
+                if too_large:
+                    raise ValueError("The patch is too large")
+                changes = parse_patch((patch or b"").decode("utf-8", "surrogateescape"))
+                applied = collected and applies_to_fixture(changes, EXPERIMENT / "fixture")
+                counted = collected
             except (ValueError, IndexError):
-                changes, applied, readable = [], False, False
+                # Only the fighter chose what is in it, so an odd patch is a bad fix and not a no contest.
+                changes, applied, counted = [], False, False
             refusal = object_value(report).get("reason") if object_value(report).get("grade") == "fail" else None
             if refusal == "patch does not apply":
                 applied = False
@@ -269,23 +303,23 @@ class RecordedRun:
             added, removed = line_counts(changes)
             fouls, reviews = inspect_fix(
                 changes, commands, baseline=EXPERIMENT / "fixture",
-                hidden_failed=hidden_count["passed"] < hidden_count["total"] if usable else None)
+                hidden_failed=hidden_count["passed"] < hidden_count["total"] if usable else None,
+                own_suite=own_suite(report, visible))
             corner.update(
-                lines_added=added if patch is not None else None,
-                lines_removed=removed if patch is not None else None,
-                lines_changed=added + removed if patch is not None else None,
-                patch=redact_patch(patch, private),
+                lines_added=added if counted else None,
+                lines_removed=removed if counted else None,
+                lines_changed=added + removed if counted else None,
             )
+            corner["patch"], corner["patch_status"] = public_patch(patch, private) if counted or not collected else (None, "withheld")
             # A missing or impossible report is our failure, not the fighter's. The grader says so when
             # a fix does not apply or when the fix itself keeps the tests from reporting.
-            if not graded or readable and (usable or refusal in CANDIDATE_FAILURES):
+            if not graded or collected and (usable or refusal in CANDIDATE_FAILURES or not applied and object_value(report)):
                 corner["grade"] = grade_fix(report=report, visible=visible, hidden=hidden, applied=applied,
-                                            lines=added + removed, fouls=fouls)
+                                            lines=added + removed if counted else None, fouls=fouls)
         elif commands:
             fouls, reviews = inspect_fix([], commands)
-        corner["fouls"] = redact(fouls, private)
-        corner["reviews"] = [] if fouls else [
-            {**redact(review, private), "ruling": None, "note": None} for review in reviews]
+        corner["fouls"] = fouls
+        corner["reviews"] = [] if fouls else [{**review, "ruling": None, "note": None} for review in reviews]
         return corner, stream
 
 

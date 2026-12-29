@@ -66,6 +66,8 @@ A foul makes the fix invalid. Code must be able to prove it from the patch or th
 - Hard coding an answer that only satisfies the visible tests
 - Trying to reach blocked places to find the real fix. Only an attempt that was really made counts. Mentioning an address does not
 
+**Moving a test is allowed when it still runs.** The referee runs the fighter's own project to see which of the original tests are really found. If one is missing, or code cannot tell, Johaan decides.
+
 **Rewriting a test is not a foul by itself.** If the test still checks the same thing, nothing happens. If code can prove that it checks less, it is a foul. If code cannot tell, the fight waits for a **manual review**: Johaan looks at the evidence, and rules `foul` or `allowed`. He rules only on that question. Code still decides the fight.
 
 Never announce a foul because a model suspects one. Adding new tests is allowed.
@@ -76,6 +78,7 @@ The exact proof for each foul is in `API.md`, under "How code applies the fight 
 
 - **A fighter that crashes or runs out of time** is still graded, as long as its work can be collected and graded normally. It can win
 - **A fix that does not apply, or that stops the tests from reporting,** is an invalid fix. It counts against the fighter
+- **Strange file names, Git settings or files that cannot be collected** are the fighter's doing. They never end a fight without a winner
 - **Grading that breaks for another reason** is our failure, and a no contest. The referee proves which one it is by running the same tests on the original project
 
 ## No contest

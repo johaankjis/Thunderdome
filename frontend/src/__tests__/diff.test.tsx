@@ -38,6 +38,7 @@ describe('Diff parsing and safe rendering', () => {
         title="Sample Tool A"
         corner="a"
         patch={hostilePatch}
+        status="published"
         linesAdded={1}
         linesRemoved={1}
         linesChanged={2}
@@ -62,6 +63,7 @@ describe('Diff parsing and safe rendering', () => {
         title="Sample Tool B"
         corner="b"
         patch={null}
+        status="none"
         linesAdded={null}
         linesRemoved={null}
         linesChanged={null}
@@ -70,5 +72,21 @@ describe('Diff parsing and safe rendering', () => {
 
     expect(screen.getByText('No patch recorded for this corner.')).toBeInTheDocument();
     expect(screen.getByText('Line count not recorded')).toBeInTheDocument();
+  });
+
+  it('says when a patch is withheld instead of showing an altered one', () => {
+    render(
+      <DiffView
+        title="Codex"
+        corner="b"
+        patch={null}
+        status="withheld"
+        linesAdded={2}
+        linesRemoved={1}
+        linesChanged={3}
+      />,
+    );
+    expect(screen.getByText(/This patch is withheld/)).toBeInTheDocument();
+    expect(screen.getByText('3 source lines')).toBeInTheDocument();
   });
 });

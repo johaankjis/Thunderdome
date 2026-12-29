@@ -133,17 +133,18 @@ fight() {
     "$out/clock-$1.json" "${left:-null}" > "$out/.time-$1" && mv "$out/.time-$1" "$out/time-$1.json"
 }
 collect() {
-  on $1 --no-stdin -- sudo /opt/td/bin/td-fight 30 bash -c 'cd /srv/td/fight && rm -rf d && mkdir -p d/a d/b && tar -xf /opt/td/fixture.tar -C d/a && cp -rP project/. d/b/ && find d/b \( -name __pycache__ -o -name .pytest_cache -o -name .git \) -prune -exec rm -rf {} + ; cd d && git diff --no-index --no-renames --no-prefix a b; [ $? -le 1 ]' > "$out/patch-$1.diff"
+  on $1 --no-stdin -- sudo /opt/td/bin/td-fight 60 /opt/td/bin/td-collect > "$out/patch-$1.diff"
 }
+ours() { PYTHONPATH="$here/../../../backend" PYTHONDONTWRITEBYTECODE=1 python3 -m "$@"; }
 scan() {
   local files
   shopt -s nullglob
-  files=("$out"/events-*.jsonl "$out"/stderr-*.txt "$out"/patch-*.diff "$out"/models-*.json)
+  files=("$out"/events-*.jsonl "$out"/stderr-*.txt "$out"/patch-*.diff "$out"/models-*.json "$out"/version-*.txt "$out"/tests-*.txt)
   shopt -u nullglob
-  grep -lE 'sk-ant-[[:alnum:]_-]{15}|eyJ[A-Za-z0-9_-]{30}|"(refresh_token|access_token)"[[:space:]]*:' "${files[@]}"
+  ours thunderdome.publication "${files[@]}"  # The same check that the server makes before it publishes anything.
   case $? in
-    0) no_contest "token-like text in restricted run artifacts" ;;
-    1) return 0 ;;
+    0) return 0 ;;
+    1) no_contest "token-like text in restricted run artifacts" ;;
     *) no_contest "could not scan run artifacts" ;;
   esac
 }
@@ -151,10 +152,16 @@ grade() {
   policy $1 deny-all && restore $1 $grade_ck && on $1 --no-stdin -- sudo /opt/td/bin/td-check-clean >/dev/null || return 1
   mkdir -p "$out/in-$1/hidden"; cp hidden/test_*.py "$out/in-$1/hidden/"
   # Grade only what the size score counts. Everything else is left out, so nothing useful can hide in it.
-  PYTHONPATH="$here/../../../backend" PYTHONDONTWRITEBYTECODE=1 python3 -m thunderdome.patches < "$out/patch-$1.diff" > "$out/in-$1/fix.patch" || return 1
+  # own.patch is the whole fix. It only shows which of the original tests still run in the fighter's own project.
+  ours thunderdome.patches "$here/fixture" "$out/in-$1/own.patch" < "$out/patch-$1.diff" > "$out/in-$1/fix.patch"
+  case $? in
+    0) ;;
+    5) echo '{"grade":"fail","reason":"patch does not apply"}' > "$out/grade-$1.json"; return 0 ;;  # The fighter's fault.
+    *) return 1 ;;
+  esac
   fly sprites file push -o personal -s td-fighter-$1 -r "$out/in-$1" /tmp/in >/dev/null || return 1
   local rc=0
-  on $1 --no-stdin -- sudo /opt/td/bin/td-grade /tmp/in/fix.patch /tmp/in/hidden > "$out/grade-$1.json" 2> "$out/grade-$1.log" || rc=$?
+  on $1 --no-stdin -- sudo /opt/td/bin/td-grade /tmp/in/fix.patch /tmp/in/hidden /tmp/in/own.patch > "$out/grade-$1.json" 2> "$out/grade-$1.log" || rc=$?
   python3 -c 'import json,sys; sys.exit((int(sys.argv[2]), json.load(open(sys.argv[1]))["grade"]) not in {(0, "pass"), (1, "fail")})' "$out/grade-$1.json" "$rc"
 }
 

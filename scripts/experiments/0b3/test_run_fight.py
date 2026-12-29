@@ -20,6 +20,7 @@ corner = "a" if "td-fighter-a" in line else "b"
 if "td-fight 90 pytest" in line: print("5 passed in 0.01s")
 elif "--version" in line: print("2.1.286")
 elif "preflight" in line: print("0c355dd3a807c210b36ac99ab86753defd7e26ffe8bb7e9f738e6f01d081d5e8")
+elif "td-collect" in line: sys.stdout.write(os.environ.get("FAKE_PATCH_" + corner.upper(), ""))
 elif "td-grade" in line: print(json.dumps({"grade": "pass", "tests": 10, "not_passed": [], "missing": []}))
 elif "pgrep -cu" in line: print(0)
 elif "session" in line and "glob" in line: print('["gpt-x"]')
@@ -32,6 +33,7 @@ elif "--stdin" in args:
                           "tools": ["Read", "Edit", "Write", "Glob", "Grep", "Bash"], "mcp_servers": []}), flush=True)
         print(json.dumps({"type": "assistant", "message": {"model": "m", "content": []}}), flush=True)
     else: print(json.dumps({"type": "turn.completed"}), flush=True)
+    if os.environ.get("FAKE_LEAK") == corner: sys.stderr.write(json.dumps({"n": json.dumps({"refresh_" + "token": "made-up"})}))
     time.sleep(float(os.environ.get("FAKE_SECONDS", "0.3")))
     if os.environ.get("FAKE_DROP") == corner: sys.exit(255)
     code = int(os.environ.get("FAKE_EXIT", "0"))
@@ -137,6 +139,30 @@ class RunFight(unittest.TestCase):
                 run = self.run_folder(run_id=run_id)
                 self.assertIn(reason, json.loads((run / "result.json").read_text())["no_contest_reasons"])
                 self.assertEqual((run / "cleaned").exists(), reason != "cleanup failed")
+
+    def test_a_nested_login_stops_the_fight_and_still_cleans_up(self):
+        fight = self.start(FAKE_LEAK="b")
+        output = fight.communicate(timeout=30)[0]
+        self.assertEqual(fight.returncode, 3, output)
+        result = json.loads((self.run_folder() / "result.json").read_text())
+        self.assertEqual(result["no_contest_reasons"], ["token-like text in restricted run artifacts"])
+        self.assertFalse((self.run_folder() / "patch-b.diff").exists())
+        self.assert_clean()
+
+    def test_an_odd_patch_never_cancels_the_fight(self):
+        spaces = "diff --git b/my notes.txt b/my notes.txt\nnew file mode 100644\n--- /dev/null\n+++ b/my notes.txt\t\n@@ -0,0 +1 @@\n+x\n"
+        fight = self.start(FAKE_PATCH_A=spaces, FAKE_PATCH_B="The project cannot be collected.\n")
+        output = fight.communicate(timeout=30)[0]
+        self.assertEqual(fight.returncode, 0, output)
+        run = self.run_folder()
+        self.assertEqual((run / "in-a/fix.patch").read_text(), spaces)
+        self.assertEqual((run / "patch-a.diff").read_text(), spaces)
+        self.assertEqual(json.loads((run / "grade-a.json").read_text())["grade"], "pass")
+        self.assertEqual(json.loads((run / "grade-b.json").read_text()), {"grade": "fail", "reason": "patch does not apply"})
+        graded = [args for _, args in self.calls() if any("td-grade" in arg for arg in args)]
+        self.assertEqual(len(graded), 1)
+        self.assertIn("/tmp/in/own.patch", graded[0])
+        self.assert_clean()
 
     def test_a_lost_connection_is_a_no_contest(self):
         fight = self.start(FAKE_DROP="b")

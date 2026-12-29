@@ -15,11 +15,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
-from thunderdome import export_box
-from thunderdome.exports import LEASE_SECONDS, MAX_ATTEMPTS, MAX_DELAY, ExportWorker, package_replay, register_exports
+from thunderdome import export_box, packages
+from thunderdome.exports import LEASE_SECONDS, MAX_ATTEMPTS, MAX_DELAY, ExportWorker, register_exports
 from thunderdome.storage import Database, Problem, event
 
 FILES = ("bug.md", "patch-a.diff", "patch-b.diff", "grades.json", "events.jsonl", "decision.json", "manifest.json")
+PUBLISHED = {"patch": None, "patch_status": "none", "fouls": [], "reviews": [], "grade": None}
 PATCH = "diff --git a/tabs.py b/tabs.py\n--- a/tabs.py\n+++ b/tabs.py\n@@ -1 +1 @@\n-return 0\n+return 1\n"
 
 
@@ -167,7 +168,7 @@ def database(tmp_path, monkeypatch):
     return database
 
 
-def fight(database, fight_id="f_one", *, kind="official", status="finished", report="Fix the split.\n", day=1):
+def fight(database, fight_id="f_one", *, approve=True, corner_b=None, kind="official", status="finished", report="Fix the split.\n", day=1):
     stamp = f"2026-12-{day:02d}T01:00:00Z"
     decision = {"outcome": "unscored", "winner": None, "reason": "Setup test."} if kind == "experiment" else {
         "outcome": "win", "winner": "a", "reason": "Only A submitted a valid fix.",
@@ -181,10 +182,12 @@ def fight(database, fight_id="f_one", *, kind="official", status="finished", rep
              None if kind == "experiment" else 1, json.dumps(decision)),
         )
         db.executemany("INSERT INTO corners VALUES (?, ?, ?)", [
-            (fight_id, "a", json.dumps({"patch": PATCH, "grade": {"valid": True}})),
-            (fight_id, "b", json.dumps({"patch": None, "grade": None})),
+            (fight_id, "a", json.dumps({**PUBLISHED, "patch": PATCH, "patch_status": "published", "grade": {"valid": True}})),
+            (fight_id, "b", json.dumps({**PUBLISHED, "patch": PATCH, "patch_status": "published", **(corner_b or {})})),
         ])
-        database.append_events(db, fight_id, [event("message", {"message": "A public message."}, "a", 2)])
+        database.append_events(db, fight_id, [event("command", {"command": "pytest", "exit_code": 0}, "a", 2)])
+        if approve and status == "finished" and kind != "sample":
+            assert packages.approve(database, db, fight_id)
     return fight_id
 
 
@@ -212,7 +215,7 @@ def test_export_package(database, box, clock):
         events = database.events(db, fight_id)
     assert files["bug.md"] == replay["bug"]["report"].encode()
     assert files["patch-a.diff"] == PATCH.encode()
-    assert files["patch-b.diff"] == b""
+    assert files["patch-b.diff"] == PATCH.encode()
     assert json.loads(files["grades.json"]) == {"a": {"valid": True}, "b": None}
     assert json.loads(files["decision.json"]) == replay["decision"]
     assert list(map(json.loads, files["events.jsonl"].splitlines())) == events
@@ -286,8 +289,8 @@ def test_restart_after_saved_file(database, box, clock, monkeypatch, crash_after
     original = worker(database, clock)
     update = original._update
 
-    def crash_after_update(row, assignments, *values):
-        changed = update(row, assignments, *values)
+    def crash_after_update(row, assignments, *values, **options):
+        changed = update(row, assignments, *values, **options)
         if assignments == "files_done = ?" and values == (crash_after,):
             assert changed
             raise Crash
@@ -426,20 +429,126 @@ def test_two_workers(database, box, clock):
     assert all(count == 1 for count in Counter(box.requests).values())
 
 
-@pytest.mark.parametrize("leak", [
-    "gh" + "p_" + "abcd" * 8, "abc" + "@" + "example.org", "/home/" + "machine-user",
-    "test_hidden_" + "private_result", "test_exact_" + "shares", "C:\\Users\\" + "Jane",
-])
-def test_leak_refused_before_upload(database, box, clock, leak):
+LEAKS = [
+    "gh" + "p_" + "abcd" * 8, "abc" + "@" + "example.org", "/home/" + "machine-user", "test_hidden_" + "private_result",
+    "test_exact_" + "shares", "C:\\Users\\" + "Jane", json.dumps(json.dumps({"refresh_" + "token": "made-up"})),
+]
+
+
+@pytest.mark.parametrize("leak", LEAKS)
+@pytest.mark.parametrize("place", ["report", "patch", "reason", "event"])
+def test_a_leak_is_never_approved(database, box, clock, leak, place):
+    changed = PATCH.replace("+return 1", "+return 1  # " + leak)
+    fight_id = fight(database, approve=False, **({"report": leak} if place == "report" else {}),
+                     **({"corner_b": {"patch": changed}} if place == "patch" else {}))
+    with database.transaction(write=True) as db:
+        if place == "reason":
+            db.execute("UPDATE fights SET decision = ?", (json.dumps({"outcome": "draw", "winner": None, "reason": leak}),))
+        if place == "event":  # As an older version saved it, with the raw command.
+            db.execute("INSERT INTO events VALUES (?, 2, ?)", (fight_id, json.dumps(
+                {"type": "foul", "corner": "a", "t_ms": None, "id": 2, "fight_id": fight_id, "text": leak,
+                 "data": {"code": "test_deleted", "evidence": leak}})))
+        saved = packages.approve(database, db, fight_id)
+        contents = b"".join(row[0] for row in db.execute("SELECT contents FROM export_files"))
+    assert leak.encode() not in contents
+    assert not saved or place == "event" and "test_" not in leak
+    assert worker(database, clock).tick()
+    if not saved:
+        assert box.requests == []
+        assert (row(database)["status"], row(database)["last_error"]) == ("failed", "This fight has no approved files")
+
+
+def test_nothing_is_approved_or_exported_without_the_hidden_tests(database, box, clock, monkeypatch, tmp_path):
+    """td-ref does not have them, so only a fight that was approved before it got there can be exported."""
+    fight(database, "f_before")
+    monkeypatch.setattr(packages, "HIDDEN_DIRECTORY", tmp_path / "absent")
+    fight_id = fight(database, "f_after", approve=False, day=2)
+    with database.transaction(write=True) as db:
+        assert not packages.approve(database, db, fight_id)
+    exporter = worker(database, clock)
+    while exporter.tick():
+        pass
+    assert {item["fight_id"]: item["status"] for item in exporter.list_exports()["exports"]} == {
+        "f_before": "done", "f_after": "failed"}
+    assert list(box.folders) == ["fight-f_before"]
+    assert exporter.retry(fight_id)["status"] == "queued"  # Asking again does not help here.
+    assert exporter.tick() and exporter.list_exports()["exports"][0]["status"] == "failed"
+    monkeypatch.undo()
+
+
+def test_retry_approves_an_older_fight_where_the_hidden_tests_are(database, box, clock):
+    fight_id = fight(database, approve=False)
+    exporter = worker(database, clock)
+    assert exporter.tick() and row(database)["status"] == "failed"
+    assert exporter.retry(fight_id)["files_total"] == 7
+    assert exporter.tick() and row(database)["status"] == "done"
+
+
+def test_a_withheld_patch_is_left_out(database, box, clock):
+    fight(database, corner_b={"patch": "private", "patch_status": "withheld"})
+    with database.transaction() as db:
+        files = packages.approved(db, "f_one")
+    assert "patch-b.diff" not in files and len(files) == 6
+    assert json.loads(files["manifest.json"])["patches"] == {"a": "published", "b": "withheld"}
+
+
+def test_changed_files_are_refused(database, box, clock):
     fight(database)
     with database.transaction(write=True) as db:
-        database.append_events(db, "f_one", [event("message", {"message": leak}, "b", 3)])
+        for statement in ("UPDATE export_files SET contents = x'00'", "DELETE FROM export_files",
+                          "INSERT OR REPLACE INTO export_files SELECT fight_id, position, name, sha256, x'00' FROM export_files LIMIT 1"):
+            with pytest.raises(Exception, match="never changed"):
+                db.execute(statement)
+        db.execute("DROP TRIGGER export_files_no_update")
+        db.execute("UPDATE export_files SET contents = x'00' WHERE name = 'bug.md'")
     assert worker(database, clock).tick()
-    assert box.requests == []
-    record = row(database)
-    assert record["status"] == "failed"
-    assert record["last_error"] == "Export leak check failed for events.jsonl"
-    assert leak not in record["last_error"]
+    assert box.requests == [] and row(database)["last_error"] == "This fight has no approved files"
+
+
+def test_a_file_outside_the_list_is_refused(database, box, clock):
+    fight(database, corner_b={"patch": None, "patch_status": "none"})
+    with database.transaction(write=True) as db:
+        db.execute("INSERT INTO export_files VALUES ('f_one', 9, 'patch-b.diff', ?, ?)", (sha256(b"x").hexdigest(), b"x"))
+    assert worker(database, clock).tick()
+    assert box.requests == [] and row(database)["last_error"] == "The files are not the ones on the approved list"
+
+
+@pytest.mark.parametrize("after", [0, 1, 4])
+def test_a_hold_stops_pending_and_running_exports_until_the_owner_lifts_it(database, box, clock, monkeypatch, after):
+    first = fight(database, "f_first")
+    fight(database, "f_second", day=2)
+    unsafe = fight(database, "f_unsafe", status="no_contest", day=3)
+
+    def hold():
+        with database.transaction(write=True) as db:
+            database.hold_exports(db, unsafe)
+            database.hold_exports(db, unsafe)
+
+    exporter = worker(database, clock)
+    upload, sent = exporter.box.upload, []
+
+    def upload_then_hold(folder_id, name, data):
+        upload(folder_id, name, data)
+        sent.append(name)
+        if len(sent) == after:
+            hold()
+
+    monkeypatch.setattr(exporter.box, "upload", upload_then_hold)
+    if not after:
+        hold()
+    exporter.tick()
+    assert not exporter.tick()
+    assert len(sent) == after and all(not name.startswith("fight-") for name in box.folders)
+    listing = exporter.list_exports()
+    assert listing["held_by"] == [unsafe]
+    assert {item["fight_id"]: (item["status"], item["attempts"]) for item in listing["exports"]} == {
+        "f_first": ("queued", 0), "f_second": ("queued", 0)}
+    assert exporter.retry(first)["status"] == "queued" and not exporter.tick()
+    assert exporter.lift_hold(unsafe)["held_by"] == []
+    with pytest.raises(Problem, match="does not hold"):
+        exporter.lift_hold(unsafe)
+    assert exporter.tick() and exporter.tick() and not exporter.tick()
+    assert len(sent) == 14 and set(box.folders) == {"fight-f_first", "fight-f_second"}
 
 
 def test_redirect_refused(database, box, clock):
@@ -473,9 +582,7 @@ def test_offline_discovery_restart_and_owner_routes(database, clock, contract):
     official = fight(database, "f_official")
     experiment = fight(database, "f_experiment", kind="experiment", day=2)
     with database.transaction() as db:
-        replay, events = database.fight(db, experiment), database.events(db, experiment)
-    first_package = package_replay(replay, events)
-    assert first_package == package_replay(replay, events)
+        first_package = packages.approved(db, experiment)
     manifest = json.loads(first_package["manifest.json"])
     assert manifest["description"] == "This was an unscored setup test."
     assert manifest["kind"] == "experiment"

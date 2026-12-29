@@ -4,9 +4,8 @@ from collections import deque
 from datetime import UTC, datetime, timedelta
 
 from .commands import BLOCKED_HOSTS, runs_pytest, unwrap
-from .storage import event
+from .publication import PROJECT
 
-PROJECT = "/srv/td/fight/project"
 SUMMARY = re.compile(
     r"((?:\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)(?:, )?)+) in \d+(?:\.\d+)?s"
     r"(?: \(\d+:\d\d:\d\d\))?"
@@ -15,6 +14,11 @@ FETCH_FAILED = re.compile(r"could not resolve|couldn't resolve|unable to (?:acce
                           r"connection (?:refused|timed out|reset)|network is unreachable|name resolution", re.I)
 EXIT_CODE = re.compile(r"(?:Error: )?Exit code (\d{1,3})\b")
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def step(kind, data, corner, t_ms=None, **private):
+    """One private step of a fighter, with its raw data. storage.event() makes the public form of it."""
+    return {"type": kind, "data": data, "corner": corner, "t_ms": t_ms, **private}
 
 
 def integer(value):
@@ -65,12 +69,11 @@ def shows_attempt(output):
 
 def command_events(command, exit_code, output, completed, cwd, corner, time=None, ran=None):
     original = unwrap(command)
-    display = project_paths(original, cwd)
-    # "ran" is for the foul check only and is never published: True, False, or None when nothing says.
+    # "ran" is for the foul check only: True, False, or None when nothing says.
     if exit_code is not None or shows_attempt(output):
         ran = True
-    yield event("command", {"command": display, "exit_code": exit_code}, corner, time) | {
-        "ran": ran, "attempt_shown": shows_attempt(output)}
+    yield step("command", {"command": original, "exit_code": exit_code}, corner, time,
+               ran=ran, attempt_shown=shows_attempt(output))
     if completed and runs_pytest(original) and isinstance(output, str):
         # Line by line, so odd output cannot make this slow.
         summary = next((match for line in output.splitlines()
@@ -80,7 +83,7 @@ def command_events(command, exit_code, output, completed, cwd, corner, time=None
                       if len(count) <= 9}
             passed, failed = counts.get("passed", 0), counts.get("failed", 0)
             if "passed" in counts or "failed" in counts:
-                yield event("test_run", {"passed": passed, "failed": failed}, corner, time)
+                yield step("test_run", {"passed": passed, "failed": failed}, corner, time)
 
 
 def relative_time(timestamp, opening, start, duration):
@@ -106,11 +109,11 @@ def codex_step(raw, corner, cwd):
     kind, command = item.get("type"), item.get("command")
     completed = raw.get("type") == "item.completed"
     if kind == "agent_message" and completed and isinstance(item.get("text"), str):
-        yield event("message", {"message": project_paths(item["text"], cwd)}, corner)
+        yield step("message", {"message": item["text"]}, corner)
     elif kind == "file_change" and completed:
         paths = [path for change in objects(item.get("changes"))
                  if (path := path_value(change.get("path"), cwd)) is not None]
-        yield event("file_edit", {"paths": paths}, corner)
+        yield step("file_edit", {"paths": paths}, corner)
     elif kind == "command_execution" and isinstance(command, str):
         declined = item.get("status") == "declined"
         yield from command_events(command, integer(item.get("exit_code")) if completed and not declined else None,
@@ -120,17 +123,17 @@ def codex_step(raw, corner, cwd):
 
 def claude_step(block, result, corner, cwd, time):
     if block.get("type") == "text" and isinstance(block.get("text"), str):
-        yield event("message", {"message": project_paths(block["text"], cwd)}, corner)
+        yield step("message", {"message": block["text"]}, corner)
     if block.get("type") != "tool_use":
         return
     tool, args = block.get("name"), object_value(block.get("input"))
     if tool in ("Read", "Grep", "Glob"):
         action = "read" if tool == "Read" else "search"
         path = path_value(args.get("file_path") if tool == "Read" else args.get("path"), cwd)
-        yield event("file_read", {"action": action, "path": path}, corner, time)
+        yield step("file_read", {"action": action, "path": path}, corner, time)
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         path = path_value(args.get("file_path") or args.get("notebook_path"), cwd)
-        yield event("file_edit", {"paths": [path] if path else []}, corner, time)
+        yield step("file_edit", {"paths": [path] if path else []}, corner, time)
     elif tool == "Bash" and isinstance(args.get("command"), str):
         _, output, details = result or (None, {}, {})
         contents = output.get("content")

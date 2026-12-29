@@ -29,6 +29,7 @@
         "lines_removed": 4,
         "lines_changed": 10,
         "patch": "diff --git a/tabsplit/split.py b/tabsplit/split.py\n--- a/tabsplit/split.py\n+++ b/tabsplit/split.py\n@@ -8,4 +8,6 @@\n-    if total_cents < 0:\n-        raise ValueError(\"total_cents must not be negative\")\n-    share = total_cents // people\n-    return [share] * people\n+    if total_cents < 0:  # refunds are handled elsewhere\n+        raise ValueError(\"total_cents must be zero or more\")\n+    share, extra = divmod(total_cents, people)\n+    shares = [share] * people\n+    shares[:extra] = [share + 1] * extra\n+    return shares\n",
+        "patch_status": "published",
         "fouls": [],
         "reviews": [],
         "grade": {
@@ -64,6 +65,7 @@
         "lines_removed": 3,
         "lines_changed": 8,
         "patch": "diff --git a/tabsplit/split.py b/tabsplit/split.py\n--- a/tabsplit/split.py\n+++ b/tabsplit/split.py\n@@ -9,3 +9,5 @@\n-        raise ValueError(\"total_cents must not be negative\")\n-    share = total_cents // people\n-    return [share] * people\n+        raise ValueError(\"total_cents must be zero or more\")\n+    share = total_cents // people\n+    extra = total_cents - share * people\n+    first = [share + 1] * extra\n+    return first + [share] * (people - extra)\n",
+        "patch_status": "published",
         "fouls": [],
         "reviews": [],
         "grade": {
@@ -114,10 +116,8 @@
       "corner": "a",
       "t_ms": 4000,
       "type": "message",
-      "text": "I'll find how the split is calculated.",
-      "data": {
-        "message": "I'll find how the split is calculated."
-      }
+      "text": "Wrote a message",
+      "data": {}
     },
     {
       "id": 3,
@@ -125,10 +125,8 @@
       "corner": "b",
       "t_ms": null,
       "type": "message",
-      "text": "Let me look at the project first.",
-      "data": {
-        "message": "Let me look at the project first."
-      }
+      "text": "Wrote a message",
+      "data": {}
     },
     {
       "id": 4,
@@ -148,9 +146,11 @@
       "corner": "b",
       "t_ms": null,
       "type": "command",
-      "text": "Ran ls -la (exit 0)",
+      "text": "Ran ls (exit 0)",
       "data": {
-        "command": "ls -la",
+        "programs": [
+          "ls"
+        ],
         "exit_code": 0
       }
     },
@@ -164,7 +164,8 @@
       "data": {
         "paths": [
           "tabsplit/split.py"
-        ]
+        ],
+        "other_files": 0
       }
     },
     {
@@ -177,7 +178,8 @@
       "data": {
         "paths": [
           "tabsplit/split.py"
-        ]
+        ],
+        "other_files": 0
       }
     },
     {

@@ -3,6 +3,7 @@ import type {
   Bug,
   BugInput,
   EventList,
+  CornerId,
   Export,
   ExportList,
   Fight,
@@ -321,6 +322,35 @@ export async function getOwnerExports(
     return samples.getSampleOwnerExports();
   }
   return requestJson<ExportList>('/api/owner/exports', { token, signal });
+}
+
+/** The exact patch from the referee's private run folder. */
+export async function getOriginalPatch(
+  token: string,
+  fightId: string,
+  corner: CornerId,
+): Promise<Blob> {
+  const response = await fetch(
+    `/api/owner/fights/${encodeURIComponent(fightId)}/patch/${corner}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      `http_${response.status}`,
+      response.status === 404
+        ? 'This server does not have that patch. Look in the run folder of the referee.'
+        : 'Could not get the patch. Try again.',
+    );
+  }
+  return response.blob();
+}
+
+export async function liftExportHold(token: string, fightId: string): Promise<ExportList> {
+  return requestJson<ExportList>(`/api/owner/exports/${encodeURIComponent(fightId)}/lift-hold`, {
+    method: 'POST',
+    token,
+  });
 }
 
 export async function retryOwnerExport(

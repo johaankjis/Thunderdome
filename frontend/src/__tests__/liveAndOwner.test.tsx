@@ -43,6 +43,7 @@ function makeActiveFight(overrides: Partial<Fight> = {}): Fight {
         lines_removed: null,
         lines_changed: null,
         patch: null,
+        patch_status: 'none',
         fouls: [],
         grade: null,
         score: null,
@@ -56,6 +57,7 @@ function makeActiveFight(overrides: Partial<Fight> = {}): Fight {
         lines_removed: null,
         lines_changed: null,
         patch: null,
+        patch_status: 'none',
         fouls: [],
         grade: null,
         score: null,
@@ -387,7 +389,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
         return jsonResponse(realOptions);
       }
       if (url === '/api/owner/exports') {
-        return jsonResponse({ connected: false, exports: [] });
+        return jsonResponse({ connected: false, held_by: [], exports: [] });
       }
       if (url === '/api/fights' && init?.method === 'POST') {
         createCalls += 1;
@@ -451,6 +453,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     });
     const exportsWithFailure: ExportList = {
       connected: false,
+      held_by: ['f_unsafe'],
       exports: [
         {
           fight_id: 'f_failed_export',
@@ -481,6 +484,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     };
     let cancelCalls = 0;
     let retryCalls = 0;
+    let liftCalls = 0;
     let startErrorCode: string | null = null;
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -498,6 +502,11 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
         cancelCalls += 1;
         currentOptions = { ...sampleOwnerOptions, active_fight_id: null };
         return jsonResponse({ ...activeFight, stage: 'stopping' }, 202);
+      }
+      if (url === '/api/owner/exports/f_unsafe/lift-hold' && init?.method === 'POST') {
+        liftCalls += 1;
+        exportsWithFailure.held_by = [];
+        return jsonResponse(exportsWithFailure);
       }
       if (url === '/api/owner/exports/f_failed_export/retry' && init?.method === 'POST') {
         retryCalls += 1;
@@ -550,6 +559,14 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
       expect(retryCalls).toBe(1);
     });
     expect(screen.getByText('Queued')).toBeInTheDocument();
+
+    // A fight with possibly private output holds every export until the owner says so.
+    expect(screen.getByText(/all exports are on hold/i)).toHaveTextContent('f_unsafe');
+    await user.click(screen.getByRole('button', { name: 'I checked it, allow exports' }));
+    await waitFor(() => {
+      expect(screen.queryByText(/all exports are on hold/i)).not.toBeInTheDocument();
+    });
+    expect(liftCalls).toBe(1);
 
     // Check plain error words for fight_in_progress, wrong_mode, rules_not_approved, live_fights_disabled
     const errorCases: Array<[string, RegExp]> = [
@@ -620,7 +637,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
       t_ms: 2500,
       type: 'message',
       text: 'Inspecting split function.',
-      data: { message: 'Inspecting split function.' },
+      data: {},
     };
 
     act(() => {
@@ -800,7 +817,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
           t_ms: null,
           type: 'message',
           text: 'B working without timestamps',
-          data: { message: 'B working without timestamps' },
+          data: {},
         },
       ],
     };

@@ -59,7 +59,7 @@ $F sprites spend-limit -o personal -s td-fighter-a              # $0.18
 $F sprites spend-limit -o personal -s td-fighter-b              # $0.18
 ```
 
-**2. Build the release.** It holds the code, the site and a new database with the sample fights and the recorded fights we name. It has no tokens, logins, tests, controller or raw run folders. The script refuses to run with uncommitted changes.
+**2. Build the release.** It holds the code, the site and `records.sqlite3`, with the sample fights, the recorded fights we name and their approved export files. It has no tokens, logins, tests, controller or raw run folders. The server never uses `records.sqlite3` itself: installing copies its fights into the lasting database. The script refuses to run with uncommitted changes.
 
 ```bash
 scripts/dev/make-release.sh .tools/experiment-0b3/runs/20261229T153901Z
@@ -75,22 +75,40 @@ $F sprites spend-limit -o personal -s td-ref                    # must say $0.50
 $F sprites url -o personal -s td-ref                            # must say private
 ```
 
-**4. Install and start it.**
+**4. Install and start it.** Releases and records live apart, so a new release can never replace a record:
+
+```
+~/thunderdome/
+  releases/<commit>/   one folder per release, never changed
+  current              link to the release that runs
+  venv/                Python packages
+  data/                the only database, its lock and backups/. Never part of a release
+```
 
 ```bash
 $F sprites file push -o personal -s td-ref .tools/td-ref-release.tar.gz /tmp/release.tar.gz
 $F sprites exec -o personal -s td-ref --no-port-forward -- bash -ec '
-  mkdir -p ~/thunderdome && tar -xzf /tmp/release.tar.gz -C ~/thunderdome && rm /tmp/release.tar.gz
-  cd ~/thunderdome && python3 -m venv venv && venv/bin/pip install -q -r backend/requirements.txt
-  cat COMMIT && pwd'
+  mkdir -p ~/thunderdome/releases
+  cd ~/thunderdome
+  new="releases/$(tar -xzOf /tmp/release.tar.gz ./COMMIT)"
+  mkdir "$new"
+  tar -xzf /tmp/release.tar.gz -C "$new"
+  rm /tmp/release.tar.gz
+  [ -d venv ] || python3 -m venv venv
+  venv/bin/pip install -q -r "$new/backend/requirements.txt"
+  cd "$new/backend"
+  ~/thunderdome/venv/bin/python -m thunderdome.upgrade ../ ~/thunderdome/data --current ~/thunderdome/current
+  cat ../COMMIT
+  cd ~/thunderdome
+  pwd'
 ```
 
-Use the folder it prints as `D`. No owner token is set, so every owner route answers `503`. `TD_LIVE_FIGHTS` is not set, so no fight can start.
+`mkdir` stops if that release is already there, so nothing is unpacked over it. If a later line fails, fix the cause and run only the lines from `[ -d venv ]` on, with `new` set again. Use the folder it prints last as `D`. No owner token is set, so every owner route answers `503`. `TD_LIVE_FIGHTS` is not set, so no fight can start.
 
 ```bash
 D=/the/folder/it/printed
-$F sprites services register -o personal -s td-ref http --port 8080 --cwd $D/backend \
-  --env TD_DB=$D/data/thunderdome.sqlite3 --env TD_STATIC_DIR=$D/site \
+$F sprites services register -o personal -s td-ref http --port 8080 --cwd $D/current/backend \
+  --env TD_DB=$D/data/thunderdome.sqlite3 --env TD_STATIC_DIR=$D/current/site \
   -- $D/venv/bin/python -m thunderdome --host 0.0.0.0 --port 8080
 ```
 
@@ -117,11 +135,27 @@ $F sprites connectors find box -o personal -s td-ref --json          # connected
 $F sprites connectors find box -o personal -s td-fighter-a --json    # must be restricted. This wakes the fighter briefly
 ```
 
-Then register the service again with `--env TD_BOX_GATEWAY=<gateway address>`, and prove one export: the folder, the seven files and their SHA-1. If Box needs its separate upload address, set `TD_BOX_UPLOAD_GATEWAY` too. Uploading through the connector has never been tried.
+Then register the service again with `--env TD_BOX_GATEWAY=<gateway address>`, and prove one export: the folder, its files as listed in `manifest.json` (seven, or fewer when a patch was withheld), and their SHA-1. Before connecting, check that the owner page shows no hold and that each waiting fight has approved files. `td-ref` has no hidden tests, so it can only send files that were approved on Johaan's machine. If Box needs its separate upload address, set `TD_BOX_UPLOAD_GATEWAY` too. Uploading through the connector has never been tried.
 
 **Stop at once** if a bill shows anything unexpected, the limit cannot be set, the address is not private, or a step needs another resource.
 
-**Undo:** `$F sprites destroy -o personal -s td-ref`. Nothing on it is the only copy, except exports that are still waiting.
+**Undo:** `$F sprites destroy -o personal -s td-ref`. This also deletes `data/` with the export history, so download the newest backup first if any export was made.
+
+## Install a newer release
+
+The rules above still apply: build from a clean commit, and stop if anything looks wrong.
+
+1. Stop the service: `$F sprites services stop -o personal -s td-ref http`. Check the exact form with `--help` first. The upgrade refuses to run while a server uses the database
+2. Push the new release and run the command block of step 4 again. It prints how many fights it added, how many it left alone, and where the backup is
+3. Start it with `services start` in the same way, and check health and one old replay
+
+**What the upgrade does.** It works on a copy: back up and check the database, apply migrations, add the fights of the release that are not there yet, and compare every earlier fight, event, approval, hold and export with the backup. Only then does it swap the copy in and move `current`. A fight that is already there always keeps its own record, also if the release has a different one. If it prints `Nothing was changed`, the old release still works as before.
+
+**Going back.** Stop the service and point `current` at the older release: `ln -sfn releases/<commit> current` in `~/thunderdome`. If the newer release added a migration, the older server refuses the database. Then keep a copy of `data/thunderdome.sqlite3`, and put the backup from before the upgrade in its place. Anything recorded after that backup, such as a finished export, is only in the copy. Uploading again is safe: a file that is already in Box with the same SHA-1 counts as done.
+
+Backups are never deleted automatically. Johaan decides when to remove old ones.
+
+This was tested on Johaan's machine only, not on a Sprite.
 
 ## Before anything is public
 

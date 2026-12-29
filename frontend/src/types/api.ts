@@ -66,7 +66,7 @@ export type DecisionReasonCode =
 export interface Health {
   status: 'ok';
   live_fights_enabled: boolean;
-  contract_version: 3;
+  contract_version: 4;
   live_mode: LiveMode;
   active_fight_id: string | null;
 }
@@ -141,6 +141,8 @@ export interface Export {
 
 export interface ExportList {
   connected: boolean;
+  /** Fights with possibly private output. Nothing is exported while this is not empty. */
+  held_by: string[];
   exports: Export[];
 }
 
@@ -181,6 +183,9 @@ export interface Score {
   total: number;
 }
 
+/** A withheld patch may hold something private, so only the owner can get it. */
+export type PatchStatus = 'none' | 'published' | 'withheld';
+
 export interface Corner {
   corner: CornerId;
   tool: string;
@@ -194,7 +199,9 @@ export interface Corner {
   lines_added: number | null;
   lines_removed: number | null;
   lines_changed: number | null;
+  /** The exact patch, or null when there is none or it is withheld. */
   patch: string | null;
+  patch_status: PatchStatus;
   fouls: Foul[];
   reviews: Review[];
   grade: Grade | null;
@@ -249,9 +256,8 @@ export interface FightStartEvent extends EventBase {
 
 export interface MessageEvent extends EventBase {
   type: 'message';
-  data: {
-    message: string;
-  };
+  /** What a fighter writes is never published. */
+  data: Record<never, never>;
 }
 
 export interface FileReadEvent extends EventBase {
@@ -265,14 +271,17 @@ export interface FileReadEvent extends EventBase {
 export interface FileEditEvent extends EventBase {
   type: 'file_edit';
   data: {
+    /** Files of the original project. Names that the fighter chose are only counted. */
     paths: string[];
+    other_files: number;
   };
 }
 
 export interface CommandEvent extends EventBase {
   type: 'command';
   data: {
-    command: string;
+    /** Known program names, or "other". Arguments are never published. */
+    programs: string[];
     exit_code: number | null;
   };
 }

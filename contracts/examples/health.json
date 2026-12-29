@@ -3,5 +3,5 @@
   "live_fights_enabled": false,
   "live_mode": "off",
   "active_fight_id": null,
-  "contract_version": 3
+  "contract_version": 4
 }

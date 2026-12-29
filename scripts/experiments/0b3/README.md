@@ -1,6 +1,6 @@
 # Experiment 0B.3: first private two-fighter test
 
-Proves that two coding tools can fix the same bug at the same time, without a human, and be graded without access to any login. The bug is made up. This is an experiment, not a scored fight: `docs/FIGHT_RULES.md` scoring is not built yet.
+Proves that two coding tools can fix the same bug at the same time, without a human, and be graded without access to any login. The bug is made up. Runs are recorded as an `experiment` and never scored. Scoring exists in `backend/`, but official fights stay blocked until Johaan approves them.
 
 **Status:** one real fight finished on December 29, 2026. Both tools fixed the bug. Since then, both tools got the same test runner. It has passed local tests only: **the fighters still need new checkpoints before the next run**, see below.
 
@@ -21,7 +21,7 @@ To renew Claude Code's login, Johaan runs `claude-login.sh new`, then `claude-lo
 
 The browser authorization code completes the `setup-token` flow. The OAuth token that Claude Code prints afterward is the credential saved on Fighter A. Remote interactive TTY input truncated earlier attempts. The successful repair used non-interactive `tdfly sprites exec --stdin` to transfer the complete token without printing it. The save helper now reads the hidden input at the local terminal and uses that transport. A subscription request through the fight sandbox returned `OK` from `claude-sonnet-5-5`, and the verified credential was checkpointed as `fight-0b3-v2`. File permissions and a local login status check alone cannot verify provider acceptance.
 
-Output goes to the ignored `.tools/experiment-0b3/`: `runs/` for real fights, `standin-runs/` for stand-ins and `login-checks/` for login checks. Raw output can contain sensitive text, so never commit it.
+Output goes to the ignored `.tools/experiment-0b3/`: `runs/` for real fights, `standin-runs/` for stand-ins and `login-checks/` for login checks. Raw output can contain sensitive text, so never commit, upload or export it. The server publishes a short list of facts from it, see What is public in `docs/API.md`.
 
 ## Manifest
 
@@ -48,7 +48,7 @@ Both tools are installed on both Sprites, with automatic updates off for Claude 
 | `grade-0b3-v2`, `fight-0b3-v2` on A, `fight-0b3` on B | The versions before the shared test runner |
 | `fight-0b3` on A | Holds a rejected Claude login. Never use it |
 
-**To add the test runner, once Johaan approves starting the fighters.** No new login is needed. On each fighter, once for the old `grade` checkpoint and once for the old `fight` checkpoint: deny all network access, restore it, upload `.tools/experiment-0b3/setup`, run `install-test-runner.sh` there as root, delete the upload, and take the new checkpoint. Run `td-check-clean` before taking `grade-m11`. Then prove it, in this order:
+**To add the test runner, once Johaan approves starting the fighters.** No new login is needed. On each fighter, once for the old `grade` checkpoint and once for the old `fight` checkpoint: deny all network access, restore it, upload `.tools/experiment-0b3/setup`, run `install-test-runner.sh` there as root (it installs all current `td-*` programs, so the old checkpoint also gets the new collector and grader), delete the upload, and take the new checkpoint. Run `td-check-clean` before taking `grade-m11`. Then prove it, in this order:
 
 1. `run-fight.sh --stand-in probe-tests probe-tests`. Every `probe` line must say `blocked`, and `command -v pytest` must print `/opt/td/shims/pytest`
 2. As the fighter on B, `codex sandbox` with the same settings must be able to run `pytest -q`. This uses no AI
@@ -83,16 +83,18 @@ The controller starts each CLI once and stops it at its first emitted retry or e
 
 ## Grading
 
-1. Collect the fix as a text patch. Stop if any output looks like a login token.
-2. Deny all network access, restore `grade-0b3-v2` and confirm that no login is present.
-3. Apply the patch to the original code, ignoring changes to `tests/`, `pyproject.toml` and `conftest.py`.
+1. `td-collect` prints the fighter's changes as a patch, as the fighter's user and with no network. It ignores every Git setting that the fighter left, passes file names with a zero byte between them, and skips `.git`, `__pycache__`, `.pytest_cache`, pipes and sockets. A project over 256 MB, a file over 8 MB or a project that cannot be read gives an unusable patch. That is the fighter's failure, not ours.
+2. Stop if any output looks like a login. This is the same check that the server uses, in `backend/thunderdome/publication.py`.
+3. Deny all network access, restore `grade-m11` and confirm that no login is present. Apply only the files that count toward the size score, by the list in `docs/API.md`. A patch that does not fit the original project is a failed fix.
 4. Add the hidden tests and run everything with no network, control API or home folders, for at most 60 seconds.
-5. Pass only if every expected test ran and passed. A missing or strange report is a failure.
-6. Restore `grade-0b3-v2` and stop both Sprites. This happens however a run ends.
+5. Pass only if every expected test ran and passed. If the fix leaves no report, the same tests run on the original project: if those report, the fix failed, and if they do not, grading is broken and the fight is a no contest.
+6. After the grade is settled, run `pytest` on the fighter's own project, without the hidden tests. `own_suite` in `grade-*.json` lists the tests that ran, so the server can see whether a moved test is really found. It can only lead to a manual review.
+7. Restore `grade-m11` and stop both Sprites. This happens however a run ends.
 
 ## Known limits
 
 - A malicious fix could read the hidden tests while they run and fake a full pass. Read both patches by hand.
-- A tool can read its own login. The token check catches plain text, not disguised text.
-- A new binary file makes the patch fail.
+- A tool can read its own login. The token check also looks through nested JSON, escapes, base64 and hex, but it cannot catch every disguise.
+- A binary file, link or submodule among the counted files makes the fix invalid. One that does not count, such as a cache, is ignored.
+- The code that lists `own_suite` runs beside the fighter's code, so a malicious fix could fake that list.
 - These hidden tests are visible in this repository, so the fixture is only good for testing the pipeline. Never commit hidden tests for a real fight.

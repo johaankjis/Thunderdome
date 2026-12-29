@@ -213,3 +213,13 @@ def test_stream_observes_terminal_transition_after_connecting(api, contract, mon
         events = [contract("Event", json.loads(frame.splitlines()[-1].removeprefix("data: ")))
                   for frame in frames[:-1]]
         assert [e["type"] for e in events] == ["fight_start", "no_contest"]
+
+
+def test_private_text_of_the_owner_is_refused_and_not_changed(api):
+    with TestClient(create_app()) as client:
+        url = "/api/fights/" + add_fight(client, api)["id"]
+        private = "Ask someone@" + "example.org"
+        for path, body in (("/api/bugs", {"title": "x", "type": "python", "report": private}),
+                           (url + "/no-contest", {"reason": private})):
+            error(api, client.post(path, headers=AUTH, json=body), 422, "private_text")
+        assert api(client.get(url), "Fight")["status"] == "pending"

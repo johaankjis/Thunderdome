@@ -1,10 +1,12 @@
 import { useMemo } from 'react';
 import { parseUnifiedDiff } from '../lib/diff';
+import type { PatchStatus } from '../types/api';
 
 export interface DiffViewProps {
   title: string;
   corner: 'a' | 'b';
   patch: string | null;
+  status: PatchStatus;
   linesAdded: number | null;
   linesRemoved: number | null;
   linesChanged: number | null;
@@ -14,6 +16,7 @@ export function DiffView({
   title,
   corner,
   patch,
+  status,
   linesAdded,
   linesRemoved,
   linesChanged,
@@ -43,7 +46,11 @@ export function DiffView({
       </header>
 
       {lines.length === 0 ? (
-        <p className="diff-empty">No patch recorded for this corner.</p>
+        <p className="diff-empty">
+          {status === 'withheld'
+            ? 'This patch is withheld because it may hold something private. The referee keeps the original.'
+            : 'No patch recorded for this corner.'}
+        </p>
       ) : (
         <div className="diff-scroll" tabIndex={0} role="region" aria-label={`${title} patch diff`}>
           <table className="diff-table">

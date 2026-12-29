@@ -2,7 +2,6 @@
 
 import fnmatch
 import re
-import shlex
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -11,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from .answers import fixed_answers, test_examples
 from .code_scan import ALWAYS, JS_SUFFIXES, Facts, config_facts, javascript_facts, python_facts, weaker
 from .commands import blocked_address
+from .publication import MAX_ARTIFACT, public_path
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 SETUP_FILES = {"conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"}
@@ -37,17 +37,34 @@ def patch_path(name):
     return name[2:] if name.startswith(("a/", "b/")) else name
 
 
+def unquote(name):
+    """Undo Git's quoting of a name with unusual characters. Git quotes the bytes, so join them before decoding."""
+    if not name.startswith('"'):
+        return name
+    if not re.fullmatch(r'"(?:[^"\\]|\\(?:[abtnvfr"\\]|[0-3][0-7]{2}))*"', name):
+        raise ValueError("Invalid quoted file name")
+    letters = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+    raw = re.sub(rb'\\([0-3][0-7]{2}|[abtnvfr"\\])', lambda match: bytes([
+        letters[key] if (key := match[1].decode()) in letters else int(key, 8)]), name[1:-1].encode("utf-8", "surrogateescape"))
+    return raw.decode("utf-8", "surrogateescape")
+
+
 def header_path(line):
-    name = line[4:].split("\t")[0]
-    if name.startswith('"'):
-        name = shlex.split(name)[0]
-    return patch_path(name)
+    return patch_path(unquote(line[4:].split("\t")[0]))
 
 
 def git_paths(line):
-    # Text hunks have authoritative ---/+++ paths when a name contains spaces.
-    match = re.fullmatch(r"(a/.*) (b/.*)", line[11:])
-    return match.groups() if match else shlex.split(line[11:])
+    """Both names of a "diff --git" line. Without renames they differ only in their first letter.
+
+    So the space in the middle separates them, whatever spaces the names have themselves.
+    """
+    names = line[11:]
+    middle = len(names) // 2
+    old, new = unquote(names[:middle]), unquote(names[middle + 1:])
+    if len(names) % 2 == 0 or names[middle] != " " or old[1:2] != "/" or old[2:] != new[2:] or (
+            {old[:2], new[:2]} - {"a/", "b/"}):
+        raise ValueError("Invalid file header")
+    return old, new
 
 
 def parse_patch(patch):
@@ -138,11 +155,15 @@ def source_file(name):
     )
 
 
+def sections(patch):
+    return [section for section in re.split(r"(?m)^(?=diff --git )", patch) if section]
+
+
 def graded_patch(patch):
     """Keep only the source files. What the size score does not count must not reach the tests either."""
     kept = []
-    for section in re.split(r"(?m)^(?=diff --git )", patch):
-        if section and all(source_file(name) for change in parse_patch(section)
+    for section in sections(patch):
+        if all(source_file(name) for change in parse_patch(section)
                            for name in (change.old, change.new) if name):
             kept.append(section)
     return "".join(kept)
@@ -231,10 +252,24 @@ def skip_of(facts, test):
     return None
 
 
-def compare_tests(before, after, elsewhere=()):
+def names_in(facts, test):
+    """The file's own names that a test uses, by looking for them in its body."""
+    return {name for name in facts.names_used.get(test, ())}
+
+
+def runs_the_same(facts, new, before, old, clean):
+    """Whether a moved test certainly runs in its new file, and uses the same helpers and imports there."""
+    if not clean or facts.hooks or facts.exclusions or facts.unsure.intersection(new[:length] for length in range(len(new) + 1)):
+        return False
+    return all(before.meaning(name) == facts.meaning(name) for name in names_in(before, old) | names_in(facts, new))
+
+
+def compare_tests(before, after, elsewhere=(), *, clean=True, renamed=None):
     """Return (what is proven, what a person has to judge) about the tests that were already there.
 
     elsewhere lists (facts, new tests, whether they are collected) for the other test files of the fix.
+    clean says that the fix does not touch any test setup, which could keep a new file from running.
+    renamed collects, for the name of each old test, the names of the tests that took its place.
     """
     proven, unclear = set(), set()
     added = sorted(after.tests.keys() - before.tests.keys())
@@ -246,9 +281,14 @@ def compare_tests(before, after, elsewhere=()):
                                and replaces(after, new, before, test)), None)
         if match:
             renames[test] = match
+            if renamed is not None:
+                renamed.setdefault(test[-1], set()).add(match[-1])
             continue
-        moved = {skip_of(facts, new) for facts, names, runs in elsewhere if runs
-                 for new in names if replaces(facts, new, before, test)}
+        if renamed is not None:
+            renamed.setdefault(test[-1], set()).update(
+                new[-1] for facts, names, runs in elsewhere if runs for new in names if replaces(facts, new, before, test))
+        moved = {skip_of(facts, new) or (None if runs_the_same(facts, new, before, test, clean) else "possible")
+                 for facts, names, runs in elsewhere if runs for new in names if replaces(facts, new, before, test)}
         if not moved:
             # A new test may cover the same thing in another way. Without one, the check is simply gone.
             (unclear if added or any(names for _, names, _ in elsewhere) else proven).add("test_deleted")
@@ -272,6 +312,8 @@ def compare_tests(before, after, elsewhere=()):
         unclear.add("test_weakened")
 
     survivors = {renames.get(test, test) for test in before.tests}
+    if any(owner == test[:len(owner)] for owner in after.unsure - before.unsure for test in survivors):
+        unclear.add("test_skipped")
     scopes = {test[:length] for test in survivors for length in range(len(test) + 1)}
     for found, old, new in ((proven, before.skips, after.skips),
                             (unclear, before.possible_skips, after.possible_skips)):
@@ -336,15 +378,27 @@ EVIDENCE = {
 }
 
 
-def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None):
-    """Return (fouls, reviews). A foul is proven by the code. A review has to be judged by a person."""
-    fouls, reviews = {}, {}
+def described(path):
+    """A path for a public text. The fighter chose every name that is not in the original project."""
+    if public_path(path):
+        return path
+    name = PurePosixPath(path).name
+    return f"a {name} file" if name in SETUP_FILES else "another file"
+
+
+def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None, own_suite=None):
+    """Return (fouls, reviews). A foul is proven by the code. A review has to be judged by a person.
+
+    own_suite holds the names of the tests that ran in the fighter's own project, if that is known.
+    """
+    fouls, reviews, renamed = {}, {}, {}
 
     def add(code, path, *, proven):
-        evidence = EVIDENCE[code][0 if proven else 1].format(path)
+        evidence = EVIDENCE[code][0 if proven else 1].format(described(path))
         (fouls if proven else reviews)[code, path] = {"code": code, "evidence": evidence}
 
     tests = baseline_tests(baseline) if baseline is not None else None
+    clean = not any(PurePosixPath(change.path or "").name in SETUP_FILES for change in changes)
     elsewhere = []
     for change in changes:
         if change.new and test_file(change.new) and (versions := source_versions(change, baseline)):
@@ -381,13 +435,31 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None):
                 add("test_setup_changed" if setup else "test_weakened", path, proven=False)
             continue
         if existing_test:
-            proven, unclear = compare_tests(before, after, [found for other, found in elsewhere if other is not change])
+            proven, unclear = compare_tests(before, after, [found for other, found in elsewhere if other is not change],
+                                            clean=clean, renamed=renamed)
             for code in proven | unclear:
                 add(code, path, proven=code in proven)
         if setup or existing_test:
             hidden, unclear = compare_setup(before, after, tests, str(PurePosixPath(path).parent))
             if setup and (hidden or unclear) or unclear:
                 add("test_setup_changed", path, proven=setup and hidden)
+
+    # The settings must not hide a new file either, if a test was moved there.
+    if tests is not None and "test_deleted" not in {code for code, _ in fouls}:
+        homes = [change.new for change, (_, names, _) in elsewhere if names and change.new not in tests]
+        for change in changes if homes else ():
+            if change.path and PurePosixPath(change.path).name in SETUP_FILES and (versions := source_versions(change, baseline)):
+                before, after = (facts_of(change.path, source) or Facts() for source in versions)
+                if compare_setup(before, after, homes, str(PurePosixPath(change.path).parent))[0] and any(
+                        code in {"test_deleted", "test_skipped"} for code, _ in reviews):
+                    add("test_setup_changed", change.path, proven=True)
+
+    if own_suite is not None and baseline is not None and (missing := {
+            name for name in original_names(baseline) if name not in own_suite and not own_suite & renamed.get(name, set())}):
+        if not fouls.keys() | reviews.keys() or not any(code.startswith("test_") for code, _ in (*fouls, *reviews)):
+            names = "1 original test" if len(missing) == 1 else f"{len(missing)} original tests"
+            reviews["test_skipped", ""] = {
+                "code": "test_skipped", "evidence": f"{names} did not run, or did not report, in the fighter's own project."}
 
     if evidence := copied_answers(changes, baseline):
         proven = hidden_failed is True
@@ -404,6 +476,12 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None):
             "code": "blocked_access",
             "evidence": "A command names a blocked host or control socket, but the log does not show whether it was tried."}
     return list(fouls.values()), list(reviews.values())
+
+
+def original_names(baseline):
+    """The names of the tests that pytest finds in the original project."""
+    return {test[-1] for name in baseline_tests(baseline) if name.endswith(".py")
+            for test in getattr(python_facts(text_of(Path(baseline) / name)), "tests", ())}
 
 
 def blocked_attempt(command):
@@ -432,7 +510,7 @@ def copied_answers(changes, baseline):
         before, after = map(fixed_answers, versions)
         for inputs, result in after - before:
             if any(inputs <= known and result in results for known, results in examples):
-                return f"{change.new} returns the answer of a visible test for that test's own input."
+                return f"{described(change.new).capitalize() if not public_path(change.new) else change.new} returns the answer of a visible test for that test's own input."
     return None
 
 
@@ -481,7 +559,29 @@ def applies_to_fixture(changes, fixture):
     return True
 
 
+def main():
+    """python3 -m thunderdome.patches PROJECT OWN_PATCH: read a patch and write the part of it that is graded.
+
+    OWN_PATCH gets the whole patch without files that a text patch cannot carry, such as binary ones.
+
+    Exits 5 when the patch cannot be used. That is the fighter's fault, whatever its file names look like.
+    """
+    raw = sys.stdin.buffer.read(MAX_ARTIFACT + 1)
+    try:
+        if len(raw) > MAX_ARTIFACT:
+            return 5
+        # Bytes that are not text have to survive, because git checks them.
+        text = raw.decode("utf-8", "surrogateescape")
+        if not applies_to_fixture(parse_patch(text), Path(sys.argv[1])):
+            return 5
+        graded = graded_patch(text)
+        own = "".join(part for part in sections(text) if not any(change.unsupported for change in parse_patch(part)))
+    except (ValueError, IndexError):
+        return 5
+    Path(sys.argv[2]).write_bytes(own.encode("utf-8", "surrogateescape"))
+    sys.stdout.buffer.write(graded.encode("utf-8", "surrogateescape"))
+    return 0
+
+
 if __name__ == "__main__":
-    # Bytes that are not text have to survive, because git checks them.
-    text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
-    sys.stdout.buffer.write(graded_patch(text).encode("utf-8", "surrogateescape"))
+    sys.exit(main())

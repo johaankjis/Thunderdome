@@ -184,6 +184,7 @@ describe('Thunderdome screens, honesty rules, and states', () => {
           model_source: 'confirmed',
           time_ms: null,
           patch: null,
+          patch_status: 'none',
           grade: null,
           score: null,
         },
@@ -195,6 +196,7 @@ describe('Thunderdome screens, honesty rules, and states', () => {
           model_source: 'requested',
           time_ms: null,
           patch: null,
+          patch_status: 'none',
           grade: null,
           score: null,
         },
@@ -232,7 +234,7 @@ describe('Thunderdome screens, honesty rules, and states', () => {
       t_ms: 5000,
       type: 'message',
       text: 'Checking the failing unit test now.',
-      data: { message: 'Checking the failing unit test now.' },
+      data: {},
     };
 
     act(() => {

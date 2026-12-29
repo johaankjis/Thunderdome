@@ -567,7 +567,7 @@ for corner in ("a", "b"):
 (folder / "stage").write_text("fighting")
 with (folder / "events-a.jsonl").open("w", buffering=1) as log:
     step = {"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "id": "x", "name": "Read", "input": {"file_path": "source.py"}}]}}
+        {"type": "tool_use", "id": "x", "name": "Read", "input": {"file_path": "tabsplit/split.py"}}]}}
     log.write(json.dumps(step) + "\\n")
     (folder / "pending").touch()
     while not (folder / "resume").exists():
@@ -594,4 +594,95 @@ raise SystemExit(3)
             (folder / "finish").touch()
         data = replay(client, url, contract)
         assert [item["type"] for item in data["events"]] == ["fight_start", "file_read", "no_contest"]
-        assert data["events"][1]["data"]["path"] == "source.py"
+        assert data["events"][1]["data"]["path"] == "tabsplit/split.py"
+
+
+UNSAFE = """
+signal.signal(signal.SIGTERM, signal.SIG_IGN)  # Like the real one, it finishes its cleaning first.
+secret = json.dumps({"n": json.dumps({"refresh_" + "token": "made-up"})})
+def say(name):
+    with (folder / "events-b.jsonl").open("a") as log:
+        log.write(json.dumps({"type": "item.completed", "item": {"id": name, "type": "agent_message", "text": name}}) + "\\n")
+for corner in ("a", "b"):
+    save(f"start-{corner}.json", {"start_ms": now})
+(folder / "stage").write_text("fighting")
+say("before")
+while not (folder / "go").exists():
+    time.sleep(.01)
+%s
+say("after")
+for n in range(20):
+    time.sleep(.03)
+    say(f"later {n}")
+save("result.json", {"no_contest_reasons": ["token-like text in restricted run artifacts"]})
+clean()
+raise SystemExit(3)
+"""
+
+
+@pytest.mark.parametrize("leak", [
+    '(folder / "stderr-a.txt").write_text(secret)',
+    '(folder / "patch-b.diff").write_text("+" + secret)',
+    'save("models-b.json", [secret])',
+    'save("result.json", {"no_contest_reasons": ["cleanup failed", "token-like text in restricted run artifacts"]})',
+    'save("result.json", {"no_contest_reasons": ["could not scan run artifacts"]})',
+    '(folder / "events-a.jsonl").write_text(\'{"malformed": "\' + secret)',
+    '(folder / "stderr-b.txt").symlink_to("/etc/hostname")',
+])
+def test_nothing_is_published_after_an_unsafe_file_while_the_cleaning_goes_on(live_env, contract, monkeypatch, leak):
+    monkeypatch.setenv("TD_LIVE_FIGHTS", "real")
+    app = create_app(live_directory=live_env, live_command=fake_command(live_env.parent, UNSAFE % leak),
+                     live_timing=LiveTiming(poll=0.02))
+    with TestClient(app) as client:
+        url = create(client, kind="experiment", limit=600000)
+        fight_id = start(client, url, contract)
+
+        def said():
+            return [item["type"] for item in client.get(url + "/events").json()["events"]].count("message")
+        wait_for(lambda: said() == 1, "the message before")
+        (live_env / fight_id[2:] / "go").touch()
+        held = wait_for(lambda: client.get("/api/owner/exports", headers=AUTH).json()["held_by"] or None, "the hold")
+        assert held == [fight_id]
+        running = client.get(url).json()["stage"]  # The controller still has its cleaning to do.
+        lift = client.post(f"/api/owner/exports/{fight_id}/lift-hold", headers=AUTH)
+        assert running is None or lift.json()["error"]["code"] == "fight_active"
+        data = replay(client, url, contract)
+        assert data["fight"]["no_contest_code"] == "unsafe_output"
+        assert [item["type"] for item in data["events"]] == ["fight_start", "message", "no_contest"]
+        lifted = client.post(f"/api/owner/exports/{fight_id}/lift-hold", headers=AUTH)
+        assert contract("ExportList", lifted.json())["held_by"] == []
+
+
+def test_a_restart_still_notices_an_unsafe_folder(live_env, contract, monkeypatch):
+    monkeypatch.setenv("TD_LIVE_FIGHTS", "real")
+    app = create_app(live_directory=live_env)
+    with TestClient(app) as client:
+        url = create(client, kind="experiment", limit=600000)
+    fight_id = url.rsplit("/", 1)[-1]
+    folder = live_env / fight_id[2:]
+    folder.mkdir(parents=True)
+    (folder / "cleaned").touch()
+    (folder / "stderr-a.txt").write_text(json.dumps({"access_" + "token": "made-up"}))
+    with app.state.database.transaction(write=True) as db:
+        db.execute("UPDATE fights SET stage = 'fighting', status = 'running', controller_pid = 4194304, "
+                   "controller_start = '1' WHERE id = ?", (fight_id,))
+    with TestClient(create_app(live_directory=live_env)) as client:
+        replay(client, url, contract)
+        assert client.get("/api/owner/exports", headers=AUTH).json()["held_by"] == [fight_id]
+
+
+def test_only_the_owner_gets_the_exact_patch(live_env):
+    with TestClient(create_app(live_directory=live_env)) as client:
+        url = create(client)
+        fight_id = url.rsplit("/", 1)[-1]
+        folder = live_env / fight_id[2:]
+        folder.mkdir(parents=True)
+        exact = b"diff --git a/x b/x\n+pass" + b"word = \xff\r\n"
+        (folder / "patch-a.diff").write_bytes(exact)
+        (folder / "patch-b.diff").symlink_to("/etc/hostname")
+        path = f"/api/owner/fights/{fight_id}/patch/"
+        assert client.get(path + "a").status_code == 401
+        reply = client.get(path + "a", headers=AUTH)
+        assert reply.content == exact and reply.headers["cache-control"] == "no-store"
+        assert [client.get(path + key, headers=AUTH).status_code for key in ("b", "c")] == [404, 422]
+        assert client.get("/api/owner/fights/f_none/patch/a", headers=AUTH).status_code == 404

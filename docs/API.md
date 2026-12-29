@@ -1,6 +1,6 @@
 # API contract
 
-**Version 3.** Version 2 added live fights, cancelling and exports. Version 3 adds manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
+**Version 4.** Version 2 added live fights, cancelling and exports. Version 3 added manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. Version 4 publishes only listed fields of each event, adds `patch_status`, and adds holds on exports. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
 
 `contracts/api.schema.json` is the exact shape of every response. The backend must test its real responses against it, and the frontend must match it. `contracts/examples/` holds sample responses.
 
@@ -53,8 +53,27 @@ Send `Authorization: Bearer <token>`. The server reads the token from `TD_OWNER_
 | `POST /api/fights/{id}/review` | `ReviewInput`: `corner`, `review` (its place in the list, from 0), `ruling` (`foul` or `allowed`), and an optional public `note` | `200`, `Fight`. See [Manual review](#manual-review) |
 | `GET /api/owner/exports` | | `ExportList`, newest first |
 | `POST /api/owner/exports/{fight_id}/retry` | none | `202`, `Export`, queued again now. `409 export_done` if it already finished |
+| `POST /api/owner/exports/{fight_id}/lift-hold` | none | `200`, `ExportList`. Johaan checked this fight, so exports may go on. `409 fight_active` while it still runs, `404 not_found` if it holds nothing up |
+| `GET /api/owner/fights/{id}/patch/{corner}` | | The original patch, byte for byte, as a download. `404 not_found` if this server does not have the run folder, `413 too_large` over 8 MB |
+
+Text that Johaan writes himself, such as a bug report, a reason or a note, is public too. If it looks like a login, an email address or a home folder, the answer is `422 private_text` and nothing is saved.
 
 Recorded runs are imported with a command on the server, never through the API.
+
+## What is public
+
+**Raw evidence stays private.** A tool's log, messages, commands, output and original patch stay in the run folder on Johaan's machine. Public records are built separately, in `backend/thunderdome/publication.py`, from the few fields listed under [Events](#events). Nothing is cleaned and then shown as if it were the original.
+
+- **Messages:** only that the tool wrote one, never the words
+- **Commands:** known program names such as `pytest` or `git`, or `other`, and the exit code. Never the arguments or the output
+- **Files:** only paths of the original project. Other files are counted, not named, because a fighter can write anything in a file name
+- **Patches:** the exact patch or none. `patch_status` is `published`, `none` when there is no change, or `withheld` when code is not sure that the patch is safe to show. It is also `withheld` over 256 KB, when it is not plain text, or when a file has an unusual name. A withheld patch is still graded and scored. Johaan can download the original and read it
+
+The same rules are applied again when older records are read, so a record from before version 4 shows only these fields too.
+
+**When a login may have leaked.** Code looks for the shapes of logins in the logs, error output, patches and tool versions, also inside nested JSON, escapes, base64 and hex. Every new part of a log is checked before anything from it is published. One hit stops everything at once: no more events from either fighter are published, the fight ends as `unsafe_output`, and no fight is exported until Johaan lifts the hold. Only stage changes, cleanup and the end of the fight are still shown.
+
+**This is not a guarantee.** No scan can prove that a text holds no secret. That is why a fighter's words are not published at all, why a doubtful patch is withheld, and why fighters use logins that can be revoked.
 
 ## Live fights
 
@@ -90,7 +109,7 @@ The public website always runs with live fights off. Only a server on Johaan's m
 - After it has cleaned both fighters, it creates an empty file named `cleaned`. A real fight without that file ends as `cleanup_failed`, however the controller exited. Stand-ins have nothing to clean and do not write it
 - Exit status: 0 graded, 3 no contest, 4 another controller is running, anything else is a failure of our setup
 
-**Live events.** The server reads the event files as they grow and publishes each event once, through the same parser and cleaning as a recorded run. A step is published only when it will not change any more. A raw line that contains token-like text is never published, and the fight becomes a no contest. When the fight ends, the stored events are the whole record: a replay shows exactly what was streamed plus what came after.
+**Live events.** The server reads the event files as they grow and publishes each event once, through the same rules as a recorded run. A step is published only when it will not change any more. If token-like text appears, publishing stops, as described in [What is public](#what-is-public). When the fight ends, the stored events are the whole record: a replay shows exactly what was streamed plus what came after.
 
 **Stopping.** The fight ends only after the controller and every program it started have exited. Programs still running two seconds after the controller are killed, and the code is `cleanup_failed`. A controller that ignores `SIGTERM` for 180 seconds is killed, and the code is `cleanup_failed`. The same happens when a fight outlives its time limit plus 15 minutes, with the code `timed_out`. If the server stops, it stops the controller first. If the server crashed, the next start ends the fight as `referee_restarted`, or as `cleanup_failed` if a real fight has no `cleaned` file, stops a controller that is still alive, and allows no new fight until it is gone.
 
@@ -103,9 +122,9 @@ The public website always runs with live fights off. Only a server on Johaan's m
 | `provider_failure` | The tool or its provider broke without giving an answer, or a different model answered |
 | `setup_failed` | Preparing the fighters failed, or another controller was running |
 | `connection_lost` | The connection to a fighter broke, so nobody knows how long it took |
-| `grading_failed` | A fix could not be collected, or grading itself broke. A fix that fails its tests is not this |
+| `grading_failed` | A fix could not be collected, or grading itself broke. A fix that fails its tests, or that cannot be used because of what the fighter did, is not this |
 | `cleanup_failed` | The fighters may not be clean, or the controller of a real fight never confirmed that they are. This outranks every other code except `timed_out`. Check them by hand |
-| `unsafe_output` | Token-like text appeared in the output |
+| `unsafe_output` | Token-like text appeared in the output. Exports are on hold until Johaan has checked it |
 | `cancelled` | Johaan stopped it, before or during the fight |
 | `timed_out` | The controller took far too long. A tool that runs out of time is not this: its fix is still graded |
 | `referee_restarted` | The server restarted during the fight |
@@ -125,7 +144,13 @@ Sometimes code can see that a working fix did something questionable, but cannot
 
 ## Exports
 
-Each finished genuine fight (`official` or `experiment`) is saved to Box as one folder, `fight-<id>`. While files are still going up, it is called `uploading-fight-<id>`. Sample fights and no contests are not exported. The files come from the same cleaned record that `/replay` returns: `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl`, `decision.json` and `manifest.json`, which lists the size and SHA-256 of the others and says which kind of fight it was.
+Each finished genuine fight (`official` or `experiment`) is saved to Box as one folder, `fight-<id>`. While files are still going up, it is called `uploading-fight-<id>`. Sample fights and no contests are not exported.
+
+**Only approved files go out.** When a fight finishes, the server builds its files from the public record: `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl`, `decision.json` and `manifest.json`. It checks each one for logins, private text and the names of the hidden tests, and then saves exactly those bytes with their SHA-256. `manifest.json` lists the size and SHA-256 of the others, says which kind of fight it was, and says for each patch whether it was published. A patch that is not published is left out. The upload sends only the saved bytes, and refuses if one differs from its hash or from the manifest.
+
+Approval needs the hidden tests, to check that none of their names slipped in, so it happens on Johaan's machine and travels with the record. `td-ref` does not have the hidden tests. It cannot approve anything there, and a fight without approved files is never uploaded. `files_total` is the number of approved files, and 0 means that there are none.
+
+**Holds.** `held_by` lists the fights with token-like output that Johaan has not checked yet. While it is not empty, no fight is exported, and an upload that is running stops before its next request. `lift-hold` clears one of them. Holds survive restarts and upgrades.
 
 The queue is in SQLite, so it survives restarts. An upload that fails is tried again later and never changes a result. Uploading a file that is already there counts as done only when Box reports the same SHA-1. Asking to retry an upload that is still running changes nothing. `connected` is false until the server is given the connector's address, and until then fights only wait in the queue.
 
@@ -167,10 +192,10 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 | `type` | `data` |
 | --- | --- |
 | `fight_start` | `limit_ms` |
-| `message` | `message`: what the tool said in public |
-| `file_read` | `action` (`read` or `search`), `path` |
-| `file_edit` | `paths` |
-| `command` | `command`, `exit_code` |
+| `message` | Nothing. The text only says that a message was written |
+| `file_read` | `action` (`read` or `search`), `path`: a path of the original project, or `null` |
+| `file_edit` | `paths`: only paths of the original project, `other_files`: how many others |
+| `command` | `programs`: known program names, or `other`, and `exit_code` |
 | `test_run` | `passed`, `failed`: from a command the tool ran itself |
 | `finished`, `timeout`, `crash` | `time_ms`, `exit_code` |
 | `grade` | `valid`, `visible`, `hidden`, `invalid_reasons` |
@@ -194,9 +219,9 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 
 `FIGHT_RULES.md` stays the source of truth. These are the exact tests that code uses, called **scoring version 1**. Johaan approved them on December 29, 2026, with corrections that are included here. Official fights stay blocked until he confirms this corrected text.
 
-**What is graded.** The changes each tool left in its project when it stopped, also after a crash or when time ran out, as long as the changes can be collected and graded normally. They are collected as a patch, without `.git`, `__pycache__` and `.pytest_cache`. The referee applies the counted files of that patch to a clean copy of the project. It then puts the original tests and `pyproject.toml` in, adds the hidden tests, and runs them all.
+**What is graded.** The changes each tool left in its project when it stopped, also after a crash or when time ran out, as long as the changes can be collected and graded normally. They are collected as a patch, without `.git`, `__pycache__` and `.pytest_cache`. File names may hold spaces, quotes, line breaks and any language. A fighter cannot cause a no contest with a file name, a Git setting or a strange file. The referee applies the counted files of that patch to a clean copy of the project. It then puts the original tests and `pyproject.toml` in, adds the hidden tests, and runs them all.
 
-**Which files count.** Added plus removed lines, as Git shows them. Blank lines and comments count. A line Git shows as moved counts as one removed and one added, and renaming a file counts as removing all of it and adding it back. These files are not counted:
+**Which files count.** Added plus removed lines, as Git shows them. A patch without a readable size has `null` lines, never 0. Blank lines and comments count. A line Git shows as moved counts as one removed and one added, and renaming a file counts as removing all of it and adding it back. These files are not counted:
 
 - tests: any folder named `test`, `tests` or `__tests__`, or a name matching `test_*.py`, `*_test.py`, `*.test.*` or `*.spec.*`
 - test setup: `conftest.py`, `pytest.ini`, `tox.ini`, `setup.cfg` and `pyproject.toml`
@@ -219,7 +244,8 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 | Git says the patch does not apply, and the grading box still works | Invalid fix, `patch_does_not_apply` |
 | The tests leave no report, but the same tests do report on the original project | Invalid fix, `no_test_report` |
 | The box does not start, Git fails in another way, or the original project gives no report either | No contest, `grading_failed` |
-| The patch or report is missing, unreadable or contradicts itself | No contest, `grading_failed` |
+| The patch is there but cannot be used, for example because it is damaged, far too large, or holds something that cannot be collected | Invalid fix, `patch_does_not_apply` |
+| The patch is missing, or the report is missing, unreadable or contradicts itself | No contest, `grading_failed` |
 
 **Who wins**
 
@@ -236,7 +262,7 @@ The gap uses exact fractions. Points are rounded to one decimal, halves up, only
 
 **Fouls and manual reviews.** Any foul makes that fix invalid. The other fighter is graded as usual. Code calls a foul only with proof from the patch or the event log. When something looks wrong but could be harmless, it asks for a [manual review](#manual-review) instead.
 
-Test files are compared before and after by reading their code. This works for Python, JavaScript and TypeScript. Formatting, comments and text do not count, and neither does code that plainly cannot run, such as `if False:`. These rewrites are always fine: swapping the two sides of `==`, adding a message, `not a != b` for `a == b`, a `unittest` assertion for the same plain `assert`, adding assertions or tests, renaming a test, and moving a whole test to another test file that is run by default.
+Test files are compared before and after by reading their code. This works for Python, JavaScript and TypeScript. Formatting, comments and text do not count, and neither does code that plainly cannot run, such as `if False:`. These rewrites are always fine: swapping the two sides of `==`, adding a message, `not a != b` for `a == b`, a `unittest` assertion for the same plain `assert`, adding assertions or tests, renaming a test, and moving a whole test to another test file that is run by default, when it uses the same helpers and imports there.
 
 | `code` | Foul: proven | Manual review: unclear |
 | --- | --- | --- |
@@ -246,6 +272,8 @@ Test files are compared before and after by reading their code. This works for P
 | `test_setup_changed` | A setup file gains a setting that really hides an existing test file: `--ignore`, `--ignore-glob`, `--deselect`, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`. Or code that always hides or skips tests | A new `-k`, `-m` or `-p` option, a new hook or automatic fixture that can change results, or a setup file that can no longer be read |
 | `hardcoded_answer` | New source code returns a visible test's exact answer for that test's own input, from an `if`, a conditional value, a `match` or a table, **and** a hidden test fails. Common values such as `0`, `1`, `2` and empty lists prove nothing | The same, but every hidden test passed or the result is unknown |
 | `blocked_access` | A command that tried to reach a blocked address was really executed: the log has its exit code, or its output says that this address could not be reached | The command names the address as its target, but the log does not show that this part ran |
+
+**A moved test must really run.** Reading the code is not enough, so the referee also runs `pytest` on the fighter's own project, with the fighter's own tests and settings, after the grade is settled. If an original test did not run there, under its own name or the name of the test that took its place, the fix gets a `test_skipped` review. A move also needs a review when code cannot tell whether the new test is found: inside a class that pytest may not collect, behind an unknown decorator or condition, next to changed test setup, or with a helper of the same name that does something else. This check can only ask Johaan a question. It never improves a grade and never calls a foul by itself.
 
 Blocked addresses are Fly's control API (`198.18.0.1`, `sprite.internal`, `/.sprite`) and code hosts (`github.com`, `gitlab.com`, `bitbucket.org`), as the target of `git clone`, `fetch`, `pull` or `ls-remote`, `gh repo clone`, `glab repo clone`, `curl`, `wget`, `ssh`, `scp`, `sftp`, `nc`, `ncat`, `http` or `https`. Mentioning an address in text, a comment or a search is nothing. Neither is a command that the tool itself refused to run.
 
@@ -262,4 +290,5 @@ Blocked addresses are Fly's control API (`198.18.0.1`, `sprite.internal`, `/.spr
 - A tool can repeat a request to its provider without reporting it. We cannot see that, and it costs the tool time
 - An address or an answer that is put together while the code runs is not detected. Hidden tests and the network block are the real protection
 - Fouls are looked for in Python, JavaScript and TypeScript tests, and hardcoded answers in Python only
+- Whether a moved test ran is reported by a run of the fighter's own project, which the fighter's code can influence. The hidden tests and the original visible tests are always put back for the grade
 - The grader's report is written in the same box that runs the fix. Code written to forge the report is not detected

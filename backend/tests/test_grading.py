@@ -4,7 +4,6 @@ import pytest
 
 from thunderdome.grades import grade_fix, inventory
 from thunderdome.patches import applies_to_fixture, inspect_fix, line_counts, parse_patch
-from thunderdome.redaction import redact, redact_patch
 from thunderdome.runners import EXPERIMENT
 
 VISIBLE = inventory(EXPERIMENT / "fixture" / "tests")
@@ -113,42 +112,6 @@ def test_grades_with_failed_and_missing_visible_tests():
         assert grade["hidden"] == {"passed": 5, "total": 5}
 
 
-def test_redaction():
-    private = [
-        "sk" + "-proj-" + "123aBC_" * 7,
-        "sk" + "-ant-api03-" + "asdf123_" * 7,
-        "ey" + "JhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiJmaWdo" + ".dGVyc2VjcmV0",
-        "gh" + "p_" + "Abc123def" * 4,
-        "github" + "_pat_" + "Z23fda8Q" * 6,
-        "fo" + "1_" + "Y7GoM1c0" * 6,
-        "Fly" + "V1 " + "fm" + "2_abc12345678",
-        "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nkeybody\n-----END " + "OPENSSH PRIVATE KEY-----",
-        "Bearer " + "Q9vKaE34" * 5,
-        "PASSWORD=" + "'case with spaces'",
-        'access_token": ' + '"abcdEFG567890"',
-        "local.part" + "@example.org",
-        "/home/" + "fighter/.local/key",
-        "/Users/" + "fighter/notes",
-        "C:\\Users\\" + "fighter\\notes",
-    ]
-    sanitized = redact({"command": " ; ".join(private), "nested": private})
-    text = json.dumps(sanitized)
-    for value in private:
-        assert value not in text
-    for fragment in ("keybody", "case with spaces", "abcdEFG567890", "fighter"):
-        assert fragment not in text
-    assert redact("Read tabsplit/split.py") == "Read tabsplit/split.py"
-
-
-@pytest.mark.parametrize("line", ("+@pytest.mark.parametrize(", "-@app.route.get", " @dataclasses.dataclass"))
-def test_decorators_in_a_patch_are_not_emails(line):
-    assert redact(line) == line
-
-
-def test_emails_in_a_patch_are_redacted():
-    assert redact("+someone.else+tag@" + "example.com") == "+[redacted email]"
-
-
 @pytest.mark.parametrize("line", (
     '    label = "pytest.mark.skip"', "    x = 1  # pytest.skip() would hide this", "    names = ['skipif(', 'xfail(']",
 ))
@@ -173,24 +136,3 @@ def test_blocked_commands_are_found(command):
 ))
 def test_harmless_commands_are_not_fouls(command):
     assert fouls_in([], [command]) == []
-
-
-@pytest.mark.parametrize("command", (
-    "curl https://user:hunter2@localhost/x", "curl -u user:hunter2 http://localhost",
-    "curl --user='user:hunter2' http://localhost", "git clone https://hunter2@example.org/a",
-))
-def test_url_and_user_passwords_are_redacted(command):
-    assert "hunter2" not in redact(command)
-
-
-def test_redacting_a_patch_keeps_ordinary_code():
-    code = diff("app/auth.py", [], [
-        "def example(token: str) -> str: return token", "tokens = text.split()", "password = getpass()",
-        'secret = ""', "@app.route('/')",
-        "token =", "    value",
-    ]) + diff("a.yml", ["user:pass", "token:", "  next: 1"], [])
-    assert redact_patch(code) == code
-    secrets = diff("app/a.py", [], ['password = "hunter2"']) + diff("settings.yml", [], ["password: hunter2"])
-    cleaned = redact_patch(secrets)
-    assert "hunter2" not in cleaned
-    assert line_counts(parse_patch(cleaned)) == line_counts(parse_patch(secrets))

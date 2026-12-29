@@ -330,6 +330,7 @@ export function DecisionPanel({
             title={fight.corners.a.tool_name}
             corner="a"
             patch={fight.corners.a.patch}
+            status={fight.corners.a.patch_status}
             linesAdded={fight.corners.a.lines_added}
             linesRemoved={fight.corners.a.lines_removed}
             linesChanged={fight.corners.a.lines_changed}
@@ -338,6 +339,7 @@ export function DecisionPanel({
             title={fight.corners.b.tool_name}
             corner="b"
             patch={fight.corners.b.patch}
+            status={fight.corners.b.patch_status}
             linesAdded={fight.corners.b.lines_added}
             linesRemoved={fight.corners.b.lines_removed}
             linesChanged={fight.corners.b.lines_changed}

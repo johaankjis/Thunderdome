@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
@@ -5,7 +6,7 @@ import pytest
 
 from thunderdome.live import LiveController
 from thunderdome.records import scoreboard
-from thunderdome.storage import Database, Problem
+from thunderdome.storage import Database, Problem, event
 
 STATUSES = ("pending", "running", "grading", "finished", "no_contest")
 ALLOWED = {
@@ -140,3 +141,32 @@ def test_scoreboard_denominators_medians_and_kind(contract):
     assert sample["total_fights"] == 1
     assert sample["no_contests"] == 0
     assert sample["tools"][1]["overall"]["valid_fix_rate"] is None
+
+
+def test_records_of_an_older_version_are_kept_but_never_shown_raw(tmp_path, contract):
+    database = Database(tmp_path / "fights.sqlite")
+    database.initialize()
+    fight_id = pending(database)
+    raw = [("command", {"command": "git commit -m my-made-up-word", "exit_code": 0}), ("message", {"message": "my-made-up-word"}),
+           ("file_edit", {"paths": ["my-made-up-word.py", "tabsplit/split.py"]})]
+    with database.transaction(write=True) as db:
+        for number, (kind, data) in enumerate(raw, 1):
+            db.execute("INSERT INTO events VALUES (?, ?, ?)", (fight_id, number, json.dumps(
+                {"type": kind, "data": data, "text": "my-made-up-word", "corner": "a", "t_ms": None, "fight_id": fight_id, "id": number})))
+        db.execute("UPDATE corners SET data = json_remove(json_set(data, '$.patch', '+x = [redacted]'), '$.patch_status', '$.reviews')")
+        events = [contract("Event", entry) for entry in database.events(db, fight_id)]
+        fight = contract("Fight", database.fight(db, fight_id))
+        assert "my-made-up-word" in db.execute("SELECT group_concat(data) FROM events").fetchone()[0]
+    assert "my-made-up-word" not in json.dumps(events)
+    assert events[2]["data"] == {"paths": ["tabsplit/split.py"], "other_files": 1}
+    assert {(corner["patch"], corner["patch_status"]) for corner in fight["corners"].values()} == {(None, "withheld")}
+
+
+def test_a_raw_event_cannot_be_saved(tmp_path):
+    database = Database(tmp_path / "fights.sqlite")
+    database.initialize()
+    fight_id = pending(database)
+    good = event("command", {"command": "ls", "exit_code": 0}, "a")
+    for change in ({"text": "ls my-made-up-word"}, {"data": {"command": "ls my-made-up-word", "exit_code": 0}}):
+        with pytest.raises(ValueError), database.transaction(write=True) as db:
+            database.append_events(db, fight_id, [{**good, **change}])

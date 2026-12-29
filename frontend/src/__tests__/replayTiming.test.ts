@@ -94,7 +94,7 @@ describe('replayTiming', () => {
         t_ms: null,
         type: 'message',
         text: 'A step 1',
-        data: { message: 'A step 1' },
+        data: {},
       },
       {
         id: 3,
@@ -103,7 +103,7 @@ describe('replayTiming', () => {
         t_ms: null,
         type: 'file_edit',
         text: 'A step 2',
-        data: { paths: ['app.py'] },
+        data: { paths: ['app.py'], other_files: 0 },
       },
       {
         id: 4,
@@ -112,7 +112,7 @@ describe('replayTiming', () => {
         t_ms: null,
         type: 'message',
         text: 'B step 1',
-        data: { message: 'B step 1' },
+        data: {},
       },
       {
         id: 5,
@@ -121,7 +121,7 @@ describe('replayTiming', () => {
         t_ms: null,
         type: 'file_edit',
         text: 'B step 2',
-        data: { paths: ['app.py'] },
+        data: { paths: ['app.py'], other_files: 0 },
       },
     ];
 
@@ -173,7 +173,7 @@ describe('replayTiming', () => {
         t_ms: null,
         type: 'message',
         text: 'Working',
-        data: { message: 'Working' },
+        data: {},
       },
     ];
 
@@ -199,7 +199,7 @@ describe('replayTiming', () => {
         t_ms: null,
         type: 'message',
         text: 'Early null',
-        data: { message: 'Early null' },
+        data: {},
       },
       {
         id: 2,
@@ -217,7 +217,7 @@ describe('replayTiming', () => {
         t_ms: null,
         type: 'file_edit',
         text: 'Middle null 1',
-        data: { paths: ['x.py'] },
+        data: { paths: ['x.py'], other_files: 0 },
       },
       {
         id: 4,
@@ -226,7 +226,7 @@ describe('replayTiming', () => {
         t_ms: null,
         type: 'command',
         text: 'Middle null 2',
-        data: { command: 'pytest', exit_code: 0 },
+        data: { programs: ['pytest'], exit_code: 0 },
       },
       {
         id: 5,
@@ -290,7 +290,7 @@ describe('replayTiming', () => {
         t_ms: 2500,
         type: 'message',
         text: 'Corner B started late',
-        data: { message: 'Corner B started late' },
+        data: {},
       },
       {
         id: 4,

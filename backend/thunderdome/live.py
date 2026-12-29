@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -12,8 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .live_events import LiveEvents, LogProblem
-from .live_results import BUG_ID, REASONS, STANDINS, no_contest_code
-from .runners import EXPERIMENT, TOOLS, RecordedRun, fixture_bug, read_json, timestamp
+from .live_results import BUG_ID, REASONS, STANDINS, no_contest_code, unsafe_reason
+from .runners import EXPERIMENT, TOOLS, RecordedRun, TooLarge, fixture_bug, read_bytes, read_json, timestamp, unsafe_folder
 from .storage import ROOT, Problem, needs_review, no_contest_event, sample_corner
 
 LOG = logging.getLogger(__name__)
@@ -116,6 +117,7 @@ class Run:
     exited_at: float | None = None
     leftovers: bool = False
     muted: bool = False  # Its output had a problem, so publish nothing more of it.
+    unsafe: bool = False  # Something in it looked like a login.
 
 
 def cleaned(directory):
@@ -197,6 +199,20 @@ class LiveController:
                 tool, name = sample["tool"], sample["tool_name"]
             fighters[key] = {"tool": tool, "tool_name": name}
         return fighters
+
+    def original_patch(self, fight_id, corner):
+        """The exact patch from the private run folder. For the owner only."""
+        if not re.fullmatch(r"f_[A-Za-z0-9_-]{1,64}", fight_id):
+            return None
+        for directory in dict.fromkeys((self.directory, self.real_directory)):
+            folder = directory / fight_id[2:]
+            if not folder.is_symlink():
+                try:
+                    if (contents := read_bytes(folder / f"patch-{corner}.diff")) is not None:
+                        return contents
+                except TooLarge:
+                    raise Problem(413, "too_large", "This patch is too large to send. Open it in the run folder") from None
+        return None
 
     def active_id(self):
         with self.database.transaction() as db:
@@ -354,6 +370,9 @@ class LiveController:
                 signal_process(*member, signal.SIGKILL)
             return True
         self.clean_standin(row)
+        folder = (self.real_directory if row["kind"] != "sample" else self.directory) / row["id"][2:]
+        if unsafe_folder(folder):
+            self.database.hold_exports(db, row["id"])  # The referee stopped before it could notice.
         unclean = row["kind"] != "sample" and not cleaned(self.real_directory / row["id"][2:])
         code = "cleanup_failed" if unclean or row["stop_code"] == "cleanup_failed" else "referee_restarted"
         self.end(db, row["id"], code)
@@ -419,7 +438,7 @@ class LiveController:
                 self.run = None
                 return
             row = self.database.require_fight(db, run.fight_id)
-            code = row["stop_code"]
+            code = self.check(db, run, final=final) or row["stop_code"]
             if run.broken:
                 code = code or "other"
                 if final:
@@ -437,11 +456,6 @@ class LiveController:
             try:
                 if not run.broken and not run.muted:
                     self.publish(db, run, final=final, stopping=code is not None)
-                    if final:
-                        run.events.scan_artifacts()
-            except LogProblem as problem:
-                run.muted = True
-                code = problem.code
             except (ValueError, OSError, RecursionError):
                 code = code or "setup_failed"
             if final:
@@ -451,6 +465,21 @@ class LiveController:
             elif code:
                 self.mark_stopping(db, run.fight_id, code)
                 self.stop(db, self.database.require_fight(db, run.fight_id))
+
+    def check(self, db, run, *, final):
+        """Read what is new and look for logins in it, before anything of it is published."""
+        code = None
+        if not run.muted:
+            try:
+                run.events.check_artifacts()
+                run.events.refresh(final=final)
+            except LogProblem as problem:
+                run.muted, run.unsafe, code = True, problem.code == "unsafe_output", problem.code
+            except (ValueError, OSError, RecursionError):
+                run.muted, code = True, "setup_failed"
+        if run.unsafe:
+            self.database.hold_exports(db, run.fight_id)  # Every time, in case an earlier save was undone.
+        return code
 
     @staticmethod
     def unclean(run):
@@ -462,7 +491,6 @@ class LiveController:
 
     def publish(self, db, run, *, final, stopping):
         live = run.events
-        live.refresh(final=final)
         timings = live.timings(final=final)
         starts = live.read_starts(timings)
         stage_file = live.directory / "stage"
@@ -497,12 +525,9 @@ class LiveController:
             result = None
             code = code or "setup_failed"
         result_code = no_contest_code(result)
-        run.muted = run.muted or result_code == "unsafe_output"
         if code != "timed_out":
             if self.unclean(run) or result_code == "cleanup_failed":
                 code = "cleanup_failed"  # First, because someone has to check the fighters by hand.
-            elif result_code == "unsafe_output":
-                code = result_code
         if code is None and exit_code != 0:
             code = result_code if exit_code == 3 else "setup_failed"
         if code in ("unsafe_output", "timed_out", "cleanup_failed"):

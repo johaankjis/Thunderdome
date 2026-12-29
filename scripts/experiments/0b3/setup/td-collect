@@ -1,0 +1,26 @@
+#!/bin/bash
+# td-collect: print the fighter's changes as a patch. Run it as the fighter, through td-fight.
+# Exits nonzero only when this Sprite is broken. A project that cannot be read or is far too large is the fighter's
+# doing, whatever it named its files, so that prints one line that no parser accepts as a patch.
+set -uo pipefail
+work=/srv/td/fight; max=$((8 * 1024 * 1024))
+cd $work || exit 1
+chmod -R u+rwX d 2>/dev/null; rm -rf d; mkdir -p d/a d/b && tar -xf /opt/td/fixture.tar -C d/a || exit 1
+diff_trees() {  # Reads no settings that a fighter could have left behind.
+  env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CEILING_DIRECTORIES=$work \
+    git -c core.quotePath=true -c core.attributesFile=/dev/null diff --no-index --no-renames --no-prefix \
+    --no-ext-diff --no-textconv --no-color "$1" "$2"
+}
+(cd d && diff_trees a a > same.patch) && [ ! -s d/same.patch ] || exit 1  # Proves that git works here.
+unusable() { echo "The project cannot be collected."; exit 0; }
+if [ -e project ] && { [ -L project ] || [ ! -d project ]; }; then unusable; fi
+if [ -d project ]; then
+  chmod -R u+rwX project 2>/dev/null
+  [ -z "$(find project -size +${max}c -print -quit 2>/dev/null)" ] || unusable
+  [ "$(du -s --apparent-size --block-size=1M project 2>/dev/null | cut -f1)" -le 256 ] || unusable
+  # Names end with a zero byte, the only one that no name can hold. Pipes and sockets are not part of any fix.
+  (cd project && find . \( -name __pycache__ -o -name .pytest_cache -o -name .git \) -prune -o \( -type f -o -type l \) -print0 |
+    tar --null --no-recursion -T - -cf - | tar -xf - -C ../d/b) 2>/dev/null || unusable
+fi
+(cd d && diff_trees a b > b.patch 2>/dev/null); [ $? -le 1 ] || unusable
+head -c $((max + 1)) d/b.patch

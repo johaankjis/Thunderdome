@@ -29,6 +29,7 @@
         "lines_removed": 2,
         "lines_changed": 4,
         "patch": "diff --git a/tabsplit/split.py b/tabsplit/split.py\n--- a/tabsplit/split.py\n+++ b/tabsplit/split.py\n@@ -10,2 +10,2 @@\n-    share = total_cents // people\n-    return [share] * people\n+    share, extra = divmod(total_cents, people)\n+    return [share + 1] * extra + [share] * (people - extra)\n",
+        "patch_status": "published",
         "fouls": [],
         "reviews": [],
         "grade": {
@@ -62,6 +63,7 @@
         "lines_removed": 2,
         "lines_changed": 4,
         "patch": "diff --git a/tabsplit/split.py b/tabsplit/split.py\n--- a/tabsplit/split.py\n+++ b/tabsplit/split.py\n@@ -10,2 +10,2 @@\n-    share = total_cents // people\n-    return [share] * people\n+    share, extra = divmod(total_cents, people)\n+    return [share + 1] * extra + [share] * (people - extra)\n",
+        "patch_status": "published",
         "fouls": [],
         "reviews": [],
         "grade": {
@@ -112,7 +114,8 @@
       "data": {
         "paths": [
           "tabsplit/split.py"
-        ]
+        ],
+        "other_files": 0
       }
     },
     {
@@ -125,7 +128,8 @@
       "data": {
         "paths": [
           "tabsplit/split.py"
-        ]
+        ],
+        "other_files": 0
       }
     },
     {

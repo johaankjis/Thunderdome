@@ -62,7 +62,7 @@ Take `grade` before signing in, and `fight` after. Install the dependencies for 
 3. Both receive the same code archive and bug report. The archive has no `.git` folder and no hidden tests.
 4. Dependencies are installed ahead of time, so install speed does not affect the result.
 5. Both tools start together with the same time limit. Force stop anything still running at the limit, because a program can ignore a normal stop signal.
-6. Output streams back to `td-ref` as events and appears on screen.
+6. Output streams back to the referee. The raw log stays private. Only listed facts from it are published as events, see [Private evidence and public records](#private-evidence-and-public-records).
 7. When a fighter finishes or runs out of time, `td-ref` collects its fix as a patch.
 8. **Grading happens on the fighter's own Sprite, after its tool has stopped:** deny all network access, restore `grade`, confirm no login is present, unpack the original code, apply the patch, add the hidden tests, run everything, return the results.
 9. Restore `grade` again, so the hidden tests are gone.
@@ -73,8 +73,8 @@ Grading output comes from a machine that ran untrusted code. Use a machine reada
 **Known grading limits**
 
 - The fix runs in the same process as the hidden tests, so a malicious fix could read them and fake a full pass. **Solve this before scoring real fights.** Until then, a person reads every patch.
-- A tool can read its own login. The output check finds plain tokens, not disguised ones.
-- A patch that adds a binary file is rejected.
+- A tool can read its own login. The output check also looks through nested JSON, escapes, base64 and hex, but no check finds every disguise.
+- A fix with a binary file among its counted files is invalid. A binary file elsewhere is left out.
 - Hidden tests for real fights must never be committed to this repository.
 
 A working example is in `scripts/experiments/0b3/`.
@@ -146,25 +146,25 @@ Run `sprite-env connectors find <provider>` inside `td-ref` to get the exact add
 | Pinecone | Find similar past fights | Must have |
 | WorkOS | Owner login | If time |
 
-**First connector: Box.** Saving each finished fight is real work, needs no change to the fight flow, and only handles files that are already cleaned. GitHub import comes second.
+**First connector: Box.** Saving each finished fight is real work, needs no change to the fight flow, and only handles files that were already approved. GitHub import comes second.
 
 1. Johaan connects Box in the Fly dashboard with read and write access, and limits it to the name prefix `td-ref`. Do not use "Allow all sprites"
 2. On `td-ref`, find the address with `fly sprites connectors find box --json`. Calls only work from inside a Sprite, so this cannot be tested from Johaan's machine
-3. The backend uploads from the same cleaned record that `/replay` returns, never from a raw run folder
+3. The backend uploads only files that were approved when the fight finished, never a raw run folder. See Exports in `API.md`
 4. Save upload status beside the fight. A failed upload is retried later and never changes a result
 
 The connector catalog reportedly allows creating folders and uploading files up to 50 MiB, but not deleting or sharing. **TEST FIRST.**
 
 - **Deepgram** has no live streaming through the connector. Create each audio clip from a finished line and save it.
 - **GitHub:** Fly documents web API calls, not `git push`. **TEST FIRST** whether the API route can create a branch, commit and pull request.
-- **Box** is the archive, and SQLite stays the source of truth. After each fight, upload one folder named `fight-<id>` with `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl` and `decision.json`. Clean the files first (see Security rules). **TEST FIRST** which actions the connector allows.
+- **Box** is the archive, and SQLite stays the source of truth. After each fight, upload one folder named `fight-<id>` with `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl` and `decision.json`. Only approved files go out. **TEST FIRST** which actions the connector allows.
 - **Pinecone** is the memory. Store one record per finished fight: the bug report as the searchable text, with bug type, language, fight ID, winner and tools as metadata. Never store hidden tests, patches or logins. **TEST FIRST** whether the connector can create embeddings, or whether we need another model for that.
 - **If Box or Pinecone is down,** the fight still finishes. Queue the upload, retry later, and recommend by bug type in the meantime.
 - **Commit identity:** a pull request created through the connector must show Johaan as author and committer, with no co-author. If it shows anything else, save the winning fix as a patch and let Johaan commit it himself. See Rule 1 in `AGENTS.md`.
 
 ## Data
 
-SQLite on `td-ref`.
+SQLite, in one database that stays when a new release is installed. On `td-ref` it is in `~/thunderdome/data`, outside every release folder. A server locks its database, so two servers or a server and an upgrade can never use it together. A server refuses a database from a newer release.
 
 | Table | Holds |
 | --- | --- |
@@ -172,9 +172,29 @@ SQLite on `td-ref`.
 | `fights` | Bug, status, start and end time, winner, reason |
 | `corners` | One per fighter per fight: tool, version, model, patch, grade, score |
 | `events` | Numbered, timestamped fight log |
+| `exports` | Upload state of each fight |
+| `export_files` | The exact approved files of each fight, with their SHA-256. They cannot be changed |
+| `export_holds` | Fights that stop all exports until Johaan has checked them |
 | `calls` | Announcer line, the event it describes, audio file |
 
 Calculate records from finished fights. Never store a win count that could drift from the fights behind it.
+
+### Private evidence and public records
+
+| | Private evidence | Public record |
+| --- | --- | --- |
+| **What** | Raw logs, messages, commands, error output, original patches, reports | Listed fields per event, exact patches that passed the check, grades, scores |
+| **Where** | The run folder on Johaan's machine | SQLite, the website, Box |
+| **Used for** | Grading, fouls, manual review | Everything that visitors see |
+
+- `publication.py` is the only place that decides what is public, and `storage.py` refuses an event in any other form
+- When code is unsure, it publishes a general fact instead, or withholds the patch. It never changes a patch
+- Token-like text stops publishing for both fighters and puts every export on hold, before the server reads on
+- Scanning is a safety net, not a proof. See What is public in `API.md`
+
+### Upgrades
+
+`python -m thunderdome.upgrade RELEASE DATA --current LINK` installs a release. It backs up the database, applies migrations to a copy, adds only the fights that are not there yet, compares every earlier row, and swaps the copy in only when nothing was lost. If it stops before that, nothing has changed. The steps are in `DEPLOYMENT.md`.
 
 ## API and events
 

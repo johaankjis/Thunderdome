@@ -47,3 +47,10 @@ def no_contest_code(result):
     return next((code for code in ("cleanup_failed", "unsafe_output", "setup_failed", "connection_lost", "grading_failed",
                                     "login", "usage_limit", "provider_failure", "cancelled") if code in codes),
                 "other")
+
+
+def unsafe_reason(result):
+    """Whether the controller reported unsafe output, whatever else it reported as well."""
+    reasons = object_value(result).get("no_contest_reasons")
+    return isinstance(reasons, list) and any(
+        isinstance(reason, str) and REASON_CODES.get(reason) == "unsafe_output" for reason in reasons)

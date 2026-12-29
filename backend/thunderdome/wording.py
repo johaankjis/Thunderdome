@@ -20,6 +20,16 @@ def clock(milliseconds):
     return f"{tenths // 600}:{tenths // 10 % 60:02}.{tenths % 10}"
 
 
+def listed(names):
+    return " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+
+
+def files(paths, others):
+    if not paths:
+        return f"{others} files" if others > 1 else "a file"
+    return listed(paths + [f"{others} other files" if others > 1 else "another file"] * bool(others))
+
+
 def grade_line(data):
     visible, hidden = data["visible"], data["hidden"]
     counts = (f"{visible['passed']} of {visible['total']} visible and "
@@ -36,20 +46,17 @@ def describe(kind, data):
     if kind == "fight_start":
         return f"The bell rings. Time limit: {clock(data['limit_ms'])[:-2]}."
     if kind == "message":
-        line = data["message"]
+        line = "Wrote a message"
     elif kind == "file_read":
         action = "Read" if data["action"] == "read" else "Searched"
         path = data["path"] if data["path"] != "." else None
         line = f"{action} {path or ('a file' if action == 'Read' else 'the project')}"
     elif kind == "file_edit":
-        line = f"Edited {', '.join(data['paths']) or 'a file'}"
+        line = f"Edited {files(data['paths'], data['other_files'])}"
     elif kind == "command":
-        code = data["exit_code"]
-        ending = "" if code is None else f" (exit {code})"
-        command = one_line(data["command"])
-        if len(command) + len(ending) > LONGEST - 4:
-            command = command[:LONGEST - 5 - len(ending)] + "…"
-        return f"Ran {command}{ending}"
+        ending = "" if data["exit_code"] is None else f" (exit {data['exit_code']})"
+        known = [name for name in data["programs"] if name != "other"]
+        line = f"Ran {listed(known + ['another command'] * (len(known) < len(data['programs'])) if known else ['a command'])}{ending}"
     elif kind == "test_run":
         line = f"Its own test run: {data['passed']} passed, {data['failed']} failed"
     elif kind == "finished":

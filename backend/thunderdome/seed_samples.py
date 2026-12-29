@@ -1,13 +1,12 @@
 import json
 
-from .redaction import redact
 from .storage import ROOT, Database, database_path, sample_corner
 
 
 def seed(database):
     count = 0
     for path in sorted((ROOT / "contracts" / "examples").glob("replay-*.json")):
-        replay = redact(json.loads(path.read_text()))
+        replay = json.loads(path.read_text())
         fight = replay["fight"]
         fight["kind"] = "sample"
         for key, corner in fight["corners"].items():

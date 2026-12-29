@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -17,7 +17,7 @@ from starlette.exceptions import HTTPException
 from .exports import register_exports
 from .live import LiveController
 from .records import scoreboard
-from .storage import TERMINAL, Database, Problem, database_path
+from .storage import TERMINAL, Database, Problem, database_path, require_public
 
 Kind = Literal["official", "experiment", "sample"]
 Status = Literal["pending", "running", "grading", "finished", "no_contest"]
@@ -155,12 +155,23 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 3,
+        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 4,
                 "live_mode": live.mode, "active_fight_id": live.active_id()}
 
     @app.get("/api/owner/options")
     def owner_options():
         return live.options()
+
+    @app.get("/api/owner/fights/{fight_id}/patch/{corner}")
+    def original_patch(fight_id: str, corner: Literal["a", "b"]):
+        with database.transaction() as db:
+            database.require_fight(db, fight_id)
+        contents = live.original_patch(fight_id, corner)
+        if contents is None:
+            raise Problem(404, "not_found", "This server does not have that patch")
+        return Response(contents, media_type="application/octet-stream", headers={
+            "Content-Disposition": f'attachment; filename="patch-{corner}.diff"', "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff"})
 
     exports = register_exports(app, database)
 
@@ -249,6 +260,7 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
         with database.transaction(write=True) as db:
             if database.require_fight(db, fight_id)["stage"] is not None:
                 raise Problem(409, "fight_active", "Cancel this fight before marking it a no contest")
+            require_public(body.reason)
             database.transition(db, fight_id, "no_contest", reason=body.reason)
             return database.fight(db, fight_id)
 

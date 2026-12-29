@@ -1,0 +1,214 @@
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+
+import pytest
+
+from thunderdome import upgrade as module
+from thunderdome.runners import RecordedRun, import_recording
+from thunderdome.seed_samples import seed
+from thunderdome.storage import MIGRATIONS, Database, event
+from thunderdome.upgrade import InUse, UpgradeError, only_user, upgrade
+
+from .conftest import EXAMPLES, ROOT
+
+
+def recorded(tmp_path, database, name):
+    folder = tmp_path / "recordings" / name
+    shutil.copytree(EXAMPLES / "run-standin", folder)
+    meta = json.loads((folder / "meta.json").read_text())
+    (folder / "meta.json").write_text(json.dumps({**meta, "mode": "real"}))
+    runner = RecordedRun(folder)
+    assert import_recording(database, runner, runner.fight_id)
+    return runner.fight_id
+
+
+def release(tmp_path, name, *recordings):
+    folder = tmp_path / "releases" / name
+    (folder / "backend/thunderdome").mkdir(parents=True)
+    database = Database(folder / "records.sqlite3")
+    database.initialize()
+    seed(database)
+    for item in recordings:
+        recorded(tmp_path / name, database, item)
+    return folder
+
+
+def contents(path):
+    with closing(sqlite3.connect(path)) as db:
+        names = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+        return {name: set(db.execute(f"SELECT * FROM {name}")) for name in names}
+
+
+@pytest.fixture
+def installed(tmp_path):
+    """A server that has been used: its own fights, a finished export, a failed one and a lifted hold."""
+    first = release(tmp_path, "one", "shared")
+    data, link = tmp_path / "data", tmp_path / "current"
+    done = upgrade(first, data, link)
+    assert (done["added"], done["kept"], done["backup"]) == (4, 0, None)
+    database = Database(data / "thunderdome.sqlite3")
+    recorded(tmp_path, database, "own")
+    with database.transaction(write=True) as db:
+        db.execute("INSERT INTO exports (fight_id, status, attempts, folder_id, files_done, finished_at) VALUES ('f_shared', 'done', 1, '77', 7, 5.0)")
+        db.execute("INSERT INTO exports (fight_id, status, attempts, last_error) VALUES ('f_own', 'failed', 10, 'Box returned HTTP 500')")
+        database.hold_exports(db, "f_own")
+        db.execute("UPDATE export_holds SET lifted_at = 'x'")
+    return tmp_path, database, link
+
+
+def test_an_upgrade_keeps_every_record_and_adds_new_fights(installed):
+    tmp_path, database, link = installed
+    before = contents(database.path)
+    second = release(tmp_path, "two", "shared", "new")
+    with closing(sqlite3.connect(second / "records.sqlite3")) as db, db:
+        db.execute("UPDATE fights SET created_at = 'changed' WHERE id = 'f_shared'")  # The record that is there wins.
+    done = upgrade(second, database.path.parent, link)
+    assert (done["added"], done["kept"]) == (1, 4)
+    after = contents(database.path)
+    for table, rows in before.items():
+        assert rows <= after[table], table
+    assert after["exports"] == before["exports"] and after["export_holds"] == before["export_holds"]
+    assert {row[0] for row in after["fights"]} - {row[0] for row in before["fights"]} == {"f_new"}
+    assert {row[0] for row in after["export_files"]} == {"f_shared", "f_own", "f_new"}
+    assert contents(done["backup"]) == before
+    assert link.resolve() == second
+    assert oct(done["backup"].stat().st_mode & 0o777) == "0o600"
+    assert not [path.name for path in database.path.parent.iterdir() if path.name.startswith(".")]
+    again = upgrade(second, database.path.parent, link)
+    assert (again["added"], contents(database.path)) == (0, after)
+    with database.transaction(write=True) as db, pytest.raises(sqlite3.IntegrityError, match="append only"):
+        db.execute("DELETE FROM events")
+
+
+def test_unwritten_journal_entries_are_kept(installed):
+    tmp_path, database, link = installed
+    # As a server leaves it that was killed: the last changes are only in the journal.
+    subprocess.run([sys.executable, "-c", "import os, sqlite3, sys; db = sqlite3.connect(sys.argv[1]); "
+                    "db.execute('PRAGMA journal_mode = WAL'); db.execute(\"UPDATE exports SET attempts = 9 WHERE fight_id = 'f_own'\"); "
+                    "db.commit(); os._exit(0)", database.path], check=True)
+    assert database.path.with_name(database.path.name + "-wal").stat().st_size
+    done = upgrade(release(tmp_path, "two"), database.path.parent, link)
+    for path in (done["backup"], database.path):
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT attempts FROM exports WHERE fight_id = 'f_own'").fetchone() == (9,)
+
+
+def test_a_database_of_the_first_version_is_migrated(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    old = {"type": "command", "data": {"command": "echo raw", "exit_code": 0}, "text": "Ran echo raw", "corner": "a", "t_ms": 1,
+           "fight_id": "f_old", "id": 1}
+    with closing(sqlite3.connect(data / "thunderdome.sqlite3")) as db:
+        for number in (1, 2, 3, 4):
+            db.executescript(MIGRATIONS[number].read_text())
+        db.execute("PRAGMA user_version = 4")
+        db.execute("INSERT INTO bugs VALUES ('b_old', 'Old', 'python', 'x')")
+        db.execute("INSERT INTO fights (id, bug_id, kind, status, limit_ms, created_at) VALUES ('f_old', 'b_old', 'experiment', 'finished', 1000, '2026')")
+        db.execute("INSERT INTO events VALUES ('f_old', 1, ?)", (json.dumps(old),))
+        db.execute("INSERT INTO exports (fight_id, status) VALUES ('f_old', 'done')")
+        db.commit()
+    before = contents(data / "thunderdome.sqlite3")
+    upgrade(release(tmp_path, "one"), data)
+    after = contents(data / "thunderdome.sqlite3")
+    assert all(rows <= after[table] for table, rows in before.items())
+    database = Database(data / "thunderdome.sqlite3")
+    with database.transaction() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == max(MIGRATIONS)
+        assert database.events(db, "f_old")[0]["data"] == {"programs": ["echo"], "exit_code": 0}
+
+
+@pytest.mark.parametrize("failure", ["merge", "preserved", "check", "initialize"])
+def test_a_failed_upgrade_changes_nothing(installed, monkeypatch, failure):
+    tmp_path, database, link = installed
+    before, target = contents(database.path), link.resolve()
+    second = release(tmp_path, "two", "new")
+
+    def fail(*_args):
+        raise UpgradeError("On purpose")
+    if failure == "initialize":
+        monkeypatch.setattr(Database, failure, fail)
+    else:
+        monkeypatch.setattr(module, failure, fail)
+    with pytest.raises(UpgradeError):
+        upgrade(second, database.path.parent, link)
+    assert contents(database.path) == before and link.resolve() == target
+    assert not [path.name for path in database.path.parent.iterdir() if path.name.startswith(".")]
+
+
+def test_a_migration_that_loses_records_is_refused(installed, monkeypatch):
+    tmp_path, database, link = installed
+    before = contents(database.path)
+    initialize = Database.initialize
+
+    def lossy(self):
+        initialize(self)
+        if self.path.name.startswith(".upgrade"):
+            with self.transaction(write=True) as db:
+                db.execute("DELETE FROM exports WHERE status = 'done'")
+    monkeypatch.setattr(Database, "initialize", lossy)
+    with pytest.raises(UpgradeError, match="1 rows of exports"):
+        upgrade(release(tmp_path, "two"), database.path.parent, link)
+    assert contents(database.path) == before
+
+
+def test_a_running_server_blocks_an_upgrade_and_a_second_server(installed):
+    tmp_path, database, link = installed
+    second = release(tmp_path, "two")
+    with closing(only_user(database.path)):
+        with pytest.raises(InUse):
+            upgrade(second, database.path.parent, link)
+        done = subprocess.run([sys.executable, "-m", "thunderdome", "--port", "1"], cwd=ROOT / "backend", capture_output=True, text=True,
+                              env={**os.environ, "TD_DB": str(database.path)}, timeout=20)
+        assert done.returncode == 1 and "Stop it first" in done.stderr
+    assert link.resolve().name == "one"
+
+
+def test_a_newer_database_and_wrong_folders_are_refused(installed):
+    tmp_path, database, link = installed
+    second = release(tmp_path, "two")
+    with pytest.raises(UpgradeError, match="outside the release"):
+        upgrade(second, second / "data")
+    with pytest.raises(UpgradeError, match="not an unpacked release"):
+        upgrade(tmp_path, database.path.parent)
+    (tmp_path / "folder").mkdir()
+    with pytest.raises(UpgradeError, match="not a link"):
+        upgrade(second, database.path.parent, tmp_path / "folder")
+    with closing(sqlite3.connect(database.path)) as db:
+        db.execute("PRAGMA user_version = 99")
+    with pytest.raises(RuntimeError, match="newer version"):
+        upgrade(second, database.path.parent, link)
+    with pytest.raises(RuntimeError, match="newer version"):
+        database.initialize()
+
+
+def test_a_damaged_database_is_refused(installed):
+    tmp_path, database, link = installed
+    with closing(sqlite3.connect(database.path)) as db:
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.execute("PRAGMA journal_mode = DELETE")
+    damaged = bytearray(database.path.read_bytes())
+    damaged[8192:12288] = b"\xff" * 4096
+    database.path.write_bytes(damaged)
+    with pytest.raises((UpgradeError, sqlite3.Error)):
+        upgrade(release(tmp_path, "two"), database.path.parent, link)
+    assert database.path.read_bytes() == damaged
+
+
+def test_the_command_and_a_step_back(installed):
+    """Going back means the old link and the backup that the upgrade named."""
+    tmp_path, database, link = installed
+    before, second = contents(database.path), release(tmp_path, "two", "new")
+    done = subprocess.run([sys.executable, "-m", "thunderdome.upgrade", second, database.path.parent, "--current", link],
+                          cwd=ROOT / "backend", capture_output=True, text=True)
+    assert done.returncode == 0 and "Added 1 fights. 3 were already there" in done.stdout, done.stderr
+    [backup] = (database.path.parent / "backups").iterdir()
+    assert str(backup) in done.stdout
+    shutil.copyfile(backup, database.path)
+    assert contents(database.path) == before
+    with database.transaction(write=True) as db:
+        database.append_events(db, "f_own", [event("message", {}, "a")])

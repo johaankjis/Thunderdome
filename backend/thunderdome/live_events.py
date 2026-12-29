@@ -1,15 +1,14 @@
-import re
-
 from .grades import inventory
+from .live_results import unsafe_reason
 from .log_events import ToolLog, integer, json_object, merge_corners, object_value
+from .publication import MAX_ARTIFACT, OVERLAP, has_credential
 from .runners import (
-    EXPERIMENT, clean_step, private_session_ids, private_test_names, read_json, start_ms,
+    EXPERIMENT, SCANNED, private_session_ids, private_test_names, public_step, read_json, start_ms,
 )
 
-TOKEN_LIKE = re.compile(rb'sk-ant-[A-Za-z0-9_-]{15}|eyJ[A-Za-z0-9_-]{30}|"(refresh_token|access_token)"\s*:')
 TICK_BYTES = 128 * 1024
 LINE_BYTES = 256 * 1024
-LOG_BYTES = 8 * 1024 * 1024
+LOG_BYTES = MAX_ARTIFACT
 
 
 class LogProblem(Exception):
@@ -22,8 +21,10 @@ class Tail:
         self.path = path
         self.offset = 0
         self.partial = b""
+        self.window = b""
 
     def read(self, *, final=False):
+        """New whole lines. Every new byte is checked, also those of a line that is not finished yet."""
         if self.path.is_symlink():
             raise LogProblem("unsafe_output")
         if not self.path.is_file():
@@ -34,6 +35,10 @@ class Tail:
             source.seek(self.offset)
             chunk = source.read(TICK_BYTES)
         self.offset += len(chunk)
+        if chunk:
+            self.window = self.window[-OVERLAP:] + chunk
+            if has_credential(self.window):
+                raise LogProblem("unsafe_output")
         if self.offset > LOG_BYTES:
             raise LogProblem("other")
         *lines, self.partial = (self.partial + chunk).split(b"\n")
@@ -43,8 +48,6 @@ class Tail:
             self.partial = b""
         if len(self.partial) > LINE_BYTES or any(len(line) > LINE_BYTES for line in lines):
             raise LogProblem("other")
-        if any(TOKEN_LIKE.search(line) for line in lines):
-            raise LogProblem("unsafe_output")
         return more, lines
 
 
@@ -54,6 +57,7 @@ class LiveEvents:
         self.mode = mode
         self.limit_ms = limit_ms
         self.tails = {key: Tail(directory / f"events-{key}.jsonl") for key in ("a", "b")}
+        self.artifacts = {}
         self.parsers = {key: ToolLog(key) for key in self.tails}
         self.steps = {key: [] for key in self.tails}
         self.published = dict.fromkeys(self.tails, 0)
@@ -92,7 +96,6 @@ class LiveEvents:
     def drain(self, timings, *, final=False):
         if self.opening_ms is None:
             return []
-        private = sorted(self.private, key=lambda value: (-len(value), value))
         streams = []
         for key, parser in self.parsers.items():
             duration = integer(timings[key].get("ms"))
@@ -103,20 +106,53 @@ class LiveEvents:
             ))
             self.steps[key].extend(batch)
             if not final:
-                streams.append([clean_step(step, private) for step in batch])
+                streams.append([public_step(step) for step in batch])
                 self.published[key] += len(batch)
         return list(merge_corners(streams))
 
     def remainder(self):
-        private = sorted(self.private, key=lambda value: (-len(value), value))
         return list(merge_corners(
-            (clean_step(step, private) for step in self.steps[key][self.published[key]:])
+            (public_step(step) for step in self.steps[key][self.published[key]:])
             for key in self.steps
         ))
 
-    def scan_artifacts(self):
-        for pattern in ("stderr-*.txt", "patch-*.diff", "models-*.json", "version-*.txt", "result.json"):
-            for path in self.directory.glob(pattern):
-                tail = Tail(path)
-                while tail.read(final=True)[0]:
-                    pass
+    def check_artifacts(self):
+        """Raise if anything in the run folder looks like a login. Call it before publishing, every time."""
+        try:
+            result = read_json(self.directory / "result.json", max_bytes=65536)
+            if unsafe_reason(result):
+                raise LogProblem("unsafe_output")
+            for pattern in SCANNED:
+                if pattern.startswith("events-"):
+                    continue  # refresh() reads those.
+                for path in self.directory.glob(pattern):
+                    size = path.lstat().st_size
+                    known, tail = self.artifacts.get(path, (None, None))
+                    if tail is None or size < known or pattern == "result.json" and size != known:
+                        tail = Artifact(path)  # New, or written again from the start.
+                    while tail.read():
+                        pass
+                    self.artifacts[path] = (tail.offset, tail)
+        except (OSError, ValueError):
+            raise LogProblem("unsafe_output") from None  # What cannot be checked is not safe.
+
+
+class Artifact:
+    """A file that is only checked and never parsed. A binary patch can have lines of any length."""
+
+    def __init__(self, path):
+        self.path = path
+        self.offset = 0
+        self.window = b""
+
+    def read(self):
+        if self.path.is_symlink() or not self.path.is_file():
+            raise LogProblem("unsafe_output")
+        with self.path.open("rb") as source:
+            source.seek(self.offset)
+            chunk = source.read(TICK_BYTES)
+        self.offset += len(chunk)
+        self.window = self.window[-OVERLAP:] + chunk
+        if chunk and (self.offset > 4 * MAX_ARTIFACT or has_credential(self.window)):
+            raise LogProblem("unsafe_output")
+        return len(chunk) == TICK_BYTES

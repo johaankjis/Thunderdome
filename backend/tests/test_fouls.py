@@ -477,3 +477,89 @@ def test_odd_and_huge_sources_stay_quick(tmp_path):
     begun = monotonic()
     assert questions(tmp_path, old, new) == {"test_deleted"}
     assert monotonic() - begun < 10
+
+
+MOVED = [
+    # An uncollected class, or one that a base or a decorator may change.
+    ("tests/test_split.py", "class Disabled:\n{indented}", None),
+    ("tests/test_split.py", "class TestSplit:\n    def __init__(self): pass\n{indented}", None),
+    ("tests/test_split.py", "class TestOuter:\n    class Inner:\n{deeper}", None),
+    ("tests/test_split.py", "from base import Base\nclass TestSplit(Base):\n{indented}", None),
+    ("tests/test_split.py", "{test}\ntest_total = None\n", None),
+    ("tests/test_split.py", "{test}\ndel test_total\n", None),
+    ("tests/test_split.py", "{test}\ntest_total.__test__ = False\n", None),
+    ("tests/test_split.py", "__test__ = False\n{test}", None),
+    ("tests/test_split.py", "from base import hide\n@hide\n{test}", None),
+    ("tests/test_split.py", "import sys\nif sys.argv:\n{indented}", None),
+    ("tests/test_split.py", "class TestSplit:\n    __test__ = False\n{indented}", None),
+    # A new file that the settings hide.
+    ("tests/test_moved.py", "{test}", ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "--ignore=tests/test_moved.py"\n')),
+    ("tests/test_moved.py", "{test}", ("tests/conftest.py", 'collect_ignore = ["test_moved.py"]\n')),
+    ("extra/test_moved.py", "{test}", ("pytest.ini", "[pytest]\ntestpaths = tests\n")),
+    ("tests/test_moved.py", "{test}", ("pytest.ini", "[pytest]\npython_files = check_*.py\n")),
+    ("tests/test_moved.py", "{test}", ("tests/conftest.py", "import pytest\n@pytest.fixture(autouse=True)\ndef off(): pytest.skip('x')\n")),
+    # A new file that does something else with the test.
+    ("tests/test_moved.py", "import pytest\n@pytest.fixture(autouse=True)\ndef off():\n    pytest.skip('x')\n{test}", None),
+    ("tests/test_moved.py", "import pytest\n@pytest.fixture(autouse=True)\ndef off(monkeypatch):\n    pass\n{test}", None),
+    ("tests/test_moved.py", "def total(items):\n    return 1250\n{test}", None),
+    ("tests/test_moved.py", "from fake import total\n{test}", None),
+    ("tests/test_moved.py", "class Disabled:\n{indented}", None),
+]
+
+
+@pytest.mark.parametrize(("home", "text", "setup"), MOVED)
+def test_hiding_a_moved_or_wrapped_test_is_never_clean(tmp_path, home, text, setup):
+    test = "def test_total():\n    assert total([1000, 250]) == 1250\n"
+    old = "import pytest\nfrom app import total\n" + test
+    parts = {"test": test, "indented": "".join("    " + line for line in test.splitlines(True)),
+             "deeper": "".join("        " + line for line in test.splitlines(True))}
+    header = "" if "import total" in text or "def total" in text else "from app import total\n"
+    changed = {home: (header + "import pytest\n" + text.format(**parts))}
+    if home != "tests/test_split.py":
+        changed["tests/test_split.py"] = ""
+    if setup:
+        changed[setup[0]] = setup[1]
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_split.py").write_text(old)
+    patch = "".join(line if line.endswith("\n") else line + "\n" for name, new in changed.items() for line in unified_diff(
+        (old if name == "tests/test_split.py" else "").splitlines(True), new.splitlines(True),
+        "a/" + name if name == "tests/test_split.py" else "/dev/null", "b/" + name))
+    fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path)
+    assert {item["code"] for item in fouls + reviews} & {"test_deleted", "test_skipped", "test_setup_changed"}
+
+
+def test_an_honest_move_is_clean_and_discovery_can_still_question_it(tmp_path):
+    assert moved_codes(tmp_path, OLD, "test_new.py") == (set(), set())
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x\n+y\n"
+    (tmp_path / "test_old.py").write_text(OLD + "def test_more(): pass\n")
+    for ran, expected in ((None, []), ({"test_total", "test_more"}, []), ({"test_total"}, ["test_skipped"]), (set(), ["test_skipped"])):
+        fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=ran)
+        assert (fouls, [item["code"] for item in reviews]) == ([], expected)
+
+
+@pytest.mark.parametrize("home", ["test_old.py", "test_new.py"])
+def test_a_renamed_test_is_clean_only_when_its_new_name_ran(tmp_path, home):
+    (tmp_path / "test_old.py").write_text(OLD)
+    new = OLD.replace("def test_total(", "def test_the_sum(")
+    minus = "".join(f"-{line}\n" for line in OLD.splitlines())
+    plus = "".join(f"+{line}\n" for line in new.splitlines())
+    size = len(OLD.splitlines())
+    if home == "test_old.py":
+        patch = f"--- a/test_old.py\n+++ b/test_old.py\n@@ -1,{size} +1,{size} @@\n{minus}{plus}"
+    else:
+        patch = (f"--- a/test_old.py\n+++ /dev/null\n@@ -1,{size} +0,0 @@\n{minus}"
+                 f"--- /dev/null\n+++ b/{home}\n@@ -0,0 +1,{size} @@\n{plus}")
+    for ran, expected in (({"test_the_sum"}, []), ({"test_other"}, ["test_skipped"]), (set(), ["test_skipped"])):
+        fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=ran)
+        assert (fouls, [item["code"] for item in reviews]) == ([], expected)
+
+
+def test_evidence_never_repeats_a_name_that_the_fighter_chose(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_a.py").write_text("def test_a(): pass")
+    for name in ("my-made-up-word/conftest.py", "my-made-up-word/pytest.ini"):
+        new = "def pytest_collection_modifyitems(items): items.clear()" if name.endswith(".py") else "[pytest]\naddopts = -k x"
+        patch = "\n".join(unified_diff([], new.splitlines(), "/dev/null", "b/" + name, lineterm=""))
+        fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path)
+        assert fouls or reviews
+        assert all("my-made-up-word" not in item["evidence"] for item in fouls + reviews)

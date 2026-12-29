@@ -27,6 +27,13 @@ class Facts:
     helpers: dict = field(default_factory=dict)  # What the other names in a test file stand for.
     exclusions: set = field(default_factory=set)
     hooks: dict = field(default_factory=dict)
+    imports: dict = field(default_factory=dict)      # What each imported name stands for.
+    names_used: dict = field(default_factory=dict)   # The names in the body of each test.
+    unsure: set = field(default_factory=set)         # Tests and classes that pytest may or may not collect.
+
+    def meaning(self, name):
+        """What a name in a test file stands for, as far as the file says."""
+        return self.helpers.get((name,)), self.imports.get(name)
 
     @cached_property
     def claims(self):
@@ -117,6 +124,7 @@ class PythonFacts(ast.NodeVisitor):
         self.test = ()
         self.in_function = False
         self.testcase = False
+        self.collected = True
         self.parameter_marks = False
         self.setup_hook = ""
         self.conditional = 0
@@ -205,12 +213,22 @@ class PythonFacts(ast.NodeVisitor):
         if self.in_function:
             return
         old_classes, old_testcase = self.classes, self.testcase
+        old_collected = self.collected
         self.classes += (node.name,)
-        self.testcase = any(self.resolve(base) == "unittest.TestCase" for base in node.bases)
+        bases = {self.resolve(base) for base in node.bases}
+        self.testcase = "unittest.TestCase" in bases
+        found = self.testcase or node.name.startswith("Test") and not any(
+            isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in {"__init__", "__new__"}
+            for item in node.body)
+        if node.bases and not self.testcase or node.keywords:
+            # What it inherits decides whether pytest collects it, and that cannot be read here.
+            self.facts.unsure.add(self.classes)
+            found = True
+        self.collected = self.collected and found
         for decorator in node.decorator_list:
             self.mark(decorator, self.classes)
         self.scope(node.body)
-        self.classes, self.testcase = old_classes, old_testcase
+        self.classes, self.testcase, self.collected = old_classes, old_testcase, old_collected
 
     def visit_FunctionDef(self, node):
         if self.in_function:
@@ -219,8 +237,14 @@ class PythonFacts(ast.NodeVisitor):
         args = node.args
         parameters = [argument.arg for argument in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
         parameters.extend(arg.arg for arg in (args.vararg, args.kwarg) if arg)
-        if node.name.startswith("test_") or (self.testcase and node.name.startswith("test")):
+        if self.collected and (node.name.startswith("test_") or (self.testcase and node.name.startswith("test"))):
             self.test = test
+            if node.decorator_list and any(not self.known(item) for item in node.decorator_list):
+                self.facts.unsure.add(test)  # A decorator can replace the test.
+            if self.conditional:
+                self.facts.unsure.add(test)  # It may not be there at all.
+            self.facts.names_used[test] = {item.id for item in ast.walk(node) if isinstance(item, ast.Name)} | {
+                argument.arg for argument in ast.walk(node.args) if isinstance(argument, ast.arg)}
             self.facts.tests[test] = tuple(dump(item) for item in node.body)
             reached = takewhile(lambda item: not isinstance(item, ast.Return), node.body)
             self.facts.setup[test] = Counter(
@@ -253,6 +277,23 @@ class PythonFacts(ast.NodeVisitor):
             self.scope(node.body, parameters)
             self.in_function = False
             self.setup_hook = ""
+
+    def known(self, decorator):
+        name = self.resolve(decorator.func if isinstance(decorator, ast.Call) else decorator)
+        return name.startswith(("pytest.mark.", "unittest."))
+
+    def forget(self, name):
+        """A name was given to something else, so a test with it is gone, or at least in doubt."""
+        if (*self.classes, name) in self.facts.tests:
+            self.facts.unsure.add((*self.classes, name))
+        if name in {"__test__", "python_functions", "python_classes"}:
+            self.facts.unsure.add(self.classes)
+
+    def visit_Delete(self, node):
+        if not self.in_function:
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self.forget(target.id)
 
     def cases(self, decorator):
         """Each row of a test's table is a claim too, because removing a row removes a check."""
@@ -323,6 +364,11 @@ class PythonFacts(ast.NodeVisitor):
     def visit_Assign(self, node):
         if not self.in_function:
             targets = assigned_names(node)
+            for target in getattr(node, "targets", [node.target] if isinstance(node, ast.AnnAssign) else []):
+                if isinstance(target, ast.Attribute) and target.attr == "__test__":
+                    self.facts.unsure.add(())
+            for name in targets:
+                self.forget(name)
             for name in targets - {"pytestmark", "collect_ignore", "collect_ignore_glob"}:
                 self.facts.helpers[(*self.classes, name)] = dump(node.value) if node.value else ""
             if "pytestmark" in targets:
@@ -374,6 +420,8 @@ class PythonFacts(ast.NodeVisitor):
         if not self.in_function:
             for alias in node.names:
                 name = alias.asname or alias.name.partition(".")[0]
+                if self.names.get(name) and not self.classes:
+                    self.facts.imports[name] = self.names[name]
                 if self.names.get(name):
                     self.facts.helpers[(*self.classes, name)] = self.names[name]
 

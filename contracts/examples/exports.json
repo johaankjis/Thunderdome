@@ -1,5 +1,6 @@
 {
   "connected": false,
+  "held_by": [],
   "exports": [
     {
       "fight_id": "f_example",
