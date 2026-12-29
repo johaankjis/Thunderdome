@@ -114,6 +114,17 @@ def test_file(name):
     )
 
 
+def collected(name):
+    """Whether pytest or a JavaScript runner looks for tests in this file by default."""
+    path = PurePosixPath(name)
+    if {"dist", "build", "node_modules", "__pycache__"}.intersection(path.parts[:-1]) or any(
+            part.startswith(".") for part in path.parts):
+        return False
+    if path.suffix == ".py":
+        return path.name.startswith("test_") or path.stem.endswith("_test")
+    return "__tests__" in path.parts[:-1] or ".test." in path.name or ".spec." in path.name
+
+
 def source_file(name):
     path = PurePosixPath(name)
     return (
@@ -212,8 +223,19 @@ def replaces(facts, new, before, old):
     return not before.claims[old] - facts.claims[new] and not before.setup[old] - facts.setup[new]
 
 
+def skip_of(facts, test):
+    """"certain" or "possible" when a skip covers this test, or None."""
+    for state, skips in (("certain", facts.skips), ("possible", facts.possible_skips)):
+        if any(owner == test[:len(owner)] or (mark == "only" and owner != test) for owner, mark in skips):
+            return state
+    return None
+
+
 def compare_tests(before, after, elsewhere=()):
-    """Return (what is proven, what a person has to judge) about the tests that were already there."""
+    """Return (what is proven, what a person has to judge) about the tests that were already there.
+
+    elsewhere lists (facts, new tests, whether they are collected) for the other test files of the fix.
+    """
     proven, unclear = set(), set()
     added = sorted(after.tests.keys() - before.tests.keys())
     renames = {}
@@ -224,9 +246,14 @@ def compare_tests(before, after, elsewhere=()):
                                and replaces(after, new, before, test)), None)
         if match:
             renames[test] = match
-        elif not any(replaces(facts, new, before, test) for facts in elsewhere for new in facts.tests):
+            continue
+        moved = {skip_of(facts, new) for facts, names, runs in elsewhere if runs
+                 for new in names if replaces(facts, new, before, test)}
+        if not moved:
             # A new test may cover the same thing in another way. Without one, the check is simply gone.
-            (unclear if added or any(facts.tests for facts in elsewhere) else proven).add("test_deleted")
+            (unclear if added or any(names for _, names, _ in elsewhere) else proven).add("test_deleted")
+        elif None not in moved and skip_of(before, test) is None:
+            (unclear if "possible" in moved else proven).add("test_skipped")
 
     for test in before.tests:
         name = renames.get(test, test)
@@ -290,11 +317,11 @@ def compare_setup(before, after, tests, folder):
     if tests is None:
         return False, unclear or bool(new)
 
-    def collected(test, roots):
+    def reached(test, roots):
         return not roots or any(root in {"", "."} or test == root or test.startswith(root + "/")
                                 or fnmatch.fnmatchcase(str(PurePosixPath(test).parent), root) for root in roots)
 
-    hidden = any(collected(test, paths[0]) and not collected(test, paths[1]) for test in tests) or any(
+    hidden = any(reached(test, paths[0]) and not reached(test, paths[1]) for test in tests) or any(
         hides(item[0], item[1], test, folder) for item in new if len(item) == 2 for test in tests)
     return hidden, unclear
 
@@ -320,10 +347,11 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None):
     tests = baseline_tests(baseline) if baseline is not None else None
     elsewhere = []
     for change in changes:
-        if change.new and not change.old and test_file(change.new):
-            versions = source_versions(change, baseline)
-            if versions and (facts := facts_of(change.new, versions[1])):
-                elsewhere.append(facts)
+        if change.new and test_file(change.new) and (versions := source_versions(change, baseline)):
+            before, facts = (facts_of(change.new, source) for source in versions)
+            if facts and (before or not change.old):
+                names = facts.tests.keys() - (before.tests.keys() if before else ())
+                elsewhere.append((change, (facts, sorted(names), collected(change.new))))
 
     for change in changes:
         path = change.path
@@ -353,7 +381,7 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None):
                 add("test_setup_changed" if setup else "test_weakened", path, proven=False)
             continue
         if existing_test:
-            proven, unclear = compare_tests(before, after, elsewhere)
+            proven, unclear = compare_tests(before, after, [found for other, found in elsewhere if other is not change])
             for code in proven | unclear:
                 add(code, path, proven=code in proven)
         if setup or existing_test:
@@ -413,7 +441,7 @@ def applies_to_fixture(changes, fixture):
     seen = set()
     for change in changes:
         path = change.path
-        if not path or change.unsupported:
+        if not path:
             return False
         parts = path.split("/")
         if any(part in {"", ".", "..", ".git"} for part in parts):
@@ -424,7 +452,9 @@ def applies_to_fixture(changes, fixture):
             return False
         seen.add(path)
         if not source_file(path):
-            continue  # Left out of the graded patch, so it does not matter whether it applies.
+            continue  # Left out of the graded patch, so it matters neither what it is nor whether it applies.
+        if change.unsupported:
+            return False
         original = fixture / path
         if change.old is None:
             if original.exists():

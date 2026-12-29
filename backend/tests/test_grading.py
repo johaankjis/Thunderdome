@@ -90,6 +90,9 @@ def test_report_cannot_rescue_wrong_patch_or_zero_lines():
     changes = parse_patch(diff("tabsplit/split.py", ["not the original"], ["pass"]))
     assert not applies_to_fixture(changes, EXPERIMENT / "fixture")
     baseline = EXPERIMENT / "fixture"
+    leftover = "diff --git a/build/x.bin b/build/x.bin\nnew file mode 100644\nBinary files /dev/null and b/build/x.bin differ\n"
+    assert applies_to_fixture(parse_patch(leftover), baseline)
+    assert not applies_to_fixture(parse_patch(leftover.replace("build/", "src/")), baseline)
     # Not graded, wherever it is, so it does not have to apply.
     assert applies_to_fixture(parse_patch(diff("pkg/conftest.py", ["missing"], ["bad"])), baseline)
     assert not applies_to_fixture(parse_patch(diff("../BUG.md", [], ["bad"], new=True)), baseline)

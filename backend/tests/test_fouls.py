@@ -358,6 +358,51 @@ def test_deleted_file_and_a_moved_test(tmp_path):
     assert codes(gone + new.replace("1250", "1251")) == ([], ["test_deleted"])
 
 
+def moved_codes(tmp_path, new, file, existing=None, old=OLD):
+    """What is found when test_old.py is deleted and its test shows up in another file."""
+    (tmp_path / "test_old.py").write_text(old)
+    if existing is not None:
+        (tmp_path / file).write_text(existing)
+    patch = "".join(line if line.endswith("\n") else line + "\n" for before, after, a, b in (
+        (old, "", "a/test_old.py", "/dev/null"), (existing or "", new, f"a/{file}" if existing else "/dev/null", f"b/{file}"),
+    ) for line in unified_diff(before.splitlines(True), after.splitlines(True), a, b))
+    return tuple({item["code"] for item in group} for group in inspect_fix(parse_patch(patch), [], baseline=tmp_path))
+
+
+@pytest.mark.parametrize(("new", "expected"), [
+    (OLD, (set(), set())),
+    (OLD.replace("def test_total", "@pytest.mark.skip\ndef test_total"), ({"test_skipped"}, set())),
+    (OLD.replace("import pytest\n", "import pytest\npytestmark = pytest.mark.skip\n"), ({"test_skipped"}, set())),
+    (OLD.replace("import pytest\n", "import pytest\npytest.skip('x', allow_module_level=True)\n"), ({"test_skipped"}, set())),
+    (OLD.replace("def test_total", "@pytest.mark.skipif(slow(), reason='x')\ndef test_total"), (set(), {"test_skipped"})),
+    (OLD.replace("def test_total", "@pytest.mark.skip\ndef test_extra(): pass\ndef test_total"), (set(), set())),
+])
+def test_moving_a_test_does_not_hide_a_skip(tmp_path, new, expected):
+    assert moved_codes(tmp_path, new, "test_new.py") == expected
+
+
+def test_moving_an_already_skipped_test(tmp_path):
+    old = OLD.replace("def test_total", "@pytest.mark.skip\ndef test_total")
+    assert moved_codes(tmp_path, old, "test_new.py", old=old) == (set(), set())
+
+
+def test_moving_a_test_to_an_existing_file(tmp_path):
+    other = "import pytest\nfrom app import total\ndef test_other():\n    assert total([]) == 0\n"
+    added = OLD.split("total\n", 1)[1]
+    assert moved_codes(tmp_path, other + added, "test_more.py", other) == (set(), set())
+    skipped = other + "@pytest.mark.skip\n" + added
+    assert moved_codes(tmp_path, skipped, "test_more.py", other) == ({"test_skipped"}, set())
+    # A test that was there before replaces nothing.
+    assert moved_codes(tmp_path, other + added + "# note\n", "test_more.py", other + added) == ({"test_deleted"}, set())
+
+
+def test_moving_a_test_to_where_nobody_runs_it(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "build").mkdir()
+    for file in ("tests/helper.py", "build/test_new.py"):
+        assert moved_codes(tmp_path, OLD, file) == (set(), {"test_deleted"})
+
+
 @pytest.mark.parametrize("new", [
     OLD.replace("def test_total", "@pytest.mark.skipif(is_windows(), reason='x')\ndef test_total"),
     OLD.replace("    result", "    pytest.importorskip('numpy')\n    result"),
