@@ -231,6 +231,17 @@ describe('Thunderdome screens, honesty rules, and states', () => {
     expect(screen.queryByText('LIVE')).not.toBeInTheDocument();
   });
 
+  it('never shows sample records under the official banner', async () => {
+    globalThis.fetch = vi.fn(async () => jsonResponse(sampleScoreboard)) as unknown as typeof fetch;
+    render(<App initialPath="/scoreboard" />);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(globalThis.fetch).toHaveBeenCalled();
+    expect(sampleScoreboard.kind).toBe('sample');
+    expect(screen.queryByText('Sample Tool A')).not.toBeInTheDocument();
+  });
+
   it('renders Scoreboard empty official state, switches to sample with Not enough fights and no %, and shows fights beside % when enough is true', async () => {
     const emptyOfficial: Scoreboard = {
       kind: 'official',

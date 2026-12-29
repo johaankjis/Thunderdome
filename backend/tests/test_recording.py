@@ -115,9 +115,9 @@ def test_claude_completion_times_and_commands():
             {"type": "tool_result", "tool_use_id": "second", "content": "2 failed, 8 passed in 0.25s"},
         ]}, "toolUseResult": {"exitCode": 1}},
     ]
-    events = list(claude_events(log, "a", "/project", 1000, 500))
+    events = list(claude_events(log, "a", "/project", 500, 1000, 9000))
     assert [(event["type"], event["t_ms"]) for event in events] == [
-        ("file_read", 0), ("command", 500), ("test_run", 500), ("command", None), ("message", None),
+        ("file_read", None), ("command", 8500), ("test_run", 8500), ("command", None), ("message", None),
     ]
     assert events[0]["data"]["path"] == "x.py"
     assert events[1]["data"]["exit_code"] == 1
@@ -151,3 +151,13 @@ def test_merge_keeps_sequences_and_known_times():
     assert [e for e in merged if e["corner"] == "a"] == a
     assert [e for e in merged if e["corner"] == "b"] == b
     assert [e["t_ms"] for e in merged if e["t_ms"] is not None] == [5, 10, 15, 20]
+
+
+def test_both_corners_are_timed_from_the_same_bell(tmp_path):
+    write_json(tmp_path / "meta.json", {"mode": "real", "limit_s": 60})
+    write_json(tmp_path / "result.json", {"outcome": "no contest"})
+    write_json(tmp_path / "time-a.json", {"start_ms": 1000, "ms": 3000, "exit": 0, "timed_out": False})
+    write_json(tmp_path / "time-b.json", {"start_ms": 1500, "ms": 2500, "exit": 0, "timed_out": False})
+    fight, events = RecordedRun(tmp_path).run("f_clock")
+    assert [(e["corner"], e["t_ms"]) for e in events if e["type"] == "finished"] == [("a", 3000), ("b", 3000)]
+    assert [corner["time_ms"] for corner in fight["corners"].values()] == [3000, 2500]

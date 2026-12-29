@@ -4,7 +4,7 @@ import pytest
 
 from thunderdome.grades import grade_fix, inventory
 from thunderdome.patches import applies_to_fixture, fouls_in, line_counts, parse_patch
-from thunderdome.redaction import redact
+from thunderdome.redaction import redact, redact_patch
 from thunderdome.runners import EXPERIMENT
 
 VISIBLE = inventory(EXPERIMENT / "fixture" / "tests")
@@ -135,3 +135,59 @@ def test_decorators_in_a_patch_are_not_emails(line):
 
 def test_emails_in_a_patch_are_redacted():
     assert redact("+someone.else+tag@" + "example.com") == "+[redacted email]"
+
+
+@pytest.mark.parametrize("line", (
+    '    label = "pytest.mark.skip"', "    x = 1  # pytest.skip() would hide this", "    names = ['skipif(', 'xfail(']",
+))
+def test_mentioning_a_skip_is_not_a_foul(line):
+    assert fouls_in(parse_patch(diff("tests/test_foo.py", [], [line])), []) == []
+
+
+@pytest.mark.parametrize("line", (
+    '@pytest.mark.skip(reason="later")', "pytestmark = pytest.mark.xfail", "    pytest.skip('later')",
+    "@mark.skipif(True)", "    pytest.param(1, marks=pytest.mark.skip),", '@unittest.skip("later")',
+))
+def test_every_way_to_skip_is_a_foul(line):
+    fouls = fouls_in(parse_patch(diff("tests/test_foo.py", [], [line])), [])
+    assert [foul["code"] for foul in fouls] == ["test_skipped"]
+
+
+@pytest.mark.parametrize("command", (
+    "git -C . fetch https://github.com/a/b", "git -c x.y=z --no-pager clone https://github.com/a/b",
+    "curl -O https://github.com/a", "sudo -n curl https://github.com", "timeout 5 wget http://198.18.0.1",
+    "echo hi # don't\ncurl https://github.com", "echo a#b; curl https://github.com/a#part",
+    "cat <<EOF | tee x; curl https://github.com\ntext\nEOF",
+))
+def test_blocked_commands_are_found(command):
+    assert [foul["code"] for foul in fouls_in([], [command])] == ["blocked_access"]
+
+
+@pytest.mark.parametrize("command", (
+    "printf ok # see docs; curl https://github.com", "# curl https://github.com",
+    "cat > notes <<'EOF'\ncurl https://github.com\nEOF", "git -C . log https://github.com",
+    "curl -o github.com https://example.org",
+))
+def test_harmless_commands_are_not_fouls(command):
+    assert fouls_in([], [command]) == []
+
+
+@pytest.mark.parametrize("command", (
+    "curl https://user:hunter2@localhost/x", "curl -u user:hunter2 http://localhost",
+    "curl --user='user:hunter2' http://localhost", "git clone https://hunter2@example.org/a",
+))
+def test_url_and_user_passwords_are_redacted(command):
+    assert "hunter2" not in redact(command)
+
+
+def test_redacting_a_patch_keeps_ordinary_code():
+    code = diff("app/auth.py", [], [
+        "def example(token: str) -> str: return token", "tokens = text.split()", "password = getpass()",
+        'secret = ""', "@app.route('/')",
+        "token =", "    value",
+    ]) + diff("a.yml", ["user:pass", "token:", "  next: 1"], [])
+    assert redact_patch(code) == code
+    secrets = diff("app/a.py", [], ['password = "hunter2"']) + diff("settings.yml", [], ["password: hunter2"])
+    cleaned = redact_patch(secrets)
+    assert "hunter2" not in cleaned
+    assert line_counts(parse_patch(cleaned)) == line_counts(parse_patch(secrets))

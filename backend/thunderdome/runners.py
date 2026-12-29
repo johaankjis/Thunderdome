@@ -8,7 +8,7 @@ from .log_events import (
     PROJECT, claude_events, codex_events, integer, json_lines, merge_corners, object_value,
 )
 from .patches import applies_to_fixture, fouls_in, line_counts, parse_patch
-from .redaction import redact
+from .redaction import redact, redact_patch
 from .scoring import SCORING_VERSION, decide
 from .storage import (
     ROOT, Problem, empty_corner, event, no_contest_event, now, sample_corner, start_event,
@@ -79,12 +79,13 @@ def folder_date(name):
         return None
 
 
-def terminal_event(key, corner):
+def terminal_event(key, corner, delay):
     duration, code = corner["time_ms"], corner["exit_code"]
     if duration is None or (code is None and corner["timed_out"] is not True):
         return []
     kind = "timeout" if corner["timed_out"] else "crash" if code else "finished"
-    return [event(kind, {"time_ms": duration, "exit_code": code}, key, duration)]
+    return [event(kind, {"time_ms": duration, "exit_code": code}, key,
+                  None if delay is None else delay + duration)]
 
 
 class RecordedRun:
@@ -123,17 +124,18 @@ class RecordedRun:
                         private.add(value)
         private = sorted(private, key=lambda value: (-len(value), value))
 
-        starts, corners, streams = [], {}, []
+        timings = {key: object_value(result.get(key)) | object_value(read_json(self.directory / f"time-{key}.json"))
+                   for key in TOOLS}
+        starts = [start for timing in timings.values() if (start := integer(timing.get("start_ms"))) is not None]
+        opening_ms = min(starts, default=None)
+        corners, streams = {}, []
         for key in TOOLS:
-            corner, stream, start = self.read_corner(
-                key, kind, result, logs[key], visible, hidden, private,
+            corners[key], stream = self.read_corner(
+                key, kind, result, timings[key], opening_ms, logs[key], visible, hidden, private,
             )
-            corners[key] = corner
             streams.append(stream)
-            if start is not None:
-                starts.append(start)
 
-        start = timestamp(min(starts)) if starts else None
+        start = timestamp(opening_ms) if starts else None
         created = folder_date(self.directory.resolve().name) or start or now()
         opening = start_event(limit * 1000)
         if start is None:
@@ -176,10 +178,9 @@ class RecordedRun:
         }
         return fight, events
 
-    def read_corner(self, key, kind, result, log, visible, hidden, private):
+    def read_corner(self, key, kind, result, timing, opening_ms, log, visible, hidden, private):
         corner = sample_corner(key) if kind == "sample" else empty_corner(key, *TOOLS[key])
         metadata = object_value(result.get(key))
-        timing = metadata | object_value(read_json(self.directory / f"time-{key}.json"))
         start, duration, code = (integer(timing.get(field)) for field in ("start_ms", "ms", "exit"))
         duration = duration if duration is not None and duration >= 0 else None
         timed_out = timing.get("timed_out")
@@ -195,11 +196,11 @@ class RecordedRun:
              and item.get("subtype") == "init" and isinstance(item.get("cwd"), str)),
             PROJECT,
         )
-        stream = list(claude_events(log, key, cwd, start, duration) if key == "a" else codex_events(log, key, cwd))
+        stream = list(claude_events(log, key, cwd, opening_ms, start, duration) if key == "a" else codex_events(log, key, cwd))
         commands = [e["data"]["command"] for e in stream if e["type"] == "command"]
         # Redact the data first: shortening a line could cut a secret below what the patterns catch.
         stream = [event(e["type"], redact(e["data"], private), key, e["t_ms"]) for e in stream]
-        stream += terminal_event(key, corner)
+        stream += terminal_event(key, corner, None if start is None else start - opening_ms)
         patch = read_text(self.directory / f"patch-{key}.diff")
         report = read_json(self.directory / f"grade-{key}.json")
         if patch is not None or report is not None or result["outcome"] != "no contest":
@@ -216,13 +217,13 @@ class RecordedRun:
                 lines_added=added if patch is not None else None,
                 lines_removed=removed if patch is not None else None,
                 lines_changed=added + removed if patch is not None else None,
-                patch=redact(patch, private), fouls=redact(fouls, private),
+                patch=redact_patch(patch, private), fouls=redact(fouls, private),
                 grade=grade_fix(report=report, visible=visible, hidden=hidden, applied=applied,
                                 lines=added + removed, fouls=fouls),
             )
         elif commands:
             corner["fouls"] = redact(fouls_in([], commands), private)
-        return corner, stream, start
+        return corner, stream
 
 
 def import_recording(database, runner: FightRunner, fight_id):

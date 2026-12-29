@@ -310,13 +310,13 @@ export function Arena({
                 className="replay-scrubber__input"
               />
               <div className="replay-scrubber__times tabular mono">
-                <span>{formatClockMs(replayControls.currentMs)}</span>
+                <span>Position {formatClockMs(replayControls.currentMs)}</span>
                 <span>
                   {replayControls.decisionRevealed
                     ? 'Decision reached'
-                    : `Decision at ${formatClockMs(replayControls.decisionAtMs)}`}
+                    : 'Decision at the end'}
                 </span>
-                <span>{formatClockMs(replayControls.durationMs)}</span>
+                <span>Length {formatClockMs(replayControls.durationMs)}</span>
               </div>
             </div>
           </div>

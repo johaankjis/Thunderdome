@@ -233,7 +233,7 @@ export function ScoreboardPage() {
 
       {error ? (
         <ErrorState title="Could not load scoreboard" message={error} onRetry={retry} />
-      ) : scoreboard === null ? (
+      ) : scoreboard === null || scoreboard.kind !== kind ? (
         <LoadingState message="Calculating fight records..." />
       ) : (
         <>

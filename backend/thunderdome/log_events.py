@@ -91,7 +91,8 @@ def codex_events(log, corner, cwd):
                                       item.get("aggregated_output"), True, cwd, corner)
 
 
-def relative_time(timestamp, start, duration):
+def relative_time(timestamp, opening, start, duration):
+    """Time since the opening bell, or None if it falls outside the corner's own run."""
     if not isinstance(timestamp, str) or start is None or duration is None:
         return None
     try:
@@ -99,13 +100,13 @@ def relative_time(timestamp, start, duration):
         if parsed.tzinfo is None:
             return None
         delta = parsed - EPOCH
-        milliseconds = delta // (datetime.resolution * 1000) - start
+        milliseconds = delta // (datetime.resolution * 1000)
     except (ValueError, OverflowError):
         return None
-    return min(duration, max(0, milliseconds))
+    return milliseconds - opening if start <= milliseconds <= start + duration else None
 
 
-def claude_events(log, corner, cwd, start, duration):
+def claude_events(log, corner, cwd, opening, start, duration):
     results = {}
     for raw in log:
         if raw.get("type") != "user":
@@ -128,7 +129,7 @@ def claude_events(log, corner, cwd, start, duration):
             key = block.get("id")
             result = results.get(key) if isinstance(key, str) else None
             timestamp, output, details = result or (None, {}, {})
-            time = relative_time(timestamp, start, duration)
+            time = relative_time(timestamp, opening, start, duration)
             if time is not None:
                 if time < previous_time:
                     time = None
