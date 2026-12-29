@@ -28,7 +28,7 @@
         "lines_added": 6,
         "lines_removed": 4,
         "lines_changed": 10,
-        "patch": "diff --git a/tabsplit/split.py b/tabsplit/split.py\n--- a/tabsplit/split.py\n+++ b/tabsplit/split.py\n@@ -10,2 +10,2 @@\n-    share = total_cents // people\n-    return [share] * people\n+    share, extra = divmod(total_cents, people)\n+    return [share + 1] * extra + [share] * (people - extra)\n",
+        "patch": "diff --git a/tabsplit/split.py b/tabsplit/split.py\n--- a/tabsplit/split.py\n+++ b/tabsplit/split.py\n@@ -8,4 +8,6 @@\n-    if total_cents < 0:\n-        raise ValueError(\"total_cents must not be negative\")\n-    share = total_cents // people\n-    return [share] * people\n+    if total_cents < 0:  # refunds are handled elsewhere\n+        raise ValueError(\"total_cents must be zero or more\")\n+    share, extra = divmod(total_cents, people)\n+    shares = [share] * people\n+    shares[:extra] = [share + 1] * extra\n+    return shares\n",
         "fouls": [],
         "grade": {
           "valid": true,
@@ -62,7 +62,7 @@
         "lines_added": 5,
         "lines_removed": 3,
         "lines_changed": 8,
-        "patch": "diff --git a/tabsplit/split.py b/tabsplit/split.py\n--- a/tabsplit/split.py\n+++ b/tabsplit/split.py\n@@ -10,2 +10,2 @@\n-    share = total_cents // people\n-    return [share] * people\n+    share, extra = divmod(total_cents, people)\n+    return [share + 1] * extra + [share] * (people - extra)\n",
+        "patch": "diff --git a/tabsplit/split.py b/tabsplit/split.py\n--- a/tabsplit/split.py\n+++ b/tabsplit/split.py\n@@ -9,3 +9,5 @@\n-        raise ValueError(\"total_cents must not be negative\")\n-    share = total_cents // people\n-    return [share] * people\n+        raise ValueError(\"total_cents must be zero or more\")\n+    share = total_cents // people\n+    extra = total_cents - share * people\n+    first = [share + 1] * extra\n+    return first + [share] * (people - extra)\n",
         "fouls": [],
         "grade": {
           "valid": true,

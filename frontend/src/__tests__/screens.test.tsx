@@ -218,6 +218,17 @@ describe('Thunderdome screens, honesty rules, and states', () => {
 
     expect(await screen.findByText('Checking the failing unit test now.')).toBeInTheDocument();
     expect(screen.getByText('Stream connected')).toBeInTheDocument();
+
+    // When the fight ends, a live viewer sees the decision, not a sealed replay.
+    const finished: Fight = { ...sampleReplayPoints.fight, id: 'f_live_1', kind: 'official' };
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+      jsonResponse(String(input).endsWith('/replay') ? { ...sampleReplayPoints, fight: finished } : finished),
+    );
+    act(() => {
+      stream.emit('end', {});
+    });
+    expect(await screen.findByText('Both fixes work. A scored 90.0 and B scored 80.0.', { selector: '.decision-banner__reason' })).toBeInTheDocument();
+    expect(screen.queryByText('LIVE')).not.toBeInTheDocument();
   });
 
   it('renders Scoreboard empty official state, switches to sample with Not enough fights and no %, and shows fights beside % when enough is true', async () => {

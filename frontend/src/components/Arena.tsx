@@ -326,27 +326,6 @@ export function Arena({
 
       <RingRopes />
 
-      <section className="tape-section" aria-labelledby="tale-of-the-tape-heading">
-        <h2 id="tale-of-the-tape-heading" className="section-heading">
-          Tale of the Tape
-        </h2>
-        <div className="tape-grid">
-          <CornerTapeColumn
-            corner={fight.corners.a}
-            elapsedMs={cornerClockMs.a}
-            showFinalMetadata={decisionRevealed}
-          />
-          <div className="tape-vs-pillar" aria-hidden="true">
-            <span>VS</span>
-          </div>
-          <CornerTapeColumn
-            corner={fight.corners.b}
-            elapsedMs={cornerClockMs.b}
-            showFinalMetadata={decisionRevealed}
-          />
-        </div>
-      </section>
-
       {ringEvents.length > 0 ? (
         <section className="ring-bell-feed" aria-labelledby="ring-announcements-heading">
           <h2 id="ring-announcements-heading" className="section-heading section-heading--sub">
@@ -463,6 +442,27 @@ export function Arena({
               </section>
             );
           })}
+        </div>
+      </section>
+
+      <section className="tape-section" aria-labelledby="tale-of-the-tape-heading">
+        <h2 id="tale-of-the-tape-heading" className="section-heading">
+          Tale of the Tape
+        </h2>
+        <div className="tape-grid">
+          <CornerTapeColumn
+            corner={fight.corners.a}
+            elapsedMs={cornerClockMs.a}
+            showFinalMetadata={decisionRevealed}
+          />
+          <div className="tape-vs-pillar" aria-hidden="true">
+            <span>VS</span>
+          </div>
+          <CornerTapeColumn
+            corner={fight.corners.b}
+            elapsedMs={cornerClockMs.b}
+            showFinalMetadata={decisionRevealed}
+          />
         </div>
       </section>
     </section>

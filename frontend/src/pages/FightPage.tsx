@@ -97,6 +97,8 @@ export function FightPage({ fightId }: { fightId: string }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState<ReplaySpeed>(1);
   const lastFrameRef = useRef<number | null>(null);
+  // Someone who watched the fight live has already seen it, so open its replay at the decision.
+  const watchedLiveRef = useRef<string | null>(null);
 
   const retry = useCallback(() => {
     setReloadNonce((n) => n + 1);
@@ -132,6 +134,10 @@ export function FightPage({ fightId }: { fightId: string }) {
         }
         setFight(loadedReplay.fight);
         setReplay(loadedReplay);
+        if (watchedLiveRef.current === fightId) {
+          watchedLiveRef.current = null;
+          setCurrentMs(buildReplayTimeline(loadedReplay.fight, loadedReplay.events).durationMs);
+        }
         setLoading(false);
         return;
       }
@@ -198,6 +204,7 @@ export function FightPage({ fightId }: { fightId: string }) {
         }
       },
       onEnd: () => {
+        watchedLiveRef.current = fight.id;
         setReloadNonce((n) => n + 1);
       },
       onStatusChange: (status) => {

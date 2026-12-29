@@ -134,13 +134,17 @@ export function HomePage() {
           </div>
 
           <div className="hero-outcome">
-            <strong>{decisionHeadline(mainEvent)}</strong>
+            <strong>
+              {mainEvent.decision && mainEvent.kind !== 'experiment'
+                ? 'The decision is in'
+                : decisionHeadline(mainEvent)}
+            </strong>
             {mainEvent.status === 'no_contest' && mainEvent.no_contest_reason ? (
               <p>{mainEvent.no_contest_reason}</p>
             ) : mainEvent.kind === 'experiment' ? (
               <p>Setup test, not scored. Open the bout to inspect the event stream and patches.</p>
             ) : mainEvent.decision ? (
-              <p>{mainEvent.decision.reason}</p>
+              <p>Watch the replay to see who won, or skip straight to the decision.</p>
             ) : null}
           </div>
 
