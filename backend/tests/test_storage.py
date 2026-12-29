@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from thunderdome.live import LiveController
 from thunderdome.records import scoreboard
 from thunderdome.storage import Database, Problem
 
@@ -56,17 +57,20 @@ def test_restart_recovery_and_append_only(tmp_path):
     with database.transaction(write=True) as db:
         for status, fight_id in ids.items():
             reach(database, db, fight_id, status)
-    database.initialize(recover=True)
-    database.initialize(recover=True)
+    for _ in range(2):
+        referee = LiveController(database, "off")
+        referee.initialize()
+        referee.shutdown()
     with database.transaction(write=True) as db:
         assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] >= 2
         assert database.fight(db, ids["pending"])["status"] == "pending"
         for fight_id in (ids["running"], ids["grading"]):
             fight = database.fight(db, fight_id)
             assert fight["status"] == "no_contest"
             assert fight["no_contest_reason"] == "The referee restarted during the fight"
+            assert fight["no_contest_code"] == "referee_restarted"
             assert [e["type"] for e in database.events(db, fight_id)] == ["fight_start", "no_contest"]
         for statement in (
             "DELETE FROM events", "UPDATE events SET data = '{}'",

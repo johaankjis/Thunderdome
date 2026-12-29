@@ -14,15 +14,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
+from .live import LiveController
 from .records import scoreboard
-from .runners import LiveController
 from .storage import TERMINAL, Database, Problem, database_path
 
 Kind = Literal["official", "experiment", "sample"]
 Status = Literal["pending", "running", "grading", "finished", "no_contest"]
 BugType = Literal["python", "frontend", "data", "config", "other"]
 Cursor = Annotated[int, Query(ge=0)]
-OWNER_ROUTE = re.compile(r"/api/(?:bugs/?|fights/?|fights/[^/]+/(?:start|no-contest)/?)")
+StandinScript = Literal["good", "wrong", "crash", "slow", "login", "usage_limit", "setup_failure"]
 
 
 class Input(BaseModel):
@@ -40,12 +40,18 @@ class FighterInput(Input):
     tool_name: str = Field(min_length=1, max_length=60)
 
 
+class StandinInput(Input):
+    a: StandinScript
+    b: StandinScript
+
+
 class FightInput(Input):
     bug_id: str
     kind: Kind
     limit_ms: int = Field(ge=1000, le=600000)
     a: FighterInput
     b: FighterInput
+    standin: StandinInput | None = None
 
 
 class NoContestInput(Input):
@@ -83,17 +89,21 @@ def static_response(directory, raw_path):
     raise Problem(404, "not_found", "No page with that path")
 
 
-def create_app():
+def create_app(*, live_directory=None, live_command=None, live_timing=None):
     database = Database(database_path())
     token = os.environ.get("TD_OWNER_TOKEN", "")
-    live = LiveController(os.environ.get("TD_LIVE_FIGHTS") == "1")
+    live = LiveController(database, os.environ.get("TD_LIVE_FIGHTS"), directory=live_directory,
+                          command=live_command, timing=live_timing)
     static = os.environ.get("TD_STATIC_DIR")
     directory = Path(static).resolve() if static else None
 
     @asynccontextmanager
     async def lifespan(_app):
-        await run_in_threadpool(database.initialize, recover=True)
-        yield
+        await run_in_threadpool(live.initialize)
+        try:
+            yield
+        finally:
+            await run_in_threadpool(live.shutdown)
 
     app = FastAPI(
         lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False,
@@ -102,7 +112,10 @@ def create_app():
 
     @app.middleware("http")
     async def owner_auth(request, call_next):
-        if request.method == "POST" and OWNER_ROUTE.fullmatch(request.url.path):
+        path = request.url.path
+        under_api = path == "/api" or path.startswith("/api/")
+        under_owner = path == "/api/owner" or path.startswith("/api/owner/")
+        if under_owner or (under_api and request.method != "GET"):
             if len(token) < 32:
                 return error(503, "owner_access_disabled", "Owner access is disabled")
             scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
@@ -132,7 +145,14 @@ def create_app():
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "live_fights_enabled": live.enabled, "contract_version": 1}
+        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 2,
+                "live_mode": live.mode, "active_fight_id": live.active_id()}
+
+    @app.get("/api/owner/options")
+    def owner_options():
+        return live.options()
+
+    # Register the owner exports routes here.
 
     @app.get("/api/fights")
     def fights(kind: Kind | None = None, status: Status | None = None,
@@ -160,7 +180,8 @@ def create_app():
         def batch(cursor):
             with database.transaction() as db:
                 status = database.require_fight(db, fight_id)["status"]
-                return database.events(db, fight_id, cursor), status in TERMINAL
+                events = database.events(db, fight_id, cursor, limit=256)
+                return events, status in TERMINAL and len(events) < 256
 
         async def frames():
             cursor = initial
@@ -172,7 +193,8 @@ def create_app():
                 if over:
                     yield "event: end\ndata: {}\n\n"
                     return
-                await asyncio.sleep(0.25)
+                if len(events) < 256:
+                    await asyncio.sleep(0.25)
 
         return StreamingResponse(frames(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -200,15 +222,23 @@ def create_app():
 
     @app.post("/api/fights", status_code=201)
     def add_fight(body: FightInput):
+        if "standin" in body.model_fields_set and (body.kind != "sample" or body.standin is None):
+            raise Problem(422, "validation_error", "Stand-in scripts are only allowed for sample fights")
         return database.create_fight(body.model_dump())
 
     @app.post("/api/fights/{fight_id}/start", status_code=202)
     def start(fight_id: str):
-        return live.run(fight_id)
+        return live.start(fight_id)
+
+    @app.post("/api/fights/{fight_id}/cancel", status_code=202)
+    def cancel(fight_id: str):
+        return live.cancel(fight_id)
 
     @app.post("/api/fights/{fight_id}/no-contest")
     def no_contest(fight_id: str, body: NoContestInput):
         with database.transaction(write=True) as db:
+            if database.require_fight(db, fight_id)["stage"] is not None:
+                raise Problem(409, "fight_active", "Cancel this fight before marking it a no contest")
             database.transition(db, fight_id, "no_contest", reason=body.reason)
             return database.fight(db, fight_id)
 

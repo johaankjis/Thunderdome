@@ -161,3 +161,31 @@ def test_both_corners_are_timed_from_the_same_bell(tmp_path):
     fight, events = RecordedRun(tmp_path).run("f_clock")
     assert [(e["corner"], e["t_ms"]) for e in events if e["type"] == "finished"] == [("a", 3000), ("b", 3000)]
     assert [corner["time_ms"] for corner in fight["corners"].values()] == [3000, 2500]
+
+
+def test_submillisecond_timestamp_after_end_is_unknown():
+    from thunderdome.log_events import relative_time
+
+    assert relative_time("1970-01-01T00:00:01.999999Z", 1000, 1000, 1000) == 999
+    assert relative_time("1970-01-01T00:00:02.000Z", 1000, 1000, 1000) == 1000
+    assert relative_time("1970-01-01T00:00:02.000999Z", 1000, 1000, 1000) is None
+
+
+def test_out_of_range_start_does_not_override_the_bell(tmp_path):
+    write_json(tmp_path / "meta.json", {"mode": "real", "limit_s": 60})
+    write_json(tmp_path / "result.json", {"outcome": "no contest"})
+    write_json(tmp_path / "time-a.json", {"start_ms": -(2**63), "ms": 3000, "exit": 0})
+    write_json(tmp_path / "time-b.json", {"start_ms": 1500, "ms": 2500, "exit": 0})
+    fight, events = RecordedRun(tmp_path).run("f_clock")
+    assert fight["started_at"] == "1970-01-01T00:00:01.500Z"
+    assert [item["t_ms"] for item in events if item["type"] == "finished"] == [2500, None]
+
+
+def test_official_import_cli_refuses_tabsplit(monkeypatch, capsys):
+    from thunderdome.import_run import main
+
+    monkeypatch.setattr("sys.argv", ["import_run", str(EXAMPLES / "run-standin"), "--official"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1
+    assert "hidden tests are in this repository" in capsys.readouterr().err

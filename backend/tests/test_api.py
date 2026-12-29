@@ -129,23 +129,31 @@ def test_all_owner_routes_require_auth(api, monkeypatch, configured, header, sta
     else:
         monkeypatch.setenv("TD_OWNER_TOKEN", configured)
     with TestClient(create_app()) as client:
-        for path in ("/api/bugs", "/api/fights", "/api/fights/missing/start", "/api/fights/missing/no-contest"):
+        for path in ("/api/bugs", "/api/fights", "/api/fights/missing/start", "/api/fights/missing/no-contest",
+                     "/api/fights/missing/cancel", "/api/unknown", "/api/owner/exports/f_missing/retry"):
             error(api, client.post(path, headers=header, content="{"), status, code)
+        for path in ("/api/owner", "/api/owner/options", "/api/owner/exports", "/api/owner/unknown"):
+            error(api, client.get(path, headers=header), status, code)
+        error(api, client.delete("/api/unknown", headers=header), status, code)
 
 
-@pytest.mark.parametrize("setting", (None, "0", "true", "01", "1"))
+@pytest.mark.parametrize("setting", (None, "0", "true", "01", "1", "standin", "real"))
 def test_live_switch_and_validation(api, monkeypatch, setting):
     if setting is not None:
         monkeypatch.setenv("TD_LIVE_FIGHTS", setting)
     with TestClient(create_app()) as client:
-        assert api(client.get("/api/health"), "Health")["live_fights_enabled"] == (setting == "1")
+        mode = setting if setting in ("real", "standin") else "off"
+        health = api(client.get("/api/health"), "Health")
+        assert health["live_mode"] == mode
+        assert health["live_fights_enabled"] == (mode != "off")
+        options = api(client.get("/api/owner/options", headers=AUTH), "OwnerOptions")
+        assert options["live_mode"] == mode and options["active_fight_id"] is None
+        if mode != "off":
+            assert [bug["id"] for bug in options["bugs"]] == ["b_tabsplit"]
         fight = add_fight(client, api)
         url = "/api/fights/" + fight["id"]
         response = client.post(url + "/start", headers=AUTH)
-        if setting == "1":
-            error(api, response, 501, "not_implemented")
-        else:
-            error(api, response, 409, "live_fights_disabled")
+        error(api, response, 409, "live_fights_disabled" if mode == "off" else "rules_not_approved")
         assert api(client.get(url), "Fight") == fight
         for path, body in (
             ("/api/bugs", "{"),
@@ -184,8 +192,8 @@ def test_stream_observes_terminal_transition_after_connecting(api, contract, mon
     first_batch = Event()
     read = database.events
 
-    def observed_events(db, fight_id, after=0):
-        result = read(db, fight_id, after)
+    def observed_events(db, fight_id, after=0, **kwargs):
+        result = read(db, fight_id, after, **kwargs)
         first_batch.set()
         return result
 
