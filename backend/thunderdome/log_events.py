@@ -7,6 +7,10 @@ from .commands import runs_pytest, unwrap
 from .storage import event
 
 PROJECT = "/srv/td/fight/project"
+SUMMARY = re.compile(
+    r"((?:\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)(?:, )?)+) in \d+(?:\.\d+)?s"
+    r"(?: \(\d+:\d\d:\d\d\))?"
+)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -55,10 +59,9 @@ def command_events(command, exit_code, output, completed, cwd, corner, time=None
     display = project_paths(original, cwd)
     yield event("command", {"command": display, "exit_code": exit_code}, corner, time)
     if completed and runs_pytest(original) and isinstance(output, str):
-        summary = re.search(
-            r"^\s*=*\s*((?:\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)(?:, )?)+)"
-            r"\s+in\s+\d+(?:\.\d+)?s(?:\s*=*)?\s*$", output, re.M,
-        )
+        # Line by line, so odd output cannot make this slow.
+        summary = next((match for line in output.splitlines()
+                        if len(line) <= 400 and (match := SUMMARY.fullmatch(line.strip(" \t=")))), None)
         if summary:
             counts = {label: int(count) for count, label in re.findall(r"(\d+) (\w+)", summary[1])
                       if len(count) <= 9}
@@ -71,6 +74,8 @@ def relative_time(timestamp, opening, start, duration):
     """Time since the opening bell, or None if it falls outside the corner's own run."""
     if not isinstance(timestamp, str) or opening is None or start is None or duration is None:
         return None
+    if re.search(r"[.,]\d{7}", timestamp):
+        return None  # Python would silently drop digits past microseconds.
     try:
         parsed = datetime.fromisoformat(timestamp)
         if parsed.tzinfo is None:

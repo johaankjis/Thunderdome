@@ -141,7 +141,10 @@ describe('replayTiming', () => {
     // Corner B has null time_ms so falls back to other corner's time_ms (60000) -> 20000, 40000
     expect(bTimes).toEqual([20000, 40000]);
     // Corner B has null time_ms, so getCornerClockMs must return null rather than an invented time.
-    expect(getCornerClockMs(timeline, fight, 'a', 30000)).toBe(30000);
+    // Nor does A get a running clock, because nothing says when it started. Only its total is known.
+    expect(timeline.cornerStartMs.a).toBeNull();
+    expect(getCornerClockMs(timeline, fight, 'a', 30000)).toBeNull();
+    expect(getCornerClockMs(timeline, fight, 'a', 60000)).toBe(60000);
     expect(getCornerClockMs(timeline, fight, 'b', 30000)).toBeNull();
   });
 

@@ -206,3 +206,45 @@ def test_annotated_program_assignment_redacts_only_literal():
 def test_overlapping_private_values_are_redacted_together():
     first, shared, last = "private-" + "first", "_shared_", "private-" + "last"
     assert redact(first + shared + last, (first + shared, shared + last)) == "[redacted]"
+
+
+BASIC = "ZGVtbzpwbGFjZWhvbGRlcg" + "=="
+
+
+@pytest.mark.parametrize("text,secret", [
+    ("curl -H 'Authorization: Basic %s' https://example.org/x" % BASIC, BASIC),
+    ('{"Authorization": "Basic %s"}' % BASIC, BASIC),
+    ("login with Basic %s now" % BASIC, BASIC),
+    ("curl -H 'Authorization: rawdemovalue'", "rawdemovalue"),
+    ("curl -H 'Cookie: session=demovalue; other=demotwo'", "demo"),
+    ("wget --password DEMO-PASSWORD https://example.org/x", "DEMO-PASSWORD"),
+    ("wget --http-password='demo value' x", "demo value"),
+    ("tool --api-key demovalue run", "demovalue"),
+    ("curl --oauth2-bearer demovalue x", "demovalue"),
+    ("sshpass -p demovalue ssh host", "demovalue"),
+    ("curl https://demo:pa/ss@example.org/x", "pa/ss"),
+    ("curl https://demo:p@ss/word@example.org/x", "word"),
+])
+@pytest.mark.parametrize("code", [False, True])
+def test_logins_in_headers_and_options(text, secret, code):
+    clean = redact(text, code=code)
+    if not (code and secret == "rawdemovalue") and not (code and secret == "demovalue"):
+        assert secret not in clean
+    assert redact(clean, code=code) == clean
+
+
+@pytest.mark.parametrize("text", [
+    "https://example.invalid/teams/@ops", "https://example.invalid:8080/@scope/package", "http://[::1]/@x",
+    'tokenizer = "word"', 'secretary = "Ann"', "Basic functionality works", "# Basic tests",
+    'parser.add_argument("--password", help="the login")', "authorization = request.headers.get(name)",
+    "authorization: str | None = None", "cookie: string", "# use --password to sign in",
+])
+def test_ordinary_source_is_left_alone(text):
+    assert redact(text, code=True) == text
+
+
+def test_header_and_option_scans_are_linear():
+    for piece in ("--token", "a.", "Basic ", "cookie:", "authorization:", "--a ", "https://a:b/"):
+        start = perf_counter()
+        redact(piece * (200_000 // len(piece)))
+        assert perf_counter() - start < 2, piece

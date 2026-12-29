@@ -34,6 +34,7 @@ class LiveTiming:
     stop_grace: float = 180
     overtime: float = 900
     second_start_grace: float = 0.5
+    leftover_grace: float = 2
 
 
 def process_stat(pid):
@@ -55,6 +56,25 @@ def process_start(pid):
 
 def same_process(pid, start):
     return start is not None and process_start(pid) == start
+
+
+def run_members(fight_id, session=None):
+    """Every live process of one fight, found by the run ID it inherited or by its session."""
+    marker = f"TD_RUN_ID={fight_id[2:]}".encode()
+    members = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        stat = process_stat(int(entry.name))
+        if stat is None:
+            continue
+        try:
+            inherited = marker in (entry / "environ").read_bytes().split(b"\0")
+        except OSError:
+            inherited = False
+        if inherited or (session is not None and stat[2] == session):
+            members.append((int(entry.name), stat[0]))
+    return members
 
 
 def signal_process(pid, start, sig):
@@ -93,6 +113,8 @@ class Run:
     deadline: float
     partial_start: float | None = None
     broken: bool = False
+    exited_at: float | None = None
+    leftovers: bool = False
 
 
 class LiveController:
@@ -310,8 +332,16 @@ class LiveController:
                 db.execute("UPDATE fights SET stopped_at = NULL WHERE id = ?", (row["id"],))
             self.stop(db, self.database.require_fight(db, row["id"]))
             return True
+        if members := run_members(row["id"]):
+            # Its helpers outlived it, so nothing cleaned up. Keep the slot until they are gone.
+            self.mark_stopping(db, row["id"], "cleanup_failed")
+            for member in members:
+                signal_process(*member, signal.SIGKILL)
+            return True
         self.clean_standin(row)
-        code = "cleanup_failed" if row["stop_code"] == "cleanup_failed" else "referee_restarted"
+        # A real controller that we never saw stopping may have left the fighters dirty.
+        unclean = row["kind"] != "sample" and row["stopped_at"] is None
+        code = "cleanup_failed" if unclean or row["stop_code"] == "cleanup_failed" else "referee_restarted"
         self.end(db, row["id"], code)
         return False
 
@@ -350,8 +380,24 @@ class LiveController:
             LOG.error("Supervising %s failed: %s", run.fight_id, type(error).__name__)
             run.broken = True
 
+    def poll_exit(self, run):
+        """The exit status once the controller and everything it started are gone."""
+        pid = run.process.pid
+        if run.process.returncode is None:
+            # Look without collecting the status, so the process ID cannot be reused yet.
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+                return None
+            if members := run_members(run.fight_id, session=pid):
+                run.exited_at = run.exited_at or time.monotonic()
+                if time.monotonic() - run.exited_at >= self.timing.leftover_grace:
+                    run.leftovers = True
+                    for member in members:
+                        signal_process(*member, signal.SIGKILL)
+                return None
+        return run.process.poll()
+
     def tick(self, run):
-        exit_code = run.process.poll()
+        exit_code = self.poll_exit(run)
         final = exit_code is not None
         with self.database.transaction(write=True) as db:
             if exit_code == 4:
@@ -382,6 +428,8 @@ class LiveController:
             except (ValueError, OSError, RecursionError):
                 code = code or "setup_failed"
             if final:
+                if run.leftovers and code not in ("timed_out", "unsafe_output"):
+                    code = "cleanup_failed"
                 self.clean_standin(row)
                 self.finish(db, run, exit_code, code)
                 self.run = None
@@ -429,6 +477,8 @@ class LiveController:
         except (ValueError, OSError):
             result = None
             code = code or "setup_failed"
+        if live.mode == "real" and exit_code not in (0, 3) and code not in ("timed_out", "unsafe_output"):
+            code = "cleanup_failed"  # It died before it could confirm that the fighters are clean.
         result_code = no_contest_code(result)
         if result_code in ("cleanup_failed", "unsafe_output") and code != "timed_out":
             code = result_code

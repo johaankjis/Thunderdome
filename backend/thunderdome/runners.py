@@ -174,7 +174,9 @@ class RecordedRun:
         if start is None:
             opening["t_ms"] = None
         if live is None:
-            events = [opening, *merge_corners(streams)]
+            fought = start is not None or any(
+                stream or corners[key]["time_ms"] is not None for key, stream in zip(TOOLS, streams))
+            events = [opening] * fought + list(merge_corners(streams))
         else:
             events = list(merge_corners(stream[live.published[key]:] for key, stream in zip(TOOLS, streams)))
         for key, corner in corners.items():

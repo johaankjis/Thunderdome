@@ -69,6 +69,8 @@ def copy_project():
         if len(data) > MAX_COPY:
             tar.kill()
             raise ValueError("project too large")
+    if tar.returncode:
+        raise ValueError("project changed while copying")
     return data
 
 
@@ -95,7 +97,10 @@ def answer(folder, name, request_id):
     except (OSError, ValueError):
         code, output = 4, "The test request could not be read.\n"
     finally:
-        os.unlink(name, dir_fd=folder)
+        try:
+            os.unlink(name, dir_fd=folder)
+        except OSError:
+            pass  # The fighter owns this folder and may have removed or replaced the file.
     partial = RESULTS / f".{request_id}"
     partial.write_text(json.dumps({"exit": code, "output": output}))
     partial.chmod(0o644)

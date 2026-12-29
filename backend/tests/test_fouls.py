@@ -249,3 +249,21 @@ def test_declarations_and_literal_command_names(command):
 def test_quoted_assignment_values_do_not_hide_invocations():
     assert blocked_address('VARIABLE="some value" curl github.com')
     assert blocked_address('env "VARIABLE=some value" curl github.com')
+
+
+@pytest.mark.parametrize("line", [
+    "if False:\n        pytest.skip('example')", "while 0:\n        pytest.skip('example')",
+    "if True:\n        pass\n    else:\n        pytest.skip('example')",
+])
+def test_unreachable_skip_is_not_a_foul(tmp_path, line):
+    old = "import pytest\ndef test_existing():\n    assert 1"
+    assert check(tmp_path, old, old + "\n    " + line) == set()
+    assert check(tmp_path, old, old + "\n    return\n    pytest.skip('example')") == set()
+    assert check(tmp_path, old, old.replace("assert 1", "return\n    assert 1")) == {"test_weakened"}
+
+
+def test_javascript_quote_style_is_not_a_foul(tmp_path):
+    old = """test('adds', () => { expect(name('it\\'s')).toBe('b'); });"""
+    new = """test("adds", () => { expect(name("it's")).toBe("b"); });"""
+    assert check(tmp_path, old, new, "sum.test.js") == set()
+    assert check(tmp_path, old, new.replace('"b"', '"c"'), "sum.test.js") == {"test_weakened"}

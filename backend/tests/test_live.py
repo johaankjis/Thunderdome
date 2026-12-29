@@ -1,5 +1,7 @@
 import json
 import os
+import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -226,7 +228,8 @@ now = time.time_ns() // 1000000
 @pytest.mark.parametrize(("body", "expected"), [
     ("raise SystemExit(4)", "setup_failed"),
     ('save("result.json", {"no_contest_reasons": ["could not collect a patch"]})\nraise SystemExit(3)', "grading_failed"),
-    ('(folder / "events-a.jsonl").write_bytes(b"x" * (2**20))\ntime.sleep(5)', "other"),
+    ('(folder / "events-a.jsonl").write_bytes(b"x" * (2**20))\ntime.sleep(5)', "cleanup_failed"),
+    ("raise SystemExit(9)", "cleanup_failed"),
     ('''with (folder / "events-b.jsonl").open("w", buffering=1) as log:
     log.write(json.dumps({"type": "item.completed", "item": {"type": "agent_message",
                          "text": "sk-" + "ant-" + "x" * 20}}) + "\\n")
@@ -319,6 +322,72 @@ def test_export_routes_are_wired_and_owner_only(live_env):
         reply = client.get("/api/owner/exports", headers=AUTH)
         assert reply.status_code == 200, reply.text
         assert client.post("/api/owner/exports/f_x/retry", headers=AUTH).status_code == 404
+
+
+HELPER = """import subprocess
+helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=%s)
+save("helper", helper.pid)
+"""
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_slot_is_held_until_controller_helpers_are_gone(live_env, contract, detached):
+    command = fake_command(live_env.parent, HELPER % detached + "raise SystemExit(9)\n")
+    timing = LiveTiming(poll=0.02, leftover_grace=0.4)
+    with TestClient(create_app(live_directory=live_env, live_command=command, live_timing=timing)) as client:
+        url, second = create(client), create(client)
+        helper = live_env / start(client, url, contract)[2:] / "helper"
+        pid = wait_for(lambda: helper.exists() and json.loads(helper.read_text()), "helper")
+        time.sleep(0.1)
+        assert process_start(pid) is not None
+        assert client.post(second + "/start", headers=AUTH).json()["error"]["code"] == "fight_in_progress"
+        assert replay(client, url, contract)["fight"]["no_contest_code"] == "cleanup_failed"
+        assert process_start(pid) is None
+
+
+def test_recovery_removes_helpers_of_a_dead_controller(live_env, contract):
+    app = create_app(live_directory=live_env)
+    with TestClient(app) as client:
+        url = create(client)
+    fight_id = url.rsplit("/", 1)[-1]
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True,
+                              env={**os.environ, "TD_RUN_ID": fight_id[2:]})
+    try:
+        with app.state.database.transaction(write=True) as db:
+            db.execute("UPDATE fights SET stage = 'fighting', status = 'running', controller_pid = 4194304, "
+                       "controller_start = '1' WHERE id = ?", (fight_id,))
+        with TestClient(create_app(live_directory=live_env)) as client:
+            assert replay(client, url, contract)["fight"]["no_contest_code"] == "cleanup_failed"
+            assert process_start(helper.pid) is None
+    finally:
+        helper.kill()
+        helper.wait()
+
+
+def test_shutdown_is_not_held_up_by_an_open_stream(live_env, tmp_path):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = subprocess.Popen([sys.executable, "-m", "thunderdome", "--port", str(port)], cwd=ROOT / "backend",
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        def connect():
+            try:
+                return socket.create_connection(("127.0.0.1", port), 1)
+            except OSError:
+                return None
+        wait_for(connect, "server").close()
+        with TestClient(create_app(live_directory=live_env)) as client:
+            url = create(client)
+        stream = connect()
+        stream.sendall(f"GET {url}/events/stream HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        assert b"200 OK" in stream.recv(1000)
+        server.send_signal(signal.SIGTERM)
+        assert server.wait(6) is not None
+        stream.close()
+    finally:
+        server.kill()
+        server.wait()
 
 
 def test_recovery_stops_orphan_and_does_not_signal_reused_pid(live_env, contract):

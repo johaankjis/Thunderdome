@@ -230,7 +230,8 @@ class ExportWorker:
         if folder_id is None:
             if not self._renew(row):
                 return
-            folder_id = self.box.create_folder(f"fight-{fight_id}")
+            # The folder gets its final name only once every file is in it.
+            folder_id = self.box.create_folder(f"uploading-fight-{fight_id}")
             if not self._update(row, "folder_id = ?", folder_id):
                 return
         for count, (name, contents) in enumerate(files.items(), 1):
@@ -241,7 +242,9 @@ class ExportWorker:
             self.box.upload(folder_id, name, contents)
             if not self._update(row, "files_done = ?", count):
                 return
-        self._finish(row)
+        if self._renew(row):
+            self.box.rename_folder(folder_id, f"fight-{fight_id}")
+            self._finish(row)
 
     def list_exports(self):
         columns = ", ".join(f"exports.{key}" for key in EXPORT_COLUMNS)
@@ -255,15 +258,19 @@ class ExportWorker:
     def retry(self, fight_id):
         with self.database.transaction(write=True) as db:
             self._discover(db)
+            # Leave an upload that is still running alone, so it keeps its lease and progress.
             row = db.execute(
                 f"""UPDATE exports SET status = 'queued', attempts = 0, last_error = NULL,
                        next_attempt_at = ?, finished_at = NULL
-                    WHERE fight_id = ? AND status <> 'done' RETURNING {", ".join(EXPORT_COLUMNS)}""",
+                    WHERE fight_id = ? AND status NOT IN ('done', 'uploading')
+                    RETURNING {", ".join(EXPORT_COLUMNS)}""",
                 (self.clock(), fight_id),
             ).fetchone()
-            if row:
+            row = row or db.execute(
+                f"SELECT {', '.join(EXPORT_COLUMNS)} FROM exports WHERE fight_id = ?", (fight_id,)).fetchone()
+            if row and row["status"] != "done":
                 return public_row(row)
-            if db.execute("SELECT 1 FROM exports WHERE fight_id = ?", (fight_id,)).fetchone():
+            if row:
                 raise Problem(409, "export_done", "This export has already finished")
             raise Problem(404, "not_found", "No export for that fight")
 

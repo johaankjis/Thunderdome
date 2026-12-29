@@ -16,7 +16,8 @@ export interface ReplayTimeline {
   actionEndMs: number;
   decisionAtMs: number;
   durationMs: number;
-  cornerStartMs: Record<CornerId, number>;
+  // Null when the record does not say when this corner started.
+  cornerStartMs: Record<CornerId, number | null>;
   cornerEndMs: Record<CornerId, number>;
   cornerTimeNotice: Record<CornerId, string | null>;
   hasDecisionEvent: boolean;
@@ -54,10 +55,10 @@ function isCornerTerminalEvent(
 function computeCornerStartMs(
   items: readonly FightEvent[],
   cornerTimeMs: number | null,
-): number {
+): number | null {
   const terminal = items.find(isCornerTerminalEvent);
   if (!terminal || terminal.t_ms === null) {
-    return 0;
+    return null;
   }
   const durationMs =
     cornerTimeMs !== null && Number.isFinite(cornerTimeMs)
@@ -66,7 +67,7 @@ function computeCornerStartMs(
         ? terminal.data.time_ms
         : null;
   if (durationMs === null) {
-    return 0;
+    return null;
   }
   return Math.max(0, terminal.t_ms - durationMs);
 }
@@ -227,7 +228,7 @@ export function buildReplayTimeline(
     fight.corners.a.time_ms,
     fight.corners.b.time_ms,
     fight.limit_ms,
-    cornerStartA,
+    cornerStartA ?? 0,
   );
 
   const cornerBResolved = resolveCornerFightEvents(
@@ -235,7 +236,7 @@ export function buildReplayTimeline(
     fight.corners.b.time_ms,
     fight.corners.a.time_ms,
     fight.limit_ms,
-    cornerStartB,
+    cornerStartB ?? 0,
   );
 
   const maxFightEventMs = Math.max(
@@ -413,6 +414,10 @@ export function getCornerClockMs(
     return null;
   }
   const startMs = timeline.cornerStartMs[corner];
+  if (startMs === null) {
+    // Only the total is known, so show nothing until this corner is done.
+    return currentMs >= timeline.cornerEndMs[corner] ? Math.max(0, recordedTime) : null;
+  }
   const elapsed = Math.max(0, currentMs - startMs);
   return Math.min(elapsed, Math.max(0, recordedTime));
 }

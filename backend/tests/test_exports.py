@@ -54,13 +54,22 @@ class MockBox:
                 return 409, self.conflict({"type": "folder", "id": self.folders[name], "name": name}), {}
             self.folders[name] = str(len(self.folders) + 1)
             return 201, {"id": self.folders[name]}, {}
+        if request.path.startswith("/gateway/2.0/folders/"):
+            assert request.command == "PUT"
+            folder_id, name = request.path.rsplit("/", 1)[1], json.loads(body)["name"]
+            if self.folders.get(name, folder_id) != folder_id:
+                return 409, self.conflict({"type": "folder", "id": self.folders[name], "name": name}), {}
+            # The final name appears only on a complete folder.
+            assert all(f"{folder_id}-{file}" in self.files for file in FILES)
+            self.folders = {key: value for key, value in self.folders.items() if value != folder_id} | {name: folder_id}
+            return 200, {"id": folder_id, "name": name}, {}
         if request.path.startswith("/gateway/2.0/files/"):
             assert request.command == "GET"
             file_id, fields = request.path.removeprefix("/gateway/2.0/files/").split("?")
-            assert fields == "fields=sha1,size"
+            assert fields == "fields=sha1"
             folder_id, index = file_id.split("-")
             contents = self.files[folder_id + "-" + FILES[int(index)]]
-            return 200, {"sha1": sha1(contents).hexdigest(), "size": len(contents)}, {}
+            return 200, {"sha1": sha1(contents).hexdigest()}, {}
         assert request.path == "/upload/api/2.0/files/content"
         assert request.command == "POST"
         content_type = request.headers["Content-Type"]
@@ -117,7 +126,7 @@ def box(monkeypatch):
                 box.errors_seen.append(exc)
                 self.close_connection = True
 
-        do_GET = do_POST
+        do_GET = do_PUT = do_POST
 
         def log_message(self, *_args):
             pass
@@ -293,7 +302,9 @@ def test_restart_after_saved_file(database, box, clock, monkeypatch, crash_after
     clock.now += LEASE_SECONDS
     assert restarted.tick()
     assert row(database)["status"] == "done"
-    assert Counter(box.requests) == Counter([("POST", "/gateway/2.0/folders"), *(("file", n) for n in FILES)])
+    assert Counter(box.requests) == Counter([
+        ("POST", "/gateway/2.0/folders"), *(("file", n) for n in FILES), ("PUT", "/gateway/2.0/folders/1"),
+    ])
 
 
 def test_lost_upload_response(database, box, clock):
@@ -332,20 +343,42 @@ def test_network_timeout(database, box, clock, monkeypatch):
     (b"Fix the split.\n", ("size",), True),
     (b"Fix the split.\n", (), True),
     (b"Bad the split.\n", ("sha1", "size"), False),
-    (b"Different length.\n", ("size",), False),
+    (b"Bad the split.\n", ("size",), False),
 ])
 def test_name_conflicts(database, box, clock, copy, fields, success):
     fight_id = fight(database)
-    box.folders["fight-" + fight_id] = "1"
+    box.folders["uploading-fight-" + fight_id] = "1"
     box.files["1-bug.md"] = copy
     box.conflict_fields = fields
     assert worker(database, clock).tick()
-    assert box.folders == {"fight-" + fight_id: "1"}
+    assert box.folders == {("" if success else "uploading-") + "fight-" + fight_id: "1"}
     assert box.files["1-bug.md"] == copy
     record = row(database)
     assert record["status"] == ("done" if success else "failed")
     if not success:
         assert "Box file conflict for bug.md" in record["last_error"]
+
+
+def test_final_name_already_taken(database, box, clock):
+    box.folders["fight-" + fight(database)] = "7"
+    assert worker(database, clock).tick()
+    assert (row(database)["status"], row(database)["last_error"]) == (
+        "failed", "Another Box folder already has this fight's name")
+
+
+def test_retry_leaves_a_running_upload_alone(database, box, clock, monkeypatch):
+    fight_id = fight(database)
+    exporter = worker(database, clock)
+    upload = exporter.box.upload
+
+    def upload_then_retry(folder_id, name, data):
+        upload(folder_id, name, data)
+        assert exporter.retry(fight_id)["status"] == "uploading"
+
+    monkeypatch.setattr(exporter.box, "upload", upload_then_retry)
+    assert exporter.tick()
+    assert row(database)["status"] == "done"
+    assert all(count == 1 for count in Counter(box.requests).values())
 
 
 def test_two_workers(database, box, clock):

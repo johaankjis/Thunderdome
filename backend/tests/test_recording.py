@@ -80,7 +80,7 @@ def test_early_no_contest(tmp_path, contract):
     assert fight["started_at"] is fight["ended_at"] is None
     assert fight["no_contest_reason"] == "setup failed; path [redacted home]"
     assert all(c["grade"] is None and c["time_ms"] is None for c in fight["corners"].values())
-    assert [e["type"] for e in data["events"]] == ["fight_start", "no_contest"]
+    assert [e["type"] for e in data["events"]] == ["no_contest"]  # The bell never rang.
 
 
 @pytest.mark.parametrize("contents", (None, "{", '{"grade":"pass","tests":1,"not_passed":[],"missing":[]}'))

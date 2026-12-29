@@ -7,7 +7,10 @@ It holds only what the public API returns. Nothing in it can start a fight. Buil
 import json
 import os
 import re
+import sqlite3
 import sys
+import tempfile
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,9 +42,18 @@ POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inli
 
 
 def collect(database):
-    os.environ.update(TD_DB=str(database), TD_LIVE_FIGHTS="")
     from thunderdome.app import create_app
-    with TestClient(create_app()) as api:
+    from thunderdome.storage import Database
+    with tempfile.TemporaryDirectory() as folder:
+        # Work on a copy, and never enter the app's lifespan, so no worker or recovery can start.
+        copy = Path(folder) / "copy.sqlite3"
+        with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as source, closing(sqlite3.connect(copy)) as target:
+            source.backup(target)
+        Database(copy).initialize()
+        for name in [name for name in os.environ if name.startswith("TD_")]:
+            del os.environ[name]
+        os.environ["TD_DB"] = str(copy)
+        api = TestClient(create_app())
         def get(path):
             response = api.get(path)
             response.raise_for_status()

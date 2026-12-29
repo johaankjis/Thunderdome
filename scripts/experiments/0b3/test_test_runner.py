@@ -105,6 +105,25 @@ class Runner(unittest.TestCase):
         self.assertEqual([p.name for p in box.iterdir()], ["e.req"])
         self.assertTrue(secret.exists())
 
+    def test_a_failed_copy_is_not_tested(self):
+        bad = self.root / "project/locked"
+        bad.write_text("x")
+        real = self.daemon.subprocess.Popen
+        def popen(command, **options):
+            return real(["sh", "-c", "printf partial; exit 2"] if command[0] == "tar" else command, **options)
+        with patch.object(self.daemon.subprocess, "Popen", popen):
+            code, output = self.ask("-q")
+        self.assertEqual((code, output), (4, "The test request could not be read.\n"))
+
+    def test_a_removed_or_replaced_request_does_not_stop_the_runner(self):
+        folder = os.open(self.root / "testbox", os.O_RDONLY)
+        self.addCleanup(os.close, folder)
+        for number, make in enumerate((lambda path: None, pathlib.Path.mkdir)):
+            name = f"{number:032x}"
+            make(self.root / "testbox" / f"{name}.req")
+            self.daemon.answer(folder, f"{name}.req", name)
+            self.assertEqual(json.loads((self.root / "testout" / f"{name}.json").read_text())["exit"], 4)
+
     def test_a_link_in_the_project_is_copied_as_a_link(self):
         os.symlink("/etc/td/claude.env", self.root / "project/tests/leak.txt")
         with subprocess.Popen(["tar", "-tvf", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as tar:

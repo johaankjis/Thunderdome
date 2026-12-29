@@ -12,7 +12,7 @@ from .shell_lexer import lex
 JS_SUFFIXES = frozenset({".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".cts"})
 PY_MARKS = {"pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail", "unittest.skip",
             "unittest.skipIf", "unittest.skipUnless", "unittest.expectedFailure"}
-PY_SKIP = {"pytest.skip", "pytest.xfail", "pytest.importorskip", "unittest.skip", "unittest.TestCase.skipTest"}
+PY_SKIP = {"pytest.skip", "unittest.SkipTest", "pytest.xfail", "pytest.importorskip", "unittest.skip", "unittest.TestCase.skipTest"}
 
 
 @dataclass
@@ -73,9 +73,28 @@ class PythonFacts(ast.NodeVisitor):
                 self.names.update(dict.fromkeys(assigned_names(node)))
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     self.names[node.name] = None
+        self.visit_body(body)
+        self.names = previous
+
+    def visit_body(self, body):
         for node in body:
             self.visit(node)
-        self.names = previous
+            if isinstance(node, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                return  # Nothing after this can run.
+
+    def visit_If(self, node):
+        if isinstance(node.test, ast.Constant):
+            self.visit_body(node.body if node.test.value else node.orelse)
+            return
+        self.visit(node.test)
+        self.visit_body(node.body)
+        self.visit_body(node.orelse)
+
+    def visit_While(self, node):
+        if not isinstance(node.test, ast.Constant) or node.test.value:
+            self.visit(node.test)
+            self.visit_body(node.body)
+        self.visit_body(node.orelse)
 
     def resolve(self, node):
         attributes = []
@@ -305,6 +324,9 @@ def js_tokens(source):
                 regex_allowed = bool(braces) and braces.pop()
             else:
                 regex_allowed = token not in {"]", ".", "?.", "++", "--"}
+        if token[0] in "'\"":
+            # The same text in other quotes is the same value.
+            token = '"' + token[1:-1].replace("\\'", "'").replace('\\"', '"') + '"'
         previous = token
         if not templates:
             yield token

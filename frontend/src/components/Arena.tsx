@@ -335,7 +335,7 @@ export function Arena({
               <div className="replay-scrubber__times tabular mono">
                 <span>
                   {replayControls.hasAnyRecordedTime
-                    ? `Position ${formatClockMs(replayControls.currentMs)}`
+                    ? `Playback position ${formatClockMs(replayControls.currentMs)}`
                     : 'Order playback (exact times not recorded)'}
                 </span>
                 <span>
@@ -345,8 +345,8 @@ export function Arena({
                 </span>
                 <span>
                   {replayControls.hasAnyRecordedTime
-                    ? `Length ${formatClockMs(replayControls.durationMs)}`
-                    : 'Length not recorded'}
+                    ? `Playback length ${formatClockMs(replayControls.durationMs)}`
+                    : 'Fight length not recorded'}
                 </span>
               </div>
             </div>

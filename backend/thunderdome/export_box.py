@@ -141,6 +141,14 @@ class BoxClient:
             raise ExportError("Box returned no valid folder ID", retry=True)
         return folder_id
 
+    def rename_folder(self, folder_id, name):
+        status, body = self.request(self.gateway, "PUT", f"/2.0/folders/{folder_id}", json_bytes({"name": name}),
+                                    "application/json", allow_conflict=True)
+        if status == 409:
+            raise ExportError("Another Box folder already has this fight's name")
+        if body.get("name") != name:
+            raise ExportError("Box did not confirm the folder name", retry=True)
+
     def upload(self, folder_id, name, data):
         boundary = uuid4().hex
         attributes = json_bytes({"name": name, "parent": {"id": folder_id}})
@@ -163,11 +171,8 @@ class BoxClient:
             raise ExportError("Box did not confirm the upload", retry=True)
         item = conflict_item(response, name, "file")
         if item:
-            if not item.get("sha1") and type(item.get("size")) is not int:
-                _, item = self.request(self.gateway, "GET", f'/2.0/files/{item["id"]}?fields=sha1,size')
-            if item.get("sha1"):
-                if item["sha1"] == sha1(data).hexdigest():
-                    return
-            elif type(item.get("size")) is int and item["size"] == len(data):
+            if not item.get("sha1"):
+                _, item = self.request(self.gateway, "GET", f'/2.0/files/{item["id"]}?fields=sha1')
+            if item.get("sha1") == sha1(data).hexdigest():
                 return
         raise ExportError(f"Box file conflict for {name}: could not verify matching content")

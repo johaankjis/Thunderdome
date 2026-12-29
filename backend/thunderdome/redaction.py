@@ -1,5 +1,6 @@
 """Remove recognizable credentials from text without changing patch structure."""
 
+import base64
 import re
 from collections import defaultdict
 from pathlib import PurePosixPath
@@ -9,7 +10,8 @@ from .patches import HUNK, git_paths, header_path, patch_layout, patch_path, sou
 REDACTED = "[redacted]"
 CODE_SUFFIXES = frozenset(".py .pyi .js .jsx .mjs .cjs .ts .tsx .go .rs .java .rb .c .h .cpp .cs".split())
 KEY_MARKER = re.compile(r"-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
-SECRET_NAME = re.compile(r"password|passwd|pwd|secret|token|api[_-]?key|credentials", re.I)
+# "tokenizer" and "secretary" are ordinary words.
+SECRET_NAME = re.compile(r"password|passwd|pwd|secret(?!ar)|token(?!i[sz])|api[_-]?key|credentials", re.I)
 ASSIGNMENT = re.compile(r"""["']?[ \t]*[:=][ \t]*""")
 WORD = re.compile(r"[\w-]+")
 HOME = re.compile(
@@ -22,6 +24,15 @@ DOMAIN = re.compile(r"[a-zA-Z0-9.-]+")
 TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 TOKEN_PREFIX = re.compile(r"(?<![A-Za-z0-9_])(?:sk-(?:ant-)?|gh[pousr]_|github_pat_).{8}", re.A)
 AUTH_TOKEN = re.compile(r"""\b(?:Bearer|FlyV1)[ \t]+[^\s"'\x60,;]+""", re.I)
+LOGIN_HEADER = re.compile(
+    r"""\b(authorization["']?[ \t]*[:=][ \t]*["'\x60]?)"""
+    r"""(Basic|Digest|Token|ApiKey|Negotiate|NTLM|AWS4-HMAC-SHA256)[ \t]+[^\s"'\x60][^\n"'\x60]*""", re.I,
+)
+RAW_HEADER = re.compile(r"""\b(authorization:[ \t]*)(?!(?:Bearer|FlyV1)[ \t])[^\s"'\x60][^\n"'\x60]*""", re.I)
+COOKIE = re.compile(r"""\b((?:set-)?cookie["']?[ \t]*:[ \t]*["'\x60]?)[^\s"'\x60=;:]++=[^\n"'\x60]*""", re.I)
+BASIC = re.compile(r"\b(Basic[ \t]+)([A-Za-z0-9+/_-]{4,}={0,2})", re.I)
+OPTION = re.compile(r"(?<![\w-])(--?[\w-]++)(?:=|[ \t]++)")
+SSHPASS = re.compile(r"\bsshpass[ \t]+-p[ \t]*")
 FLY_TOKEN = re.compile(r"[A-Za-z0-9_+/.=,-]+")
 
 
@@ -159,34 +170,74 @@ def yaml_block_end(text, start, end, stop):
     return end
 
 
+def shell_word_end(text, start):
+    index = start
+    while index < len(text) and not text[index].isspace() and text[index] not in ";&|<>":
+        if text[index] in "'\"`":
+            end, closed = quoted_end(text, index + 1, text[index], len(text))
+            index = end + closed
+        elif text[index] == "\\":
+            index = min(index + 2, len(text))
+        else:
+            index += 1
+    return index
+
+
+def secret_options(text, code):
+    """The value after an option such as --password. In source, a plain word is probably prose."""
+    index = 0
+    while match := OPTION.search(text, index):
+        index = match.end()
+        if not (SECRET_NAME.search(match[1]) or match[1] == "--oauth2-bearer"):
+            continue
+        end = shell_word_end(text, index)
+        value = text[index:end]
+        if value and value[0] not in "-$" and not (code and value.isalpha() and value.islower()):
+            yield index, end, REDACTED
+            index = end
+
+
+def basic_login(match):
+    """Redact a Basic login, but not the word Basic in a sentence."""
+    data = match[2].rstrip("=").translate(str.maketrans("-_", "+/"))
+    try:
+        decoded = base64.b64decode(data + "=" * (-len(data) % 4), validate=True)
+    except ValueError:
+        return match[0]
+    return match[1] + REDACTED if b":" in decoded else match[0]
+
+
 def userinfo(text):
     index = 0
     while (scheme := text.find("://", index)) >= 0:
         start = scheme + 3
         index = start
-        last_at = -1
+        last_at = authority_at = -1
+        authority_end = None
         while index < len(text) and not text[index].isspace() and text[index] not in "'\"`<>":
+            if authority_end is None and text[index] in "/?#":
+                authority_end = index
             if text[index] == "@":
                 last_at = index
+                if authority_end is None:
+                    authority_at = index
             if text[index] == "\\" and text[index + 1:index + 2] in {"'", '"', "`"}:
                 index += 1
             index += 1
-        if last_at >= start:
+        # An @ in a path is ordinary. It only ends a login when the address before the path holds one,
+        # or cannot be a host and port, as when a password contains a slash.
+        authority = text[start:authority_end or index]
+        _, colon, port = authority.rpartition(":")
+        malformed = colon and not port.isdigit() and not authority.endswith("]")
+        if last_at >= start and (authority_at >= start or malformed):
             yield start, last_at, REDACTED
 
 
 def user_options(text):
     index = 0
     while match := AUTH.search(text, index):
-        start = index = match.end()
-        while index < len(text) and not text[index].isspace() and text[index] not in ";&|<>":
-            if text[index] in "'\"`":
-                end, closed = quoted_end(text, index + 1, text[index], len(text))
-                index = end + closed
-            elif text[index] == "\\":
-                index = min(index + 2, len(text))
-            else:
-                index += 1
+        start = match.end()
+        index = shell_word_end(text, start)
         if start < index and (text[match.start():start].startswith(("--user", "--proxy-user"))
                               or ":" in text[start:index]):
             yield start, index, REDACTED
@@ -256,9 +307,16 @@ def clean(text, private_values, code=False):
     text = replace_spans(text, private_spans(text, private_values))
     text = replace_spans(text, keys(text))
     text = replace_spans(text, user_options(text))
+    text = replace_spans(text, secret_options(text, code))
+    text = replace_spans(text, ((m.end(), shell_word_end(text, m.end()), REDACTED) for m in SSHPASS.finditer(text)))
     text = replace_spans(text, userinfo(text))
     text = replace_spans(text, emails(text))
     text = replace_spans(text, opaque_tokens(text))
+    text = LOGIN_HEADER.sub(lambda m: f"{m[1]}{m[2]} {REDACTED}", text)
+    if not code:
+        text = RAW_HEADER.sub(lambda m: m[0] if REDACTED in m[0] else m[1] + REDACTED, text)
+    text = COOKIE.sub(lambda m: m[1] + REDACTED, text)
+    text = BASIC.sub(basic_login, text)
     text = AUTH_TOKEN.sub(lambda m: m[0].split()[0] + " " + REDACTED, text)
     text = HOME.sub("[redacted home]", text)
     return replace_spans(text, assignment_spans(text, code))

@@ -3,7 +3,7 @@
 From the checkout root, run `scripts/dev/python-setup.sh`. From `backend/`, run:
 
 ```sh
-../.tools/venv/bin/python -m uvicorn --factory thunderdome.app:create_app --host 127.0.0.1 --port 8000
+../.tools/venv/bin/python -m thunderdome --port 8000
 TMPDIR="$PWD/../.tools" ../.tools/venv/bin/python -m pytest -q
 ```
 
