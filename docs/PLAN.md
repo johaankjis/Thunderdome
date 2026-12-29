@@ -27,13 +27,13 @@ Mark tasks done with `[x]`. If a day slips, cut from the bottom of that day's li
 - [x] Grade with hidden tests
 - [x] Scoring and foul checks, with tests
 - [x] Save fights and events
-- [ ] Upload each finished fight to Box
+- [ ] Upload each finished fight to Box (queue and retries are built and tested with a mock, Box is not connected yet)
 
 **Done when:** a fight runs from start to decision with nobody touching it.
 
 ## Wednesday, December 30: make it watchable
 
-- [ ] Live fight screen
+- [x] Live fight screen
 - [x] Decision screen
 - [x] Replays
 - [x] Scoreboard

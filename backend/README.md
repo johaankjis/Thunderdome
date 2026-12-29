@@ -34,3 +34,13 @@ Real tabsplit recordings are experiments. The importer rejects `--official` beca
 the tabsplit hidden tests are in the repository. It checks report consistency
 against the fixture. The report format carries no independent proof of how the
 reported test outcomes were obtained.
+
+To look at the site without running a server, build the frontend, then make one
+self-contained HTML file from the public API responses of a database:
+
+```sh
+../.tools/venv/bin/python ../scripts/dev/make-preview.py ../.tools/thunderdome.sqlite3
+```
+
+Open `.tools/preview/thunderdome-preview.html` in any browser. It is read only,
+works offline and makes no network requests.

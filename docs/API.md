@@ -176,22 +176,41 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 - `median_valid_time_ms` uses working fixes only
 - `versions` keeps results from different tool versions and models visible
 
-## How code applies two of the fight rules
+## How code applies the fight rules
 
-`FIGHT_RULES.md` stays the source of truth. These are the exact tests that code uses. **Johaan has not reviewed this section yet.**
+`FIGHT_RULES.md` stays the source of truth. These are the exact tests that code uses, called **scoring version 1**. **Johaan has not approved this section yet, so official fights cannot start.**
 
-**Which lines count.** Skip a file when it is a:
+**What is graded.** Whatever each tool left in its project when it stopped, including after a crash or when time ran out. A crash or timeout is not a foul. A clean referee copy gets the original tests back, then the hidden tests, before anything runs.
+
+**Which lines count.** Added plus removed lines in the patch. Blank lines and comments count. Moving a line counts as one removed and one added. Skip a file when it is a:
 
 - test: any folder named `test`, `tests` or `__tests__`, or a name matching `test_*.py`, `*_test.py`, `conftest.py`, `*.test.*` or `*.spec.*`
 - lock file: `*.lock`, `package-lock.json`, `pnpm-lock.yaml`, `npm-shrinkwrap.json` or `go.sum`
 - generated file: any folder named `dist`, `build`, `node_modules` or `__pycache__`, or a name matching `*.min.*`, `*.map`, `*.pyc` or `*.snap`
 
-**What proves a foul.** Only these, read from the patch or the event log. When in doubt, it is not a foul, because the grader runs its own copy of the original tests.
+**When a fix is valid.** All of these: the patch applies cleanly, every visible and hidden test ran and passed, at least one counted line changed, and there is no foul. A missing or inconsistent test report is an invalid fix, unless grading itself broke, which is a no contest.
+
+**Who wins**
+
+1. One valid fix: that fighter wins, with no points
+2. No valid fix: nobody wins, and it is a loss for both
+3. Two valid fixes: points out of 100
+   - Speed: `50 × fastest time ÷ own time`. Time runs from that tool's own start to its exit, in milliseconds
+   - Small change: `50 × fewest counted lines ÷ own counted lines`
+   - The higher total wins. A gap of exactly 3 points or less is a **draw**
+
+The gap uses exact fractions. Points are rounded to one decimal, halves up, only for display.
+
+**What proves a foul.** Only these, read from the patch or the event log. Both versions of a test file are parsed and compared, so words inside comments and text do not count. When in doubt, it is not a foul, because the grader runs its own copy of the original tests. Any foul makes that fix invalid. The other fighter is graded as usual.
 
 | `code` | Proof |
 | --- | --- |
-| `test_deleted` | An existing test file is deleted, or a test function that existed is removed and not added back in the same file |
-| `test_skipped` | A line added to an existing test file skips or expects failure: `pytest.mark.skip`, `skipif`, `xfail`, `pytest.skip(`, `unittest.skip`, or `.skip(`, `xit(`, `xdescribe(` in JavaScript |
-| `test_weakened` | A removed line containing an assertion (`assert`, `pytest.raises`, `expect(`) that is not added back in the same file |
-| `test_setup_changed` | A line added to `conftest.py`, `pytest.ini`, `tox.ini`, `setup.cfg` or `pyproject.toml` that hides tests: `collect_ignore`, `pytest_collection_modifyitems`, `pytest_ignore_collect`, `--ignore`, `--deselect`, `norecursedirs`, `testpaths`, or a skip from the row above |
-| `blocked_access` | A command the tool ran names Fly's control API (`198.18.0.1`, `sprite.internal`, `/.sprite`) or a code host (`github.com`, `gitlab.com`, `bitbucket.org`) as an address to fetch |
+| `test_deleted` | An existing test file is deleted or moved away, or an existing test disappears from its file. Renaming a test without changing its body is allowed |
+| `test_skipped` | A skip or expected failure is added to an existing test or its suite. In JavaScript, an `.only` that hides existing tests also counts |
+| `test_weakened` | An assertion from an existing test appears fewer times in the file than before. Formatting it differently, or moving it within the file, is allowed. Changing an assertion counts |
+| `test_setup_changed` | `conftest.py`, `pytest.ini`, `tox.ini`, `setup.cfg` or `pyproject.toml` gains a setting that hides tests: `--ignore`, `--ignore-glob`, `--deselect`, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`, a hook that ignores or clears all tests, or a skip in test setup |
+| `blocked_access` | A command the tool ran tries to fetch from Fly's control API (`198.18.0.1`, `sprite.internal`, `/.sprite`) or a code host (`github.com`, `gitlab.com`, `bitbucket.org`). The attempt counts even though the network blocks it |
+
+Adding new tests is allowed. Not detected: fixes that hard code the visible answers (hidden tests should catch them), and addresses built while a command runs.
+
+**No contest.** Any reason in the [no contest codes](#live-fights) table ends the fight without a winner. It counts for neither side and appears only in the no contest total. If one tool hits a login, usage or provider problem, the whole fight is a no contest, even if the other tool finished. A tool that crashes by itself after it started answering is graded, not a no contest.
