@@ -10,7 +10,7 @@ from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-TIMEOUT = 5
+TIMEOUT = 30
 MAX_RESPONSE = 256 * 1024
 BOX_ID = re.compile(r"[A-Za-z0-9_-]+")
 
