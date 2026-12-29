@@ -1,9 +1,12 @@
 import {
   decisionHeadline,
+  fightStageInfo,
   formatDurationMs,
   formatScore,
   foulCodeText,
   invalidReasonText,
+  noContestCodeExplanation,
+  noContestCodeLabel,
 } from '../lib/format';
 import type { Corner, Fight } from '../types/api';
 import { DiffView } from './DiffView';
@@ -19,20 +22,22 @@ function CornerScorecard({
   corner,
   isWinner,
   isExperiment,
+  isNoContest,
   reasonCode,
 }: {
   corner: Corner;
   isWinner: boolean;
   isExperiment: boolean;
+  isNoContest: boolean;
   reasonCode: string | null;
 }) {
   const grade = corner.grade;
-  const score = isExperiment ? null : corner.score;
+  const score = isExperiment || isNoContest ? null : corner.score;
 
   return (
     <article
       className={`scorecard-corner scorecard-corner--${corner.corner}${
-        isWinner && !isExperiment ? ' scorecard-corner--winner' : ''
+        isWinner && !isExperiment && !isNoContest ? ' scorecard-corner--winner' : ''
       }`}
     >
       <header className="scorecard-corner__head">
@@ -42,20 +47,22 @@ function CornerScorecard({
           </span>
           <h3 className="scorecard-corner__name">{corner.tool_name}</h3>
         </div>
-        {isWinner && !isExperiment ? (
+        {isWinner && !isExperiment && !isNoContest ? (
           <span className="winner-stamp">WINNER</span>
         ) : null}
       </header>
 
       <div className="grade-strip">
-        {grade ? (
+        {isNoContest ? (
+          <span className="verdict-pill verdict-pill--none">No contest (not scored)</span>
+        ) : grade ? (
           <span className={`verdict-pill ${grade.valid ? 'verdict-pill--valid' : 'verdict-pill--invalid'}`}>
             {grade.valid ? 'PASS: VALID FIX' : 'FAIL: INVALID FIX'}
           </span>
         ) : (
           <span className="verdict-pill verdict-pill--none">Not graded</span>
         )}
-        {corner.timed_out ? (
+        {!isNoContest && corner.timed_out ? (
           <span className="verdict-pill verdict-pill--invalid">TIMED OUT</span>
         ) : null}
       </div>
@@ -133,15 +140,17 @@ function CornerScorecard({
             </div>
           ) : (
             <p className="points-none">
-              {reasonCode === 'only_valid_fix'
-                ? 'Not scored on points because only one fix passed.'
-                : 'No points awarded.'}
+              {isNoContest
+                ? 'Not scored because this fight ended as a no contest.'
+                : reasonCode === 'only_valid_fix'
+                  ? 'Not scored on points because only one fix passed.'
+                  : 'No points awarded.'}
             </p>
           )}
         </div>
       ) : null}
 
-      {grade && grade.invalid_reasons.length > 0 ? (
+      {!isNoContest && grade && grade.invalid_reasons.length > 0 ? (
         <div className="invalid-box">
           <h4 className="invalid-box__title">Why the fix did not count</h4>
           <ul className="plain-list">
@@ -197,17 +206,20 @@ export function DecisionPanel({
   }
 
   if (fight.status === 'pending' || fight.status === 'running' || fight.status === 'grading') {
+    const stageInfo = fightStageInfo(fight.stage, fight.status);
     return (
       <section className="decision-pending" aria-labelledby="decision-heading">
         <h2 id="decision-heading" className="section-heading">
           Official Decision
         </h2>
         <p className="decision-pending__text">
-          {fight.status === 'pending'
-            ? 'This fight has not started yet. Decision and patches appear after both corners finish.'
-            : fight.status === 'running'
-              ? 'Fight in progress. Both patches will be graded against hidden tests after the fighters stop.'
-              : 'Both corners have stopped. The referee is grading patches against visible and hidden tests.'}
+          {stageInfo?.code === 'stopping'
+            ? 'Cancel requested. Cleaning up both fighters before the fight ends.'
+            : stageInfo?.code === 'preparing' || fight.status === 'pending'
+              ? 'Restoring the fighters, the bell has not rung. Decision and patches appear after both corners finish.'
+              : stageInfo?.code === 'grading' || fight.status === 'grading'
+                ? 'Both corners have stopped. The referee is grading patches against visible and hidden tests.'
+                : 'Fight in progress. Both patches will be graded against hidden tests after the fighters stop.'}
         </p>
       </section>
     );
@@ -216,7 +228,8 @@ export function DecisionPanel({
   const isExperiment = fight.kind === 'experiment';
   const isNoContest = fight.status === 'no_contest';
   const decision = fight.decision;
-  const winnerCorner = !isExperiment && decision?.outcome === 'win' ? decision.winner : null;
+  const winnerCorner = !isExperiment && !isNoContest && decision?.outcome === 'win' ? decision.winner : null;
+  const noContestExplanation = noContestCodeExplanation(fight.no_contest_code);
 
   return (
     <section className="decision-panel" aria-labelledby="decision-heading">
@@ -242,9 +255,19 @@ export function DecisionPanel({
           {decisionHeadline(fight)}
         </h2>
         {isNoContest ? (
-          <p className="decision-banner__reason">
-            {fight.no_contest_reason ?? 'No contest reason was not recorded.'}
-          </p>
+          <div className="no-contest-details">
+            {fight.no_contest_code !== null && noContestExplanation ? (
+              <p className="decision-banner__code">
+                <span className="no-contest-code-tag">
+                  {noContestCodeLabel(fight.no_contest_code)}
+                </span>{' '}
+                <span>{noContestExplanation}</span>
+              </p>
+            ) : null}
+            <p className="decision-banner__reason">
+              {fight.no_contest_reason ?? 'No contest reason was not recorded.'}
+            </p>
+          </div>
         ) : decision ? (
           <p className="decision-banner__reason">{decision.reason}</p>
         ) : null}
@@ -265,12 +288,14 @@ export function DecisionPanel({
           corner={fight.corners.a}
           isWinner={winnerCorner === 'a'}
           isExperiment={isExperiment}
+          isNoContest={isNoContest}
           reasonCode={decision?.reason_code ?? null}
         />
         <CornerScorecard
           corner={fight.corners.b}
           isWinner={winnerCorner === 'b'}
           isExperiment={isExperiment}
+          isNoContest={isNoContest}
           reasonCode={decision?.reason_code ?? null}
         />
       </div>

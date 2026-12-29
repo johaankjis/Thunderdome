@@ -1,11 +1,12 @@
-import { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   bugTypeLabel,
   eventTypeLabel,
+  fightStageInfo,
   formatClockMs,
   formatDurationMs,
+  formatFightDate,
   formatLimitMs,
-  formatUtcDate,
   foulCodeText,
   modelSourceLabel,
 } from '../lib/format';
@@ -24,6 +25,7 @@ export interface ReplayControlsProps {
   durationMs: number;
   decisionAtMs: number;
   decisionRevealed: boolean;
+  hasAnyRecordedTime: boolean;
   onPlayPause: () => void;
   onRestart: () => void;
   onScrub: (ms: number) => void;
@@ -35,12 +37,13 @@ export interface ArenaProps {
   fight: Fight;
   mode: 'live' | 'replay';
   visibleEvents: ScheduledEvent[];
-  fightClockMs: number;
-  cornerClockMs: Record<CornerId, number>;
+  fightClockMs: number | null;
+  cornerClockMs: Record<CornerId, number | null>;
   cornerTimeNotice: Record<CornerId, string | null>;
   decisionRevealed: boolean;
   liveConnectionState?: 'connecting' | 'connected' | 'reconnecting' | 'closed';
   onReconnect?: () => void;
+  ownerControls?: React.ReactNode;
   replayControls?: ReplayControlsProps;
   announcement?: string;
 }
@@ -76,7 +79,7 @@ function CornerTapeColumn({
   showFinalMetadata,
 }: {
   corner: Corner;
-  elapsedMs: number;
+  elapsedMs: number | null;
   showFinalMetadata: boolean;
 }) {
   const isA = corner.corner === 'a';
@@ -117,7 +120,9 @@ function CornerTapeColumn({
           <dd className="tabular mono">
             {showFinalMetadata
               ? formatDurationMs(corner.time_ms)
-              : formatClockMs(elapsedMs)}
+              : elapsedMs !== null
+                ? formatClockMs(elapsedMs)
+                : 'Not recorded'}
             {showFinalMetadata && corner.timed_out ? ' (Timed out)' : ''}
           </dd>
         </div>
@@ -138,6 +143,7 @@ export function Arena({
   decisionRevealed,
   liveConnectionState,
   onReconnect,
+  ownerControls,
   replayControls,
   announcement,
 }: ArenaProps) {
@@ -167,8 +173,12 @@ export function Arena({
     [safeEvents],
   );
 
+  const stageInfo = mode === 'live' ? fightStageInfo(fight.stage, fight.status) : null;
+
   const progressPct =
-    fight.limit_ms > 0 ? Math.min(100, Math.round((fightClockMs / fight.limit_ms) * 100)) : 0;
+    fightClockMs !== null && fight.limit_ms > 0
+      ? Math.min(100, Math.round((fightClockMs / fight.limit_ms) * 100))
+      : 0;
 
   return (
     <section className="arena" aria-label="Fight arena">
@@ -186,7 +196,7 @@ export function Arena({
             <span className="badge badge--no-contest">NO CONTEST</span>
           ) : null}
           <span className="bout-id mono">{fight.id}</span>
-          <span className="bout-date tabular">{formatUtcDate(fight.started_at ?? fight.created_at)}</span>
+          <span className="bout-date tabular">{formatFightDate(fight)}</span>
         </div>
 
         <h1 className="poster-title">{fight.bug.title}</h1>
@@ -215,19 +225,30 @@ export function Arena({
           <div className="clock-readout">
             <span className="clock-readout__label">
               {mode === 'live'
-                ? fight.status === 'running'
-                  ? 'RINGSIDE CLOCK'
-                  : fight.status === 'grading'
-                    ? 'GRADING IN PROGRESS'
-                    : 'WAITING FOR BELL'
+                ? stageInfo
+                  ? `STAGE: ${stageInfo.label.toUpperCase()}`
+                  : 'RINGSIDE CLOCK'
                 : 'FIGHT CLOCK'}
             </span>
             <div className="clock-readout__digits tabular">
-              <span>{formatClockMs(fightClockMs)}</span>
+              <span>
+                {fightClockMs !== null
+                  ? formatClockMs(fightClockMs)
+                  : mode === 'live' && (stageInfo?.code === 'preparing' || fight.status === 'pending')
+                    ? 'Waiting for bell'
+                    : 'Not recorded'}
+              </span>
               <span className="clock-readout__limit"> / {formatLimitMs(fight.limit_ms)} limit</span>
             </div>
           </div>
         </div>
+
+        {stageInfo ? (
+          <div className={`live-stage-bar live-stage-bar--${stageInfo.code}`} role="status">
+            <span className="live-stage-bar__tag">{stageInfo.label}</span>
+            <span className="live-stage-bar__text">{stageInfo.description}</span>
+          </div>
+        ) : null}
 
         <div className="clock-progress" aria-hidden="true">
           <div className="clock-progress__fill" style={{ width: `${progressPct}%` }} />
@@ -251,6 +272,8 @@ export function Arena({
             ) : null}
           </div>
         ) : null}
+
+        {ownerControls ? <div className="live-owner-controls">{ownerControls}</div> : null}
 
         {mode === 'replay' && replayControls ? (
           <div className="replay-controls" role="group" aria-label="Replay playback controls">
@@ -310,13 +333,21 @@ export function Arena({
                 className="replay-scrubber__input"
               />
               <div className="replay-scrubber__times tabular mono">
-                <span>Position {formatClockMs(replayControls.currentMs)}</span>
+                <span>
+                  {replayControls.hasAnyRecordedTime
+                    ? `Position ${formatClockMs(replayControls.currentMs)}`
+                    : 'Order playback (exact times not recorded)'}
+                </span>
                 <span>
                   {replayControls.decisionRevealed
                     ? 'Decision reached'
                     : 'Decision at the end'}
                 </span>
-                <span>Length {formatClockMs(replayControls.durationMs)}</span>
+                <span>
+                  {replayControls.hasAnyRecordedTime
+                    ? `Length ${formatClockMs(replayControls.durationMs)}`
+                    : 'Length not recorded'}
+                </span>
               </div>
             </div>
           </div>
@@ -382,6 +413,7 @@ export function Arena({
             const corner = fight.corners[cornerKey];
             const items = cornerKey === 'a' ? cornerAEvents : cornerBEvents;
             const notice = cornerTimeNotice[cornerKey];
+            const clockValue = cornerClockMs[cornerKey];
 
             return (
               <section
@@ -397,7 +429,11 @@ export function Arena({
                     <h3 className="corner-panel__title">{corner.tool_name}</h3>
                   </div>
                   <span className="corner-panel__clock tabular mono">
-                    {formatClockMs(cornerClockMs[cornerKey])}
+                    {clockValue !== null
+                      ? formatClockMs(clockValue)
+                      : mode === 'live' && (stageInfo?.code === 'preparing' || fight.status === 'pending')
+                        ? 'Waiting'
+                        : 'Not recorded'}
                   </span>
                 </header>
 
@@ -409,8 +445,8 @@ export function Arena({
 
                 {items.length === 0 ? (
                   <p className="corner-empty">
-                    {fight.status === 'pending'
-                      ? 'Waiting for the opening bell.'
+                    {stageInfo?.code === 'preparing' || fight.status === 'pending'
+                      ? 'Restoring the fighters, the bell has not rung.'
                       : 'No events recorded yet at this point in the fight.'}
                   </p>
                 ) : (

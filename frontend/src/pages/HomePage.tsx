@@ -6,8 +6,11 @@ import { ApiError, getFights } from '../lib/api';
 import {
   bugTypeLabel,
   decisionHeadline,
-  formatUtcDate,
+  fightStageInfo,
+  formatFightDate,
   modelSourceLabel,
+  noContestCodeExplanation,
+  noContestCodeLabel,
 } from '../lib/format';
 import { Link } from '../router';
 import type { Fight } from '../types/api';
@@ -68,6 +71,10 @@ export function HomePage() {
 
   const mainEvent = fights[0] ?? null;
   const recentFights = fights.slice(1, 5);
+  const mainStage = mainEvent ? fightStageInfo(mainEvent.stage, mainEvent.status) : null;
+  const mainNoContestExplanation = mainEvent
+    ? noContestCodeExplanation(mainEvent.no_contest_code)
+    : null;
 
   return (
     <div className="home-page">
@@ -83,9 +90,7 @@ export function HomePage() {
               <span className="badge badge--no-contest">NO CONTEST</span>
             ) : null}
             <span className="bout-id mono">{mainEvent.id}</span>
-            <span className="bout-date tabular">
-              {formatUtcDate(mainEvent.started_at ?? mainEvent.created_at)}
-            </span>
+            <span className="bout-date tabular">{formatFightDate(mainEvent)}</span>
           </div>
 
           <h1 id="main-event-heading" className="poster-title">
@@ -139,8 +144,18 @@ export function HomePage() {
                 ? 'The decision is in'
                 : decisionHeadline(mainEvent)}
             </strong>
-            {mainEvent.status === 'no_contest' && mainEvent.no_contest_reason ? (
-              <p>{mainEvent.no_contest_reason}</p>
+            {mainStage ? (
+              <p>{mainStage.description}</p>
+            ) : mainEvent.status === 'no_contest' ? (
+              <>
+                {mainEvent.no_contest_code !== null && mainNoContestExplanation ? (
+                  <p>
+                    <strong>{noContestCodeLabel(mainEvent.no_contest_code)}:</strong>{' '}
+                    {mainNoContestExplanation}
+                  </p>
+                ) : null}
+                {mainEvent.no_contest_reason ? <p>{mainEvent.no_contest_reason}</p> : null}
+              </>
             ) : mainEvent.kind === 'experiment' ? (
               <p>Setup test, not scored. Open the bout to inspect the event stream and patches.</p>
             ) : mainEvent.decision ? (
@@ -217,39 +232,46 @@ export function HomePage() {
             Recent Bouts on the Card
           </h2>
           <div className="fight-cards">
-            {recentFights.map((fight) => (
-              <article key={fight.id} className="fight-row-card">
-                <div className="fight-row-card__top">
-                  <KindBadge kind={fight.kind} />
-                  <StatusBadge status={fight.status} />
-                  <span className="badge badge--type">{bugTypeLabel(fight.bug.type)}</span>
-                  <span className="bout-date tabular">
-                    {formatUtcDate(fight.started_at ?? fight.created_at)}
-                  </span>
-                </div>
-                <h3 className="fight-row-card__title">
-                  <Link to={`/fights/${encodeURIComponent(fight.id)}`}>{fight.bug.title}</Link>
-                </h3>
-                <div className="fight-row-card__corners">
-                  <span className="bout-matchup__a">A: {fight.corners.a.tool_name}</span>
-                  <span className="bout-matchup__b">B: {fight.corners.b.tool_name}</span>
-                </div>
-                <div className="fight-row-card__footer">
-                  <p className="fight-row-card__result">
-                    <strong>{decisionHeadline(fight)}</strong>
-                    {fight.status === 'no_contest' && fight.no_contest_reason
-                      ? `: ${fight.no_contest_reason}`
-                      : ''}
-                  </p>
-                  <Link
-                    to={`/fights/${encodeURIComponent(fight.id)}`}
-                    className="btn btn--small btn--secondary"
-                  >
-                    {mainEventCtaLabel(fight)}
-                  </Link>
-                </div>
-              </article>
-            ))}
+            {recentFights.map((fight) => {
+              const noContestExplanation = noContestCodeExplanation(fight.no_contest_code);
+              return (
+                <article key={fight.id} className="fight-row-card">
+                  <div className="fight-row-card__top">
+                    <KindBadge kind={fight.kind} />
+                    <StatusBadge status={fight.status} />
+                    <span className="badge badge--type">{bugTypeLabel(fight.bug.type)}</span>
+                    {fight.status === 'no_contest' ? (
+                      <span className="badge badge--no-contest">NO CONTEST</span>
+                    ) : null}
+                    <span className="bout-date tabular">{formatFightDate(fight)}</span>
+                  </div>
+                  <h3 className="fight-row-card__title">
+                    <Link to={`/fights/${encodeURIComponent(fight.id)}`}>{fight.bug.title}</Link>
+                  </h3>
+                  <div className="fight-row-card__corners">
+                    <span className="bout-matchup__a">A: {fight.corners.a.tool_name}</span>
+                    <span className="bout-matchup__b">B: {fight.corners.b.tool_name}</span>
+                  </div>
+                  <div className="fight-row-card__footer">
+                    <p className="fight-row-card__result">
+                      <strong>{decisionHeadline(fight)}</strong>
+                      {fight.status === 'no_contest' && fight.no_contest_code && noContestExplanation
+                        ? `: ${noContestCodeLabel(fight.no_contest_code)} (${noContestExplanation})`
+                        : ''}
+                      {fight.status === 'no_contest' && fight.no_contest_reason
+                        ? ` ${fight.no_contest_reason}`
+                        : ''}
+                    </p>
+                    <Link
+                      to={`/fights/${encodeURIComponent(fight.id)}`}
+                      className="btn btn--small btn--secondary"
+                    >
+                      {mainEventCtaLabel(fight)}
+                    </Link>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </section>
       ) : null}

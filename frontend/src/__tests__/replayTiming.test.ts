@@ -140,6 +140,45 @@ describe('replayTiming', () => {
     expect(aTimes).toEqual([20000, 40000]);
     // Corner B has null time_ms so falls back to other corner's time_ms (60000) -> 20000, 40000
     expect(bTimes).toEqual([20000, 40000]);
+    // Corner B has null time_ms, so getCornerClockMs must return null rather than an invented time.
+    expect(getCornerClockMs(timeline, fight, 'a', 30000)).toBe(30000);
+    expect(getCornerClockMs(timeline, fight, 'b', 30000)).toBeNull();
+  });
+
+  it('returns null fight clock when no corner or step times were recorded', () => {
+    const fight = makeBaseFight({
+      limit_ms: 90000,
+      corners: {
+        a: { ...replayPoints.fight.corners.a, time_ms: null },
+        b: { ...replayPoints.fight.corners.b, time_ms: null },
+      },
+    });
+    const events: FightEvent[] = [
+      {
+        id: 1,
+        fight_id: fight.id,
+        corner: null,
+        t_ms: 0,
+        type: 'fight_start',
+        text: 'Bell rings',
+        data: { limit_ms: 90000 },
+      },
+      {
+        id: 2,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: null,
+        type: 'message',
+        text: 'Working',
+        data: { message: 'Working' },
+      },
+    ];
+
+    const timeline = buildReplayTimeline(fight, events);
+    expect(timeline.hasAnyRecordedTime).toBe(false);
+    expect(getFightClockMs(timeline, 15000)).toBeNull();
+    expect(getCornerClockMs(timeline, fight, 'a', 15000)).toBeNull();
+    expect(getCornerClockMs(timeline, fight, 'b', 15000)).toBeNull();
   });
 
   it('interpolates mixed null events between known anchors within one corner', () => {
@@ -212,6 +251,76 @@ describe('replayTiming', () => {
     expect(timeline.scheduled.map((s) => s.displayMs)).toEqual([
       10000, 20000, 40000, 60000, 80000, 100000,
     ]);
+  });
+
+  it('counts a delayed-start corner clock from its own start and reaches final time at finish', () => {
+    const fight = makeBaseFight({
+      limit_ms: 60000,
+      corners: {
+        a: { ...replayPoints.fight.corners.a, time_ms: 2000 },
+        b: { ...replayPoints.fight.corners.b, time_ms: 3000 },
+      },
+    });
+    const events: FightEvent[] = [
+      {
+        id: 1,
+        fight_id: fight.id,
+        corner: null,
+        t_ms: 0,
+        type: 'fight_start',
+        text: 'Bell rings',
+        data: { limit_ms: 60000 },
+      },
+      {
+        id: 2,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: 2000,
+        type: 'finished',
+        text: 'Corner A finished',
+        data: { time_ms: 2000, exit_code: 0 },
+      },
+      {
+        id: 3,
+        fight_id: fight.id,
+        corner: 'b',
+        t_ms: 2500,
+        type: 'message',
+        text: 'Corner B started late',
+        data: { message: 'Corner B started late' },
+      },
+      {
+        id: 4,
+        fight_id: fight.id,
+        corner: 'b',
+        t_ms: 4500,
+        type: 'finished',
+        text: 'Corner B finished',
+        data: { time_ms: 3000, exit_code: 0 },
+      },
+    ];
+
+    const timeline = buildReplayTimeline(fight, events);
+    expect(timeline.cornerStartMs.a).toBe(0);
+    expect(timeline.cornerStartMs.b).toBe(1500);
+
+    // Before Corner B starts (1,500 ms delay), its clock stays at 00:00.0.
+    expect(getCornerClockMs(timeline, fight, 'b', 0)).toBe(0);
+    expect(getCornerClockMs(timeline, fight, 'b', 1000)).toBe(0);
+    expect(getCornerClockMs(timeline, fight, 'b', 1500)).toBe(0);
+
+    // At 3,500 ms: 3,500 - 1,500 = 2,000 ms -> 00:02.0.
+    const at3500 = getCornerClockMs(timeline, fight, 'b', 3500);
+    expect(at3500).toBe(2000);
+    expect(formatClockMs(at3500!)).toBe('00:02.0');
+
+    // At 4,500 ms (finish event): 4,500 - 1,500 = 3,000 ms -> 00:03.0.
+    const at4500 = getCornerClockMs(timeline, fight, 'b', 4500);
+    expect(at4500).toBe(3000);
+    expect(formatClockMs(at4500!)).toBe('00:03.0');
+
+    // After finish, stays capped at 3,000 ms.
+    expect(getCornerClockMs(timeline, fight, 'b', 8000)).toBe(3000);
   });
 
   it('handles one-corner no_contest replay cleanly', () => {
