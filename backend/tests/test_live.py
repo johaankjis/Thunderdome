@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from thunderdome.app import create_app
-from thunderdome.live import LiveTiming, process_start
+from thunderdome.live import LiveController, LiveTiming, process_start
 from thunderdome.live_results import BUG_ID
 from .conftest import ROOT
 from .test_api import AUTH, OWNER
@@ -296,6 +296,29 @@ while True:
         assert process_start(pid) is not None
         assert replay(client, url, contract)["fight"]["no_contest_code"] == expected
         assert not Path(f"/proc/{pid}").exists()
+
+
+def test_unexpected_error_stops_the_fight_but_not_the_supervisor(live_env, contract, monkeypatch, caplog):
+    publish = LiveController.publish
+    monkeypatch.setattr(LiveController, "publish", lambda *args, **kwargs: {}["private fighter text"])
+    with TestClient(create_app(live_directory=live_env, live_timing=LiveTiming(poll=0.02))) as client:
+        broken = replay(client, "/api/fights/" + start(client, create(client), contract), contract)
+        assert broken["fight"]["no_contest_code"] == "other"
+        assert not list(live_env.glob(".*.work"))
+        assert "KeyError" in caplog.text and "private fighter text" not in caplog.text
+        monkeypatch.setattr(LiveController, "publish", publish)
+        url = create(client)
+        start(client, url, contract)
+        assert replay(client, url, contract)["fight"]["status"] == "finished"
+
+
+def test_export_routes_are_wired_and_owner_only(live_env):
+    with TestClient(create_app(live_directory=live_env)) as client:
+        assert client.get("/api/owner/exports").status_code == 401
+        assert client.post("/api/owner/exports/f_x/retry").status_code == 401
+        reply = client.get("/api/owner/exports", headers=AUTH)
+        assert reply.status_code == 200, reply.text
+        assert client.post("/api/owner/exports/f_x/retry", headers=AUTH).status_code == 404
 
 
 def test_recovery_stops_orphan_and_does_not_signal_reused_pid(live_env, contract):

@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
+from .exports import register_exports
 from .live import LiveController
 from .records import scoreboard
 from .storage import TERMINAL, Database, Problem, database_path
@@ -100,10 +101,12 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
     @asynccontextmanager
     async def lifespan(_app):
         await run_in_threadpool(live.initialize)
+        exports.start()
         try:
             yield
         finally:
             await run_in_threadpool(live.shutdown)
+            await run_in_threadpool(exports.stop)
 
     app = FastAPI(
         lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False,
@@ -152,7 +155,7 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
     def owner_options():
         return live.options()
 
-    # Register the owner exports routes here.
+    exports = register_exports(app, database)
 
     @app.get("/api/fights")
     def fights(kind: Kind | None = None, status: Status | None = None,

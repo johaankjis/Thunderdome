@@ -1,7 +1,9 @@
 import json
+import logging
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -13,6 +15,8 @@ from .live_events import LiveEvents, LogProblem
 from .live_results import BUG_ID, REASONS, STANDINS, no_contest_code
 from .runners import EXPERIMENT, TOOLS, RecordedRun, fixture_bug, read_json, timestamp
 from .storage import ROOT, Problem, no_contest_event, sample_corner
+
+LOG = logging.getLogger(__name__)
 
 # Wait until SQLite has recorded the child identity before giving it control of the fighters.
 LAUNCH = """import os, sys
@@ -88,6 +92,7 @@ class Run:
     events: LiveEvents
     deadline: float
     partial_start: float | None = None
+    broken: bool = False
 
 
 class LiveController:
@@ -315,18 +320,35 @@ class LiveController:
             with self.lock:
                 recovering = False
                 if self.run is None:
-                    with self.database.transaction() as db:
-                        recovering = self.orphaned(self.database.active(db))
-                    if recovering:
-                        with self.database.transaction(write=True) as db:
-                            recovering = self.recover(db)
+                    recovering = self.guarded_recover()
                     if (self.closing.is_set() or self.mode == "off") and not recovering:
                         return
                 else:
-                    self.tick(self.run)
+                    self.guarded_tick(self.run)
                 idle = self.run is None and not recovering
             self.wake.wait(max(0.25, self.timing.poll) if idle else self.timing.poll)
             self.wake.clear()
+
+    def guarded_recover(self):
+        try:
+            with self.database.transaction() as db:
+                recovering = self.orphaned(self.database.active(db))
+            if recovering:
+                with self.database.transaction(write=True) as db:
+                    recovering = self.recover(db)
+            return recovering
+        except sqlite3.Error as error:
+            LOG.error("Checking for a fight to recover failed: %s", type(error).__name__)
+            return False
+
+    def guarded_tick(self, run):
+        try:
+            self.tick(run)
+        except Exception as error:
+            # Keep supervising, or the fighters would run on with nobody to stop them. The error
+            # text can quote fighter output, so log only its type.
+            LOG.error("Supervising %s failed: %s", run.fight_id, type(error).__name__)
+            run.broken = True
 
     def tick(self, run):
         exit_code = run.process.poll()
@@ -338,13 +360,20 @@ class LiveController:
                 return
             row = self.database.require_fight(db, run.fight_id)
             code = row["stop_code"]
+            if run.broken:
+                code = code or "other"
+                if final:
+                    self.clean_standin(row)
+                    self.end(db, run.fight_id, code)
+                    self.run = None
+                    return
             if not final:
                 if time.monotonic() >= run.deadline and code in (None, "cancelled"):
                     code = "timed_out"
                 elif self.closing.is_set():
                     code = code or "cancelled"
             try:
-                if code not in ("unsafe_output", "other"):
+                if not run.broken and code not in ("unsafe_output", "other"):
                     self.publish(db, run, final=final, stopping=code is not None)
                     if final:
                         run.events.scan_artifacts()
