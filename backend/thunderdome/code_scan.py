@@ -307,6 +307,19 @@ class PythonFacts(ast.NodeVisitor):
                 name += ":" + dump(condition)
             found[owner, "mark:" + name] += 1
 
+    def skip(self, name):
+        certain = not self.conditional and name != "pytest.importorskip"
+        if self.test or not self.in_function:
+            found = self.facts.skips if certain else self.facts.possible_skips
+            found[self.test or self.classes, "call:" + name] += 1
+        elif self.setup_hook and certain:
+            self.facts.exclusions.add(("setup_skip", self.setup_hook, name))
+
+    def visit_Raise(self, node):
+        if node.exc is not None and self.resolve(node.exc) == "unittest.SkipTest":
+            self.skip("unittest.SkipTest")  # Raised without calling it.
+        self.generic_visit(node)
+
     def visit_Assign(self, node):
         if not self.in_function:
             targets = assigned_names(node)
@@ -330,12 +343,7 @@ class PythonFacts(ast.NodeVisitor):
         if self.test and self.asserts(ast.Expr(node)):
             self.unittest_assertion(node)
         if name in PY_SKIP:
-            certain = not self.conditional and name != "pytest.importorskip"
-            if self.test or not self.in_function:
-                found = self.facts.skips if certain else self.facts.possible_skips
-                found[self.test or self.classes, "call:" + name] += 1
-            elif self.setup_hook and certain:
-                self.facts.exclusions.add(("setup_skip", self.setup_hook, name))
+            self.skip(name)
         elif name == "pytest.param" and self.parameter_marks:
             for keyword in node.keywords:
                 if keyword.arg == "marks":

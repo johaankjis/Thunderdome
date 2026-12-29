@@ -97,6 +97,26 @@ describe('Thunderdome screens, honesty rules, and states', () => {
     expect(screen.getByText('SAMPLE DATA, not a real fight')).toBeInTheDocument();
   });
 
+  it('does not show a made-up length when a replay has no recorded times', async () => {
+    const { fight } = sampleReplayPoints;
+    const replay: Replay = {
+      ...sampleReplayPoints,
+      fight: {
+        ...fight,
+        corners: { a: { ...fight.corners.a, time_ms: null }, b: { ...fight.corners.b, time_ms: null } },
+      },
+      events: sampleReplayPoints.events.map((event) => ({ ...event, t_ms: null })),
+    };
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith('/replay') ? jsonResponse(replay) : jsonResponse(replay.fight)));
+
+    render(<App initialPath="/fights/f_sample_points" />);
+
+    expect(await screen.findByText('Fight length not recorded')).toBeInTheDocument();
+    expect(screen.getByText('Order playback (exact times not recorded)')).toBeInTheDocument();
+    expect(screen.queryByText(/^Playback (position|length)/)).not.toBeInTheDocument();
+  });
+
   it('plays back a replay, hides winner before decision, shows null-time notice only on Corner B, and reveals on Skip to the decision', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -123,6 +143,9 @@ describe('Thunderdome screens, honesty rules, and states', () => {
 
     // Corner B has null step times -> exact required words once. Corner A has exact times -> not shown there.
     expect(screen.getAllByText(ESTIMATED_TIME_NOTICE)).toHaveLength(1);
+    // The clock of the playback is not called the length of the fight.
+    expect(screen.getByText(/^Playback position \d/)).toBeInTheDocument();
+    expect(screen.getByText(/^Playback length \d/)).toBeInTheDocument();
 
     // Winner hidden before decision moment.
     expect(screen.queryByText('WINNER')).not.toBeInTheDocument();

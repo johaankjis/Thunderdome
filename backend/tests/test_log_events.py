@@ -10,7 +10,8 @@ def test_run(output):
 
 
 @pytest.mark.parametrize("line", ["2 passed, 1 failed in 0.03s", "==== 1 failed, 2 passed in 61.20s (0:01:01) ====",
-                                  "  2 passed, 1 failed in 3s  "])
+                                  "  2 passed, 1 failed in 3s  ",
+                                  "1 failed, 2 passed, 1 warning in 0.04s", "1 failed, 2 passed, 3 warnings in 0.04s"])
 def test_summary(line):
     assert test_run(f"collected 3 items\n\n...\n{line}\n") == [{"passed": 2, "failed": 1}]
 

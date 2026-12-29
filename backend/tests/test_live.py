@@ -240,6 +240,8 @@ def save(name, data):
     temporary = folder / (name + ".tmp")
     temporary.write_text(json.dumps(data))
     temporary.replace(folder / name)
+def clean():
+    (folder / "cleaned").touch()
 now = time.time_ns() // 1000000
 """ + body)
     return [sys.executable, str(script), str(tmp_path / "runs")]
@@ -247,14 +249,32 @@ now = time.time_ns() // 1000000
 
 @pytest.mark.parametrize(("body", "expected"), [
     ("raise SystemExit(4)", "setup_failed"),
-    ('save("result.json", {"no_contest_reasons": ["could not collect a patch"]})\nraise SystemExit(3)', "grading_failed"),
+    ('clean()\nsave("result.json", {"no_contest_reasons": ["could not collect a patch"]})\nraise SystemExit(3)', "grading_failed"),
     ('(folder / "events-a.jsonl").write_bytes(b"x" * (2**20))\ntime.sleep(5)', "cleanup_failed"),
-    ('save("result.json", {"no_contest_reasons": ["lost the connection to a fighter"]})\nraise SystemExit(3)', "connection_lost"),
+    ('save("result.json", {"no_contest_reasons": ["lost the connection to a fighter"]})\nraise SystemExit(3)', "cleanup_failed"),
+    ('clean()\nsave("result.json", {"no_contest_reasons": ["cleanup failed"]})\nraise SystemExit(3)', "cleanup_failed"),
+    ('clean()\nsave("result.json", {"no_contest_reasons": ["lost the connection to a fighter"]})\nraise SystemExit(3)', "connection_lost"),
     ("raise SystemExit(9)", "cleanup_failed"),
     ('''with (folder / "events-b.jsonl").open("w", buffering=1) as log:
     log.write(json.dumps({"type": "item.completed", "item": {"type": "agent_message",
                          "text": "sk-" + "ant-" + "x" * 20}}) + "\\n")
+time.sleep(5)''', "cleanup_failed"),
+    ('''def stop(*_):
+    clean()
+    sys.exit(3)
+signal.signal(signal.SIGTERM, stop)
+with (folder / "events-b.jsonl").open("w", buffering=1) as log:
+    log.write(json.dumps({"type": "item.completed", "item": {"type": "agent_message",
+                         "text": "sk-" + "ant-" + "x" * 20}}) + "\\n")
+    log.write(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "later"}}) + "\\n")
 time.sleep(5)''', "unsafe_output"),
+    ('''signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with (folder / "events-b.jsonl").open("w", buffering=1) as log:
+    log.write(json.dumps({"type": "item.completed", "item": {"type": "agent_message",
+                         "text": "sk-" + "ant-" + "x" * 20}}) + "\\n")
+    while True:
+        time.sleep(.02)
+        log.write(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "later"}}) + "\\n")''', "cleanup_failed"),
 ])
 def test_real_mode_uses_fake_controller_for_failure(live_env, contract, monkeypatch, body, expected):
     monkeypatch.setenv("TD_LIVE_FIGHTS", "real")
@@ -263,7 +283,8 @@ for corner in ("a", "b"):
     save(f"start-{corner}.json", {"start_ms": now})
 (folder / "stage").write_text("fighting")
 """ + body + "\n")
-    with TestClient(create_app(live_directory=live_env, live_command=command)) as client:
+    timing = LiveTiming(poll=0.02, stop_grace=0.3)
+    with TestClient(create_app(live_directory=live_env, live_command=command, live_timing=timing)) as client:
         url = create(client, kind="experiment", limit=600000)
         start(client, url, contract)
         data = replay(client, url, contract)
@@ -385,6 +406,34 @@ def test_recovery_removes_helpers_of_a_dead_controller(live_env, contract):
         helper.wait()
 
 
+@pytest.mark.parametrize(("reason", "marker", "expected"), [
+    (None, False, "cleanup_failed"),
+    ("controller interrupted", False, "cleanup_failed"),
+    ("cleanup failed", True, "cleanup_failed"),
+    ("controller interrupted", True, "referee_restarted"),
+])
+@pytest.mark.parametrize("stopping", [False, True])
+@pytest.mark.parametrize("mode", ["real", "standin"])
+def test_recovery_of_a_dead_real_controller(live_env, contract, monkeypatch, reason, marker, expected, stopping, mode):
+    monkeypatch.setenv("TD_LIVE_FIGHTS", "real")
+    app = create_app(live_directory=live_env)
+    with TestClient(app) as client:
+        url = create(client, kind="experiment", limit=600000)
+    fight_id = url.rsplit("/", 1)[-1]
+    folder = live_env / fight_id[2:]
+    folder.mkdir(parents=True)
+    if reason:
+        (folder / "result.json").write_text(json.dumps({"no_contest_reasons": [reason]}))
+    if marker:
+        (folder / "cleaned").touch()
+    with app.state.database.transaction(write=True) as db:
+        db.execute("UPDATE fights SET stage = 'stopping', stop_code = 'referee_restarted', stopped_at = ?, "
+                   "controller_pid = 4194304, controller_start = '1' WHERE id = ?", (1.0 if stopping else None, fight_id))
+    monkeypatch.setenv("TD_LIVE_FIGHTS", mode)
+    with TestClient(create_app(live_directory=live_env)) as client:
+        assert replay(client, url, contract)["fight"]["no_contest_code"] == expected
+
+
 def test_shutdown_is_not_held_up_by_an_open_stream(live_env, tmp_path):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -478,6 +527,7 @@ for path in source.iterdir():
     if path.name not in ("meta.json", "events-a.jsonl"):
         shutil.copyfile(path, folder / path.name)
 save("meta.json", {{"mode": "real", "limit_s": 600}})
+clean()
 """)
     with TestClient(create_app(live_directory=live_env, live_command=command)) as client:
         url = create(client, kind="experiment", limit=600000)

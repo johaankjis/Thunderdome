@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
 from thunderdome import export_box
-from thunderdome.exports import LEASE_SECONDS, MAX_DELAY, ExportWorker, package_replay, register_exports
+from thunderdome.exports import LEASE_SECONDS, MAX_ATTEMPTS, MAX_DELAY, ExportWorker, package_replay, register_exports
 from thunderdome.storage import Database, Problem, event
 
 FILES = ("bug.md", "patch-a.diff", "patch-b.diff", "grades.json", "events.jsonl", "decision.json", "manifest.json")
@@ -364,6 +364,27 @@ def test_final_name_already_taken(database, box, clock):
     assert worker(database, clock).tick()
     assert (row(database)["status"], row(database)["last_error"]) == (
         "failed", "Another Box folder already has this fight's name")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_attempt_that_outlives_its_lease_still_counts(database, box, clock, monkeypatch, fails):
+    fight(database)
+    exporter = worker(database, clock)
+    upload = exporter.box.upload
+
+    def slow_upload(folder_id, name, data):
+        upload(folder_id, name, data)
+        clock.now += LEASE_SECONDS + 1
+        if fails:
+            raise export_box.ExportError("Box network request failed", retry=True)
+
+    monkeypatch.setattr(exporter.box, "upload", slow_upload)
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        assert exporter.tick()
+        assert row(database)["attempts"] == attempt
+    assert not exporter.tick()
+    record = row(database)
+    assert (record["status"], record["last_error"]) == ("failed", "Box export attempt was interrupted")
 
 
 def test_retry_leaves_a_running_upload_alone(database, box, clock, monkeypatch):

@@ -36,6 +36,8 @@ def questions(*args, **options):
     "from pytest import xfail as fail\ndef test_existing():\n    fail('example')",
     "import unittest as u\n@u.skip('example')\ndef test_existing(): pass",
     "from unittest import skip as skip_it\ndef test_existing():\n    skip_it('example')",
+    "import unittest\ndef test_existing():\n    raise unittest.SkipTest('example')",
+    "from unittest import SkipTest as Later\ndef test_existing():\n    raise Later",
 ])
 def test_python_skip_of_existing_test(tmp_path, new):
     assert check(tmp_path, "def test_existing(): pass", new) == {"test_skipped"}

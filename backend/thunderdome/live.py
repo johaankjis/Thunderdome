@@ -115,15 +115,27 @@ class Run:
     broken: bool = False
     exited_at: float | None = None
     leftovers: bool = False
+    muted: bool = False  # Its output had a problem, so publish nothing more of it.
+
+
+def cleaned(directory):
+    """Whether the controller of a real fight confirmed that it left both fighters clean."""
+    try:
+        result = read_json(directory / "result.json", max_bytes=65536)
+    except (ValueError, OSError):
+        result = None
+    return (directory / "cleaned").is_file() and no_contest_code(result) != "cleanup_failed"
 
 
 class LiveController:
     def __init__(self, database, mode, *, directory=None, command=None, timing=None):
         self.database = database
         self.mode = mode if mode in ("standin", "real") else "off"
-        self.directory = Path(directory) if directory is not None else (
-            ROOT / ".tools" / "experiment-0b3" / ("runs" if self.mode == "real" else "local-standin-runs")
-        )
+        store = ROOT / ".tools" / "experiment-0b3"
+        # Recovery looks here for a real fight, even if live fights were turned off since.
+        self.real_directory = Path(directory) if directory is not None else store / "runs"
+        self.directory = self.real_directory if directory is not None or self.mode == "real" else (
+            store / "local-standin-runs")
         self.command = command
         self.timing = timing or LiveTiming()
         self.pid = os.getpid()
@@ -342,8 +354,7 @@ class LiveController:
                 signal_process(*member, signal.SIGKILL)
             return True
         self.clean_standin(row)
-        # A real controller that we never saw stopping may have left the fighters dirty.
-        unclean = row["kind"] != "sample" and row["stopped_at"] is None
+        unclean = row["kind"] != "sample" and not cleaned(self.real_directory / row["id"][2:])
         code = "cleanup_failed" if unclean or row["stop_code"] == "cleanup_failed" else "referee_restarted"
         self.end(db, row["id"], code)
         return False
@@ -412,6 +423,8 @@ class LiveController:
             if run.broken:
                 code = code or "other"
                 if final:
+                    if code != "timed_out" and self.unclean(run):
+                        code = "cleanup_failed"
                     self.clean_standin(row)
                     self.end(db, run.fight_id, code)
                     self.run = None
@@ -422,23 +435,26 @@ class LiveController:
                 elif self.closing.is_set():
                     code = code or "cancelled"
             try:
-                if not run.broken and code not in ("unsafe_output", "other"):
+                if not run.broken and not run.muted:
                     self.publish(db, run, final=final, stopping=code is not None)
                     if final:
                         run.events.scan_artifacts()
             except LogProblem as problem:
+                run.muted = True
                 code = problem.code
             except (ValueError, OSError, RecursionError):
                 code = code or "setup_failed"
             if final:
-                if run.leftovers and code not in ("timed_out", "unsafe_output"):
-                    code = "cleanup_failed"
                 self.clean_standin(row)
                 self.finish(db, run, exit_code, code)
                 self.run = None
             elif code:
                 self.mark_stopping(db, run.fight_id, code)
                 self.stop(db, self.database.require_fight(db, run.fight_id))
+
+    @staticmethod
+    def unclean(run):
+        return run.leftovers or (run.events.mode == "real" and not cleaned(run.events.directory))
 
     def clean_standin(self, row):
         if row["kind"] == "sample":
@@ -480,15 +496,17 @@ class LiveController:
         except (ValueError, OSError):
             result = None
             code = code or "setup_failed"
-        if live.mode == "real" and exit_code not in (0, 3) and code not in ("timed_out", "unsafe_output"):
-            code = "cleanup_failed"  # It died before it could confirm that the fighters are clean.
         result_code = no_contest_code(result)
-        if result_code in ("cleanup_failed", "unsafe_output") and code != "timed_out":
-            code = result_code
+        run.muted = run.muted or result_code == "unsafe_output"
+        if code != "timed_out":
+            if self.unclean(run) or result_code == "cleanup_failed":
+                code = "cleanup_failed"  # First, because someone has to check the fighters by hand.
+            elif result_code == "unsafe_output":
+                code = result_code
         if code is None and exit_code != 0:
             code = result_code if exit_code == 3 else "setup_failed"
         if code in ("unsafe_output", "timed_out", "cleanup_failed"):
-            if code != "unsafe_output":
+            if not run.muted:
                 self.database.append_events(db, run.fight_id, live.remainder())
             self.end(db, run.fight_id, code)
             return

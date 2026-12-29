@@ -170,31 +170,96 @@ def yaml_block_end(text, start, end, stop):
     return end
 
 
-def shell_word_end(text, start):
+def shell_word_end(text, start, stop):
     index = start
-    while index < len(text) and not text[index].isspace() and text[index] not in ";&|<>":
+    while index < stop and not text[index].isspace() and text[index] not in ";&|<>":
         if text[index] in "'\"`":
-            end, closed = quoted_end(text, index + 1, text[index], len(text))
+            end, closed = quoted_end(text, index + 1, text[index], stop)
             index = end + closed
         elif text[index] == "\\":
-            index = min(index + 2, len(text))
+            index = min(index + 2, stop)
         else:
             index += 1
     return index
 
 
+class OptionValues:
+    """Find where option values end, for options asked about from left to right.
+
+    An option can sit inside a quoted string, as in ["--token=x", "y"]. The quote after its value
+    then closes that string and must not be read as opening a new one.
+    """
+
+    def __init__(self, text, code):
+        self.text = text
+        self.code = code
+        self.index = 0  # Never inside a quoted string.
+        self.line_end = -1
+        self.close = -1
+
+    def enclosing(self, target):
+        """The quotes of the one-line string around target, or None."""
+        text = self.text
+        while self.index < target:
+            char = text[self.index]
+            if char == "\\":
+                self.index += 2
+                continue
+            if char in "'\"`":
+                if self.close < self.index:
+                    if self.line_end < self.index:
+                        self.line_end = text.find("\n", self.index)
+                        self.line_end = len(text) if self.line_end < 0 else self.line_end
+                    end, closed = quoted_end(text, self.index + 1, char, self.line_end)
+                    self.close = end if closed else self.index
+                if self.close >= target:
+                    return self.index, self.close
+                self.index = max(self.index, self.close)
+            self.index += 1
+        return None
+
+    def end(self, option, start):
+        """The end of the value at start, for the option that begins at option."""
+        text = self.text
+        quotes = self.enclosing(option)
+        stop = quotes[1] if quotes else len(text)
+        if start >= stop:
+            return start
+        if text[start - 1] in " \t":
+            return shell_word_end(text, start, stop)
+        if quotes and quotes[0] == option - 1:
+            # The whole string is one argument, so its value can hold spaces.
+            # In a shell, text right after the closing quote still belongs to the argument.
+            word = stop if self.code or text[stop + 1:stop + 2] in tuple(",)]}") else (
+                shell_word_end(text, stop + 1, len(text)))
+            return word if word > stop + 1 else stop
+        if option >= 2 and text[option - 2] == "\\" and text[option - 1] in "'\"`":
+            end = text.find(text[option - 2:option], start, stop)
+            if end >= 0:
+                return end
+        return shell_word_end(text, start, stop)
+
+
 def secret_options(text, code):
     """The value after an option such as --password. In source, a plain word is probably prose."""
     index = 0
+    values = OptionValues(text, code)
     while match := OPTION.search(text, index):
         index = match.end()
         if not (SECRET_NAME.search(match[1]) or match[1] == "--oauth2-bearer"):
             continue
-        end = shell_word_end(text, index)
+        end = values.end(match.start(), index)
         value = text[index:end]
-        if value and value[0] not in "-$" and not (code and value.isalpha() and value.islower()):
+        prose = code and match[0][-1] != "=" and value.isalpha() and value.islower()
+        if value and value[0] not in "-$" and not prose:
             yield index, end, REDACTED
             index = end
+
+
+def sshpass_values(text, code):
+    values = OptionValues(text, code)
+    for match in SSHPASS.finditer(text):
+        yield match.end(), values.end(match.start(), match.end()), REDACTED
 
 
 def basic_login(match):
@@ -233,11 +298,12 @@ def userinfo(text):
             yield start, last_at, REDACTED
 
 
-def user_options(text):
+def user_options(text, code):
     index = 0
+    values = OptionValues(text, code)
     while match := AUTH.search(text, index):
         start = match.end()
-        index = shell_word_end(text, start)
+        index = max(start, values.end(match.start(), start))
         if start < index and (text[match.start():start].startswith(("--user", "--proxy-user"))
                               or ":" in text[start:index]):
             yield start, index, REDACTED
@@ -306,9 +372,9 @@ def private_spans(text, private_values):
 def clean(text, private_values, code=False):
     text = replace_spans(text, private_spans(text, private_values))
     text = replace_spans(text, keys(text))
-    text = replace_spans(text, user_options(text))
+    text = replace_spans(text, user_options(text, code))
     text = replace_spans(text, secret_options(text, code))
-    text = replace_spans(text, ((m.end(), shell_word_end(text, m.end()), REDACTED) for m in SSHPASS.finditer(text)))
+    text = replace_spans(text, sshpass_values(text, code))
     text = replace_spans(text, userinfo(text))
     text = replace_spans(text, emails(text))
     text = replace_spans(text, opaque_tokens(text))

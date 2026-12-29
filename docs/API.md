@@ -87,11 +87,12 @@ The public website always runs with live fights off. Only a server on Johaan's m
 - `stage` holds one word: `preparing`, `fighting` or `grading`. It is replaced in one step, never half written
 - `start-a.json` and `start-b.json`, `{"start_ms": ...}`, appear when each tool starts. The time a tool took is measured separately, on its own Sprite. `events-a.jsonl` and `events-b.jsonl` grow during the fight. The other files are the ones a recorded run has
 - `SIGTERM` asks it to stop. It cleans both fighters before it exits, which can take two minutes
+- After it has cleaned both fighters, it creates an empty file named `cleaned`. A real fight without that file ends as `cleanup_failed`, however the controller exited. Stand-ins have nothing to clean and do not write it
 - Exit status: 0 graded, 3 no contest, 4 another controller is running, anything else is a failure of our setup
 
 **Live events.** The server reads the event files as they grow and publishes each event once, through the same parser and cleaning as a recorded run. A step is published only when it will not change any more. A raw line that contains token-like text is never published, and the fight becomes a no contest. When the fight ends, the stored events are the whole record: a replay shows exactly what was streamed plus what came after.
 
-**Stopping.** The fight ends only after the controller and every program it started have exited. Programs still running two seconds after the controller are killed, and the code is `cleanup_failed`. A controller that ignores `SIGTERM` for 180 seconds is killed, and the code is `cleanup_failed`. The same happens when a fight outlives its time limit plus 15 minutes, with the code `timed_out`. If the server stops, it stops the controller first. If the server crashed, the next start ends the fight as `referee_restarted`, stops a controller that is still alive, and allows no new fight until it is gone.
+**Stopping.** The fight ends only after the controller and every program it started have exited. Programs still running two seconds after the controller are killed, and the code is `cleanup_failed`. A controller that ignores `SIGTERM` for 180 seconds is killed, and the code is `cleanup_failed`. The same happens when a fight outlives its time limit plus 15 minutes, with the code `timed_out`. If the server stops, it stops the controller first. If the server crashed, the next start ends the fight as `referee_restarted`, or as `cleanup_failed` if a real fight has no `cleaned` file, stops a controller that is still alive, and allows no new fight until it is gone.
 
 **No contest codes**
 
@@ -103,7 +104,7 @@ The public website always runs with live fights off. Only a server on Johaan's m
 | `setup_failed` | Preparing the fighters failed, or another controller was running |
 | `connection_lost` | The connection to a fighter broke, so nobody knows how long it took |
 | `grading_failed` | A fix could not be collected, or grading itself broke. A fix that fails its tests is not this |
-| `cleanup_failed` | The fighters may not be clean, or the controller of a real fight died before it could confirm that they are. Check them by hand |
+| `cleanup_failed` | The fighters may not be clean, or the controller of a real fight never confirmed that they are. This outranks every other code except `timed_out`. Check them by hand |
 | `unsafe_output` | Token-like text appeared in the output |
 | `cancelled` | Johaan stopped it, before or during the fight |
 | `timed_out` | The controller took far too long. A tool that runs out of time is not this: its fix is still graded |
@@ -231,7 +232,7 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 
 The gap uses exact fractions. Points are rounded to one decimal, halves up, only for display. An `experiment` is never scored.
 
-**Time.** Each Sprite times its own fighter in whole milliseconds with a clock that only moves forward, from just before the tool is launched until it has exited. Connecting, cleaning up and grading are not included. A tool that ran out of time gets exactly the time limit. The date in `started_at` comes from the controller and is only used to line up the two corners. If the connection is lost before the clock stops, the time is unknown and the fight is a no contest.
+**Time.** Each Sprite times its own fighter in whole milliseconds with a clock that only moves forward, from just before the tool is launched until it has exited. Connecting, cleaning up and grading are not included. A tool that ran out of time gets exactly the time limit. The date in `started_at` comes from the controller and is only used to line up the two corners. If the connection is lost before the clock stops, the time is unknown and the fight is a no contest. A recording in which a valid fix has no time is a no contest too.
 
 **Fouls and manual reviews.** Any foul makes that fix invalid. The other fighter is graded as usual. Code calls a foul only with proof from the patch or the event log. When something looks wrong but could be harmless, it asks for a [manual review](#manual-review) instead.
 

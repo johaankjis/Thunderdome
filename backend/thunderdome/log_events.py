@@ -8,7 +8,7 @@ from .storage import event
 
 PROJECT = "/srv/td/fight/project"
 SUMMARY = re.compile(
-    r"((?:\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)(?:, )?)+) in \d+(?:\.\d+)?s"
+    r"((?:\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)(?:, )?)+) in \d+(?:\.\d+)?s"
     r"(?: \(\d+:\d\d:\d\d\))?"
 )
 FETCH_FAILED = re.compile(r"could not resolve|couldn't resolve|unable to (?:access|resolve)|failed to connect|"

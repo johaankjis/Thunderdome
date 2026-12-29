@@ -194,13 +194,13 @@ class ExportWorker:
                              lease_token = NULL, lease_until = NULL""", status, due, message, finished)
 
     def _release(self, row):
+        """Give back an attempt that a shutdown cut short. One that outlived its lease still counts."""
         with self.database.transaction(write=True) as db:
             db.execute(
                 """UPDATE exports SET status = 'queued',
-                       attempts = CASE WHEN status = 'uploading' THEN attempts - 1 ELSE attempts END,
-                       lease_token = NULL, lease_until = NULL
-                   WHERE fight_id = ? AND lease_token = ?""",
-                (row["fight_id"], row["lease_token"]),
+                       attempts = attempts - 1, lease_token = NULL, lease_until = NULL
+                   WHERE fight_id = ? AND lease_token = ? AND status = 'uploading' AND lease_until > ?""",
+                (row["fight_id"], row["lease_token"], self.clock()),
             )
 
     def tick(self):

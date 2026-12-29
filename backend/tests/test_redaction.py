@@ -221,15 +221,18 @@ BASIC = "ZGVtbzpwbGFjZWhvbGRlcg" + "=="
     ("wget --http-password='demo value' x", "demo value"),
     ("tool --api-key demovalue run", "demovalue"),
     ("curl --oauth2-bearer demovalue x", "demovalue"),
+    ("curl --oauth2-bearer=demovalue x", "demovalue"),
     ("sshpass -p demovalue ssh host", "demovalue"),
+    ("sshpass -pdemovalue ssh host", "demovalue"),
     ("curl https://demo:pa/ss@example.org/x", "pa/ss"),
     ("curl https://demo:p@ss/word@example.org/x", "word"),
 ])
 @pytest.mark.parametrize("code", [False, True])
 def test_logins_in_headers_and_options(text, secret, code):
     clean = redact(text, code=code)
-    if not (code and secret == "rawdemovalue") and not (code and secret == "demovalue"):
-        assert secret not in clean
+    # In source, a plain word after a space is probably prose, and so is one after "authorization:".
+    prose = code and (secret == "rawdemovalue" or "--api-key demo" in text)
+    assert (secret in clean) == prose
     assert redact(clean, code=code) == clean
 
 
@@ -243,8 +246,39 @@ def test_ordinary_source_is_left_alone(text):
     assert redact(text, code=True) == text
 
 
+@pytest.mark.parametrize("text,expected", [
+    ('ARGS = ["--token=DEMO123", "--quiet"]\nkeep = "this"', 'ARGS = ["--token=[redacted]", "--quiet"]\nkeep = "this"'),
+    ("ARGS = ['--password=DEMO 123', '--quiet']\nkeep()", "ARGS = ['--password=[redacted]', '--quiet']\nkeep()"),
+    ('run("curl --token DEMO123")\nkeep("this")', 'run("curl --token [redacted]")\nkeep("this")'),
+    ('run("curl --token=DEMO123", "x y")\nkeep()', 'run("curl --token=[redacted]", "x y")\nkeep()'),
+    ('run("curl -u demo:DEMO123", "x y")\nkeep()', 'run("curl -u [redacted]", "x y")\nkeep()'),
+    ('run(["--user=demo:DEMO 123", "x y"])\nkeep()', 'run(["--user=[redacted]", "x y"])\nkeep()'),
+    ('run("sshpass -p DEMO123", "x y")\nkeep()', 'run("sshpass -p [redacted]", "x y")\nkeep()'),
+    ('x = "{\\"--token=DEMO 123\\", \\"y z\\"}"\nkeep()', 'x = "{\\"--token=[redacted]\\", \\"y z\\"}"\nkeep()'),
+])
+@pytest.mark.parametrize("code", [False, True])
+def test_quoted_options_end_at_their_own_quote(text, expected, code):
+    assert redact(text, code=code) == expected
+    assert redact(expected, code=code) == expected
+
+
+@pytest.mark.parametrize("text,expected", [
+    ('wget "--password=DEMO 123" https://example.org/x', 'wget "--password=[redacted]" https://example.org/x'),
+    ("wget '--password=DEMO'\\''123' https://example.org/x", "wget '--password=[redacted] https://example.org/x"),
+])
+def test_quoted_shell_options(text, expected):
+    assert redact(text) == expected
+
+
+def test_a_quoted_option_keeps_the_rest_of_the_patch():
+    patch = ("diff --git a/src/run.py b/src/run.py\n--- a/src/run.py\n+++ b/src/run.py\n@@ -1 +1,3 @@\n"
+             '-old = "value"\n+ARGS = ["--token=DEMO123", "--quiet"]\n+LABEL = "kept"\n+print(LABEL)\n')
+    assert redact_patch(patch) == patch.replace("DEMO123", "[redacted]")
+
+
 def test_header_and_option_scans_are_linear():
-    for piece in ("--token", "a.", "Basic ", "cookie:", "authorization:", "--a ", "https://a:b/"):
+    for piece in ('"--token a ', "'--token=a", '\\"--token=', '"--token=a" ', "`--a'\"", "-u a:b' ",
+                  "--token", "a.", "Basic ", "cookie:", "authorization:", "--a ", "https://a:b/"):
         start = perf_counter()
         redact(piece * (200_000 // len(piece)))
         assert perf_counter() - start < 2, piece

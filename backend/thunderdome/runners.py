@@ -197,10 +197,10 @@ class RecordedRun:
             reason = reason or "The recording ended in a no contest."
         elif any(corner["grade"] is None for corner in corners.values()):
             reason, code = REASONS["grading_failed"], "grading_failed"
-        elif kind != "experiment" and all(c["grade"]["valid"] for c in corners.values()) and any(
-            c["time_ms"] is None for c in corners.values()
+        elif kind != "experiment" and any(
+            c["grade"]["valid"] and c["time_ms"] is None for c in corners.values()
         ):
-            reason = "The recording is missing the timing needed to score both fixes."
+            reason = "The recording is missing the time of a valid fix."
         status = "finished"
         if reason:
             status = "no_contest"

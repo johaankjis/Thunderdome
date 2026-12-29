@@ -91,6 +91,7 @@ class RunFight(unittest.TestCase):
             self.assertNotIn("4321", (run / f"events-{corner}.jsonl").read_text())
             self.assertIn("forged", (run / f"events-{corner}.jsonl").read_text())
         self.assert_clean()
+        self.assertTrue((run / "cleaned").exists())
         restored = [args[-1] for _, args in self.calls() if "restore" in args]
         self.assertEqual((restored.count("fight-m11"), restored.count("grade-m11")), (2, 4))
         tools = {("claude" if "claude" in args else "codex"): args for _, args in self.calls() if "--stdin" in args}
@@ -113,6 +114,7 @@ class RunFight(unittest.TestCase):
                 self.assertEqual(fight.returncode, 3, output)
                 self.assertIn("controller interrupted", json.loads((run / "result.json").read_text())["no_contest_reasons"])
                 self.assert_clean()
+                self.assertTrue((run / "cleaned").exists())
                 self.assertEqual(subprocess.run(["pgrep", "-g", str(fight.pid)], capture_output=True, text=True).stdout, "")
 
     def test_only_one_controller_runs(self):
@@ -132,7 +134,9 @@ class RunFight(unittest.TestCase):
                 fight = self.start(run_id=run_id, FAKE_FAIL=fail)
                 output = fight.communicate(timeout=30)[0]
                 self.assertEqual(fight.returncode, 3, output)
-                self.assertIn(reason, json.loads((self.run_folder(run_id=run_id) / "result.json").read_text())["no_contest_reasons"])
+                run = self.run_folder(run_id=run_id)
+                self.assertIn(reason, json.loads((run / "result.json").read_text())["no_contest_reasons"])
+                self.assertEqual((run / "cleaned").exists(), reason != "cleanup failed")
 
     def test_a_lost_connection_is_a_no_contest(self):
         fight = self.start(FAKE_DROP="b")

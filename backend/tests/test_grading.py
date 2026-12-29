@@ -90,6 +90,8 @@ def test_report_cannot_rescue_wrong_patch_or_zero_lines():
     changes = parse_patch(diff("tabsplit/split.py", ["not the original"], ["pass"]))
     assert not applies_to_fixture(changes, EXPERIMENT / "fixture")
     baseline = EXPERIMENT / "fixture"
+    # Not graded, wherever it is, so it does not have to apply.
+    assert applies_to_fixture(parse_patch(diff("pkg/conftest.py", ["missing"], ["bad"])), baseline)
     assert not applies_to_fixture(parse_patch(diff("../BUG.md", [], ["bad"], new=True)), baseline)
     assert not applies_to_fixture(parse_patch(diff("tabsplit/split.py", [], ["bad"], new=True)), baseline)
     for applied, lines, expected in [(False, 2, "patch_does_not_apply"), (True, 0, "no_source_change")]:

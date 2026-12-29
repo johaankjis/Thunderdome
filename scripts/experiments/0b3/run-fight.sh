@@ -57,6 +57,7 @@ cleanup() {
     python3 read_result.py "$out" --no-contest "cleanup failed"
     exit 3
   fi
+  : > "$out/cleaned"  # The server believes only this file, because a killed controller cannot write it.
   exit "$rc"
 }
 trap cleanup EXIT

@@ -163,6 +163,21 @@ def test_both_corners_are_timed_from_the_same_bell(tmp_path):
     assert [corner["time_ms"] for corner in fight["corners"].values()] == [3000, 2500]
 
 
+@pytest.mark.parametrize(("corner", "expected"), [("a", "no_contest"), ("b", "finished")])
+def test_only_a_valid_fix_needs_a_recorded_time(tmp_path, corner, expected):
+    folder = tmp_path / "run"
+    shutil.copytree(EXAMPLES / "run-standin", folder)  # The fix of A is valid and the fix of B is not.
+    path = folder / f"time-{corner}.json"
+    timing = json.loads(path.read_text())
+    write_json(path, {**timing, "ms": None})
+    result = json.loads((folder / "result.json").read_text())
+    write_json(folder / "result.json", {**result, corner: {k: v for k, v in result[corner].items() if k != "ms"}})
+    fight, _ = RecordedRun(folder).run("f_time")
+    assert fight["corners"]["a"]["grade"]["valid"] and not fight["corners"]["b"]["grade"]["valid"]
+    assert fight["corners"][corner]["time_ms"] is None
+    assert fight["status"] == expected
+
+
 def test_submillisecond_timestamp_after_end_is_unknown():
     from thunderdome.log_events import relative_time
 
