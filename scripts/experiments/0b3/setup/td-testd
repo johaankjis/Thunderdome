@@ -1,0 +1,115 @@
+#!/opt/td/venv/bin/python -I
+"""Run the visible tests for whichever tool is fighting. Runs as root, outside the tool's sandbox.
+
+A fighter's `pytest` command (setup/pytest) drops a request file. This program copies the project
+as the fighter, then tests the copy as another user with no network, control API or home folders.
+So test code can never see a login, and both tools get exactly the same runner and limits.
+"""
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+PROJECT = Path("/srv/td/fight/project")
+REQUESTS = Path("/srv/td/testbox")     # The fighter writes here.
+RESULTS = Path("/srv/td/testout")      # Only root writes here.
+WORK = Path("/srv/td/testwork")
+SECONDS, MAX_OUTPUT, MAX_COPY = 60, 64_000, 50_000_000
+NAME = re.compile(r"([0-9a-f]{32})\.req")
+FLAG = re.compile(r"-q{1,2}|-v{1,2}|-x|-ra|--tb=(?:short|long|line|no|auto)|--maxfail=[1-9]\d?")
+TEST = re.compile(r"tests(?:/[\w-][\w.-]*)*(?:::[\w\[\]-]+){0,2}")
+BOX = [
+    "systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--unit=td-test-run", "--uid=tester",
+    "-E", "HOME=/tmp", "-E", "PATH=/opt/td/venv/bin:/usr/bin:/bin", "-E", "PYTHONDONTWRITEBYTECODE=1",
+    "-p", f"RuntimeMaxSec={SECONDS}", "-p", "TimeoutStopSec=2", "-p", "MemoryMax=1G", "-p", "TasksMax=64",
+    "-p", "PrivateNetwork=yes", "-p", "NoNewPrivileges=yes", "-p", "PrivateTmp=yes", "-p", "PrivateDevices=yes",
+    "-p", "ProtectSystem=strict", "-p", "ProtectProc=invisible", "-p", f"ReadWritePaths={WORK}",
+    "-p", "InaccessiblePaths=/.sprite /home /root /etc/td /srv/td/fight /srv/td/testbox", f"--working-directory={WORK}",
+]
+AS_FIGHTER = {"user": "fighter", "group": "fighter", "extra_groups": []}
+
+
+def allowed(args):
+    """The arguments pytest gets, or None. A test name filter is the only option with a value."""
+    if not isinstance(args, list) or len(args) > 20 or not all(isinstance(a, str) for a in args):
+        return None
+    words = iter(args)
+    for word in words:
+        if word == "-k":
+            if not re.fullmatch(r"\w{1,80}", next(words, "")):
+                return None
+        elif not (FLAG.fullmatch(word) or TEST.fullmatch(word)):
+            return None
+    return args
+
+
+def read_request(folder, name):
+    """Read a small ordinary file. A link, pipe or device is refused, because the fighter made it."""
+    file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    with os.fdopen(file, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            raise ValueError("not a small file")
+        return json.loads(stream.read(4096))
+
+
+def copy_project():
+    """Copy as the fighter, so root never reads a file the fighter could not. Links stay links."""
+    shutil.rmtree(WORK, ignore_errors=True)
+    WORK.mkdir(mode=0o755)
+    shutil.chown(WORK, "tester", "tester")
+    tar = subprocess.Popen(["tar", "--exclude-vcs", "--exclude=__pycache__", "-cf", "-", "-C", PROJECT, "."],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **AS_FIGHTER)
+    with tar:
+        data = tar.stdout.read(MAX_COPY + 1)
+        if len(data) > MAX_COPY:
+            tar.kill()
+            raise ValueError("project too large")
+    return data
+
+
+def run_tests(args):
+    project = copy_project()  # First, because the sandbox needs the work folder to exist.
+    command = [*BOX, "/bin/sh", "-c", 'tar -xf - && exec pytest -p no:cacheprovider "$@" </dev/null', "sh", *args]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as box:
+        try:
+            box.stdin.write(project)
+            box.stdin.close()
+        except BrokenPipeError:
+            pass
+        output = box.stdout.read(MAX_OUTPUT)
+        while box.stdout.read(MAX_OUTPUT):  # Keep reading so a noisy test can still finish.
+            pass
+        return box.wait(), output.decode(errors="replace")
+
+
+def answer(folder, name, request_id):
+    try:
+        args = allowed(read_request(folder, name))
+        code, output = run_tests(args) if args is not None else (
+            4, "This runner takes test paths under tests/, -k NAME, -q, -v, -x, -ra, --tb and --maxfail.\n")
+    except (OSError, ValueError):
+        code, output = 4, "The test request could not be read.\n"
+    finally:
+        os.unlink(name, dir_fd=folder)
+    partial = RESULTS / f".{request_id}"
+    partial.write_text(json.dumps({"exit": code, "output": output}))
+    partial.chmod(0o644)
+    partial.rename(RESULTS / f"{request_id}.json")
+
+
+def main():
+    folder = os.open(REQUESTS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    while True:
+        for name in sorted(os.listdir(folder)):
+            if match := NAME.fullmatch(name):
+                answer(folder, name, match[1])
+        time.sleep(0.05)
+
+
+if __name__ == "__main__":
+    main()

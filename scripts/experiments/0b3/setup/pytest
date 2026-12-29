@@ -1,0 +1,30 @@
+#!/opt/td/venv/bin/python -I
+"""What a fighter runs as `pytest`. It asks td-testd to run the tests and prints the answer."""
+import json
+import os
+import secrets
+import sys
+import time
+from pathlib import Path
+
+REQUESTS, RESULTS = Path("/srv/td/testbox"), Path("/srv/td/testout")
+
+
+def main(args):
+    request_id = secrets.token_hex(16)
+    partial, request, result = REQUESTS / request_id, REQUESTS / f"{request_id}.req", RESULTS / f"{request_id}.json"
+    partial.write_text(json.dumps(args))
+    os.rename(partial, request)
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if result.exists():
+            answer = json.loads(result.read_text())
+            sys.stdout.write(answer["output"])
+            return answer["exit"] if 0 <= answer["exit"] <= 255 else 1
+        time.sleep(0.05)
+    print("The test runner did not answer.")
+    return 5
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

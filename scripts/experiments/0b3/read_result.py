@@ -114,8 +114,8 @@ def main(run):
         if real and not problem:
             if time["leftover_processes"] != 0:
                 problem = "process cleanup or status check failed"
-            elif (not responded or not model_name(selected) or time["exit"] == 77
-                  or (time["exit"] and not time["timed_out"])):
+            elif not responded or not model_name(selected) or time["exit"] == 77:
+                # 77 means watch_cli saw the tool report an error. Any other crash after an answer is the tool's own.
                 problem = "CLI, transport or provider failure"
         result[corner] = {"tool": tool, "model_selected": model_name(selected),
                           "models_used": sorted(filter(None, map(model_name, used))),

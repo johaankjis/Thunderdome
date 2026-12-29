@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 
-CLAUDE_TOOLS = {"Read", "Edit", "Write", "Glob", "Grep"}
+CLAUDE_TOOLS = {"Read", "Edit", "Write", "Glob", "Grep", "Bash"}
 CLAUDE_SECURITY_PLUGIN = {
     "name": "cc-plugin-sec-default",
     "path": "builtin",

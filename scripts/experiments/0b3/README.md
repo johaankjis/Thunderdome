@@ -2,7 +2,7 @@
 
 Proves that two coding tools can fix the same bug at the same time, without a human, and be graded without access to any login. The bug is made up. This is an experiment, not a scored fight: `docs/FIGHT_RULES.md` scoring is not built yet.
 
-**Status:** stand-in tests pass. The one real attempt, on December 28, 2026, was a no contest because Claude Code's login was rejected. Codex fixed the bug.
+**Status:** one real fight finished on December 29, 2026. Both tools fixed the bug. Since then, both tools got the same test runner. It has passed local tests only: **the fighters still need new checkpoints before the next run**, see below.
 
 ## Run it
 
@@ -10,8 +10,10 @@ Proves that two coding tools can fix the same bug at the same time, without a hu
 scripts/experiments/0b3/run-fight.sh --stand-in good wrong 60   # no AI and no logins, but starts the Sprites
 scripts/experiments/0b3/run-fight.sh --approved-by-johaan       # real AI sessions, only with Johaan's approval
 scripts/experiments/0b3/run-fight.sh --check-claude --approved-by-johaan  # one tiny real Claude request
-python3 -m unittest discover -s scripts/experiments/0b3 -p 'test_read*.py'
+python3 -m unittest discover -s scripts/experiments/0b3   # local tests, never touch a Sprite
 ```
+
+The server drives the same script. `TD_RUN_ID` names the run folder, `stage` and `start-*.json` show progress, and `SIGTERM` stops the fight and cleans both fighters. Only one controller can run at a time.
 
 To renew Claude Code's login, Johaan runs `claude-login.sh new`, then `claude-login.sh save`, in his own terminal. Stand-ins reset fighter A, so never run one between saving a login and taking its checkpoint.
 
@@ -41,18 +43,27 @@ Both tools are installed on both Sprites, with automatic updates off for Claude 
 
 | Name | Contains |
 | --- | --- |
-| `grade-0b3-v2` | Tools, pytest and the buggy fixture. No login, hidden tests or reference fix |
-| `fight-0b3-v2` on A, `fight-0b3` on B | The same, plus one tool's login. Private: never fork or share them, and delete them when the experiments end |
+| `grade-m11` | **Not made yet.** Tools, pytest, the shared test runner and the buggy fixture. No login, hidden tests or reference fix |
+| `fight-m11` | **Not made yet.** The same, plus one tool's login. Private: never fork or share them, and delete them when the experiments end |
+| `grade-0b3-v2`, `fight-0b3-v2` on A, `fight-0b3` on B | The versions before the shared test runner |
 | `fight-0b3` on A | Holds a rejected Claude login. Never use it |
 
-To rebuild `grade-0b3-v2`: run `build-setup.sh`, upload `.tools/experiment-0b3/setup` to a new fighter, run `install.sh` there as root, delete the upload, confirm `td-check-clean` passes, then take the checkpoint. Sign in and take the fight checkpoint only after that.
+**To add the test runner, once Johaan approves starting the fighters.** No new login is needed. On each fighter, once for the old `grade` checkpoint and once for the old `fight` checkpoint: deny all network access, restore it, upload `.tools/experiment-0b3/setup`, run `install-test-runner.sh` there as root, delete the upload, and take the new checkpoint. Run `td-check-clean` before taking `grade-m11`. Then prove it, in this order:
+
+1. `run-fight.sh --stand-in probe-tests probe-tests`. Every `probe` line must say `blocked`, and `command -v pytest` must print `/opt/td/shims/pytest`
+2. As the fighter on B, `codex sandbox` with the same settings must be able to run `pytest -q`. This uses no AI
+3. One approved `--check-claude`. It fails unless Claude reports exactly the six expected tools
+
+To rebuild from nothing: run `build-setup.sh`, upload `.tools/experiment-0b3/setup` to a new fighter, run `install.sh` there as root, delete the upload, confirm `td-check-clean` passes, then take `grade-m11`. Sign in and take the fight checkpoint only after that.
 
 ## Isolation
 
 - Any program on a Sprite can normally reach Fly's control API, which can restore or delete checkpoints. `td-fight` and `td-grade` block it.
 - While fighting, a tool reaches only the hosts in `policy/`. Everything else is denied.
-- Claude uses restricted mode with exactly `Read`, `Edit`, `Write`, `Glob` and `Grep`. The command excludes Bash, remote tools, web tools, notifications and MCP servers. Claude relies on the referee's test run for execution feedback.
-- Session settings disable the `AGENTS.md` loader and plugin-authoring skill. The initialization check accepts only the exact built-in metadata for `cc-plugin-sec-default`, which protects managed policy from user plugins. Claude Code 2.1.286 reports no skills, agents, hooks, MCP or LSP components for that guard. The same check still requires all five coding tools and zero MCP servers. [Claude Code built-in mods](https://code.claude.com/docs/en/plugins/mods/overview#mods-built-into-claude-code)
+- **Both tools can run the visible tests, with the same command and limits.** `pytest` on a fighter is a small program that hands the request to `td-testd`, which runs outside the tool's sandbox. It copies the project as the fighter, then tests the copy as another user with no network, control API, login, home folder or fight folder, for at most 60 seconds, with 1 GB of memory. Only test paths and a few display options are accepted. The controller proves that it works on both fighters before the bell.
+- Claude uses restricted mode with exactly `Read`, `Edit`, `Write`, `Glob`, `Grep` and `Bash`. Bash is allowed for `pytest` only: by the permission rules, and by a hook that blocks every other command. The command excludes remote tools, web tools, notifications and MCP servers.
+- Codex keeps its own shell, inside its sandbox with no network. It could run other local commands before too. Claude has separate tools for reading and searching instead.
+- Session settings disable the `AGENTS.md` loader and plugin-authoring skill. The initialization check accepts only the exact built-in metadata for `cc-plugin-sec-default`, which protects managed policy from user plugins. Claude Code 2.1.286 reports no skills, agents, hooks, MCP or LSP components for that guard. The same check still requires all six coding tools and zero MCP servers. [Claude Code built-in mods](https://code.claude.com/docs/en/plugins/mods/overview#mods-built-into-claude-code)
 - Codex disables web search, apps, plugins, hooks, browser and computer tools, notifications and MCP configuration. Its shell commands use the workspace-write sandbox with network access disabled. Its provider connection still uses the Sprite's separate egress allowlist.
 - Before real execution, each fighter's checkout is compared with its checkpoint's fixture archive. Both archive hashes must match. Session events and patch files stay private.
 - The hidden tests and reference fix stay on the controller until grading.

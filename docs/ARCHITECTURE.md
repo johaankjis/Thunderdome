@@ -31,6 +31,10 @@ Browser ──> td-ref (FastAPI, React, SQLite)
 | Finish all fights, then replace one fighter with `td-ref` | None | No more two fighter fights afterward, and that fighter's checkpoints are deleted |
 | Free the slot used by the other project | None | That project loses its Sprite |
 
+Prices, limits, risks and the order of steps are in `docs/DEPLOYMENT.md`.
+
+**Where live fights run.** The same server program runs in two places. On Johaan's machine it can start fights, because the Fly login is there. On `td-ref` live fights are off, and it only shows cleaned replays. The server starts the controller script as a separate process and shares only a run folder with it. The rules for that are in `docs/API.md`.
+
 There is no spare Sprite for a template. Each fighter keeps two checkpoints:
 
 | Checkpoint | Contains | Restore it |
@@ -85,7 +89,7 @@ A working example is in `scripts/experiments/0b3/`.
 
 **TEST FIRST:** the exact flags, each tool's sign in on a Sprite with no browser, and whether it can edit files and run commands without stopping to ask. Check `--help` for the installed version. Also confirm that each plan's terms allow automated use, and how that usage is billed.
 
-The 0B.3 controller uses Claude Code's restricted mode with local file tools only. It disables remote and connector tools in the model session, while the Sprite policy separately limits provider network access. Codex uses its workspace-write command sandbox with no network, disables web search and external integrations, and connects to the provider through the Sprite policy. See the [experiment manifest](../scripts/experiments/0b3/README.md) for the pinned versions and their retry and model-reporting limits.
+The 0B.3 controller uses Claude Code's restricted mode with local file tools, plus `pytest` through a runner that both tools share. It disables remote and connector tools in the model session, while the Sprite policy separately limits provider network access. Codex uses its workspace-write command sandbox with no network, disables web search and external integrations, and connects to the provider through the Sprite policy. See the [experiment manifest](../scripts/experiments/0b3/README.md) for the pinned versions and their retry and model-reporting limits.
 
 Write one adapter per tool with the same interface:
 
@@ -221,4 +225,6 @@ scripts/          project-only tool setup, and the 0B.3 experiment
 | Dec 28 | Block Fly's control API for fighters and tests | It can restore or delete checkpoints |
 | Dec 28 | Johaan's machine controls the first experiment | The Free plan has no slot for `td-ref` yet |
 | Dec 29 | Freeze the API contract before building both sides | Two workers build at the same time |
+| Dec 29 | Fights are started from Johaan's machine, never from the public site | The public site holds no way to control a fighter |
+| Dec 29 | Both tools run the visible tests through one shared runner | Codex could run tests and Claude could not, which was unfair |
 | Dec 29 | Label every fight `official`, `experiment` or `sample` | Setup tests and made up data must never look like real results |

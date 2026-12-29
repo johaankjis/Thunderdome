@@ -13,7 +13,7 @@ clean_start() {
   for try in 1 2 3; do
     echo "Preparing fighter A, try $try of 3. This can take a minute."
     timeout 60 ./tdfly sprites start -o personal td-fighter-a >/dev/null 2>&1 || true  # Fails harmlessly if already running.
-    if timeout 120 ./tdfly sprites restore -o personal -s td-fighter-a --yes grade-0b3-v2 && quiet /opt/td/bin/td-check-clean; then echo "Fighter A is ready."; return; fi
+    if timeout 120 ./tdfly sprites restore -o personal -s td-fighter-a --yes grade-m11 && quiet /opt/td/bin/td-check-clean; then echo "Fighter A is ready."; return; fi
     sleep 5
   done
   echo "Fighter A did not start cleanly. Nothing was saved. Keep the token and report the preparation error."; exit 1

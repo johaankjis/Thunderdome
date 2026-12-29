@@ -16,7 +16,7 @@ import watch_cli
 HERE = pathlib.Path(__file__).parent
 CLAUDE_OK = "\n".join(map(json.dumps, [
     {"type": "system", "subtype": "init", "model": "claude-x", "claude_code_version": "2.1.286",
-     "tools": ["Read", "Edit", "Write", "Glob", "Grep"], "mcp_servers": [], "plugins": []},
+     "tools": ["Read", "Edit", "Write", "Glob", "Grep", "Bash"], "mcp_servers": [], "plugins": []},
     {"type": "assistant", "message": {"model": "claude-x", "content": []}},
     {"type": "result", "is_error": False, "result": "OK", "modelUsage": {"claude-x": {}, "claude-small": {}}}]))
 CODEX_OK = "\n".join(map(json.dumps, [
@@ -83,11 +83,15 @@ class ReadResult(unittest.TestCase):
 
     def test_real_infrastructure_and_unknown_provider_errors_are_no_contests(self):
         self.assertEqual(self.run_it(a="", exit_a=7, mode="real")[0], 3)
-        self.assertEqual(self.run_it(exit_b=1, mode="real")[0], 3)
+        self.assertEqual(self.run_it(exit_b=77, mode="real")[0], 3)
+
+    def test_a_tool_that_crashes_after_answering_is_graded(self):
+        self.assertEqual(self.run_it(exit_a=1, mode="real")[0], 0)
+        self.assertEqual(self.run_it(exit_b=139, mode="real")[0], 0)
 
     def test_claude_check_requires_local_tools_and_a_real_reply(self):
         self.assertEqual(self.run_it(check=True)[0], 0)
-        for bad in ("RemoteTrigger", "DesignSync", "PushNotification", "Bash", "WebSearch", "mcp__x"):
+        for bad in ("RemoteTrigger", "DesignSync", "PushNotification", "PowerShell", "WebSearch", "mcp__x"):
             with self.subTest(tool=bad):
                 a = CLAUDE_OK.replace('"Write"', f'"{bad}"')
                 self.assertEqual(self.run_it(a=a, check=True)[0], 3)

@@ -1,0 +1,25 @@
+#!/opt/td/venv/bin/python -I
+"""Claude Code asks this before every Bash call. Only a plain `pytest` command may run.
+
+Exit 2 blocks the call. Every mistake or surprise must also end in 2, because other failures would allow it.
+"""
+import json
+import re
+import sys
+
+PYTEST = re.compile(r"pytest(?: [\w./:=\[\]-]+)*")
+
+
+def main():
+    try:
+        call = json.load(sys.stdin)["tool_input"]
+        if PYTEST.fullmatch(call["command"]) and not call.get("run_in_background"):
+            return 0
+    except BaseException:
+        pass
+    print("Only pytest can run here, such as: pytest -q", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
