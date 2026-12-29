@@ -1,0 +1,459 @@
+import json
+import socket
+from collections import Counter, deque
+from datetime import UTC, datetime
+from email.parser import BytesParser
+from email.policy import default
+from email.utils import format_datetime
+from hashlib import sha1, sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+from time import monotonic
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from starlette.responses import JSONResponse
+
+from thunderdome import export_box
+from thunderdome.exports import LEASE_SECONDS, MAX_DELAY, ExportWorker, package_replay, register_exports
+from thunderdome.storage import Database, Problem, event
+
+FILES = ("bug.md", "patch-a.diff", "patch-b.diff", "grades.json", "events.jsonl", "decision.json", "manifest.json")
+PATCH = "diff --git a/tabs.py b/tabs.py\n--- a/tabs.py\n+++ b/tabs.py\n@@ -1 +1 @@\n-return 0\n+return 1\n"
+
+
+class MockBox:
+    def __init__(self):
+        self.folders = {}
+        self.files = {}
+        self.requests = []
+        self.errors = deque()
+        self.drop = set()
+        self.conflict_fields = ("sha1", "size")
+        self.block = None
+        self.errors_seen = []
+
+    def handle(self, request):
+        assert "Authorization" not in request.headers
+        assert request.headers["Host"].startswith("127.0.0.1:")
+        self.requests.append((request.command, request.path))
+        if self.block:
+            entered, release = self.block
+            entered.set()
+            assert release.wait(5)
+        if self.errors:
+            return self.errors.popleft()
+        body = request.rfile.read(int(request.headers.get("Content-Length", 0)))
+        if request.path == "/gateway/2.0/folders":
+            assert request.command == "POST"
+            attrs = json.loads(body)
+            assert attrs["parent"] == {"id": "42"}
+            name = attrs["name"]
+            if name in self.folders:
+                return 409, self.conflict({"type": "folder", "id": self.folders[name], "name": name}), {}
+            self.folders[name] = str(len(self.folders) + 1)
+            return 201, {"id": self.folders[name]}, {}
+        if request.path.startswith("/gateway/2.0/files/"):
+            assert request.command == "GET"
+            file_id, fields = request.path.removeprefix("/gateway/2.0/files/").split("?")
+            assert fields == "fields=sha1,size"
+            folder_id, index = file_id.split("-")
+            contents = self.files[folder_id + "-" + FILES[int(index)]]
+            return 200, {"sha1": sha1(contents).hexdigest(), "size": len(contents)}, {}
+        assert request.path == "/upload/api/2.0/files/content"
+        assert request.command == "POST"
+        content_type = request.headers["Content-Type"]
+        message = BytesParser(policy=default).parsebytes(
+            f"Content-Type: {content_type}\r\n\r\n".encode() + body
+        )
+        attributes, uploaded = message.iter_parts()
+        assert attributes.get_param("name", header="content-disposition") == "attributes"
+        assert uploaded.get_param("name", header="content-disposition") == "file"
+        attrs = json.loads(attributes.get_payload(decode=True))
+        folder_id, name = attrs["parent"]["id"], attrs["name"]
+        assert folder_id in self.folders.values()
+        assert uploaded.get_filename() == name
+        self.requests[-1] = ("file", name)
+        contents = uploaded.get_payload(decode=True)
+        file_id = folder_id + "-" + name
+        if file_id in self.files:
+            old = self.files[file_id]
+            metadata = {"sha1": sha1(old).hexdigest(), "size": len(old)}
+            item = {"type": "file", "id": folder_id + "-" + str(FILES.index(name)), "name": name}
+            item.update({key: metadata[key] for key in self.conflict_fields})
+            return 409, self.conflict([item]), {}
+        self.files[file_id] = contents
+        if name in self.drop:
+            self.drop.remove(name)
+            return None
+        return 201, {"entries": [{"type": "file", "name": name}], "total_count": 1}, {}
+
+    @staticmethod
+    def conflict(items):
+        return {"code": "item_name_in_use", "context_info": {"conflicts": items}}
+
+
+@pytest.fixture
+def box(monkeypatch):
+    box = MockBox()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            try:
+                response = box.handle(self)
+                if response is None:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                status, data, headers = response
+                body = json.dumps(data).encode()
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception as exc:
+                box.errors_seen.append(exc)
+                self.close_connection = True
+
+        do_GET = do_POST
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("TD_BOX_GATEWAY", base + "/gateway")
+        monkeypatch.setenv("TD_BOX_UPLOAD_GATEWAY", base + "/upload")
+        monkeypatch.setenv("TD_BOX_FOLDER_ID", "42")
+        try:
+            yield box
+        finally:
+            server.shutdown()
+            thread.join()
+            assert not box.errors_seen
+
+
+class Clock:
+    now = 1_800_000_000
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def database(tmp_path, monkeypatch):
+    for key in ("TD_BOX_GATEWAY", "TD_BOX_UPLOAD_GATEWAY", "TD_BOX_FOLDER_ID"):
+        monkeypatch.delenv(key, raising=False)
+    database = Database(tmp_path / "queue.sqlite")
+    database.initialize()
+    return database
+
+
+def fight(database, fight_id="f_one", *, kind="official", status="finished", report="Fix the split.\n", day=1):
+    stamp = f"2026-12-{day:02d}T01:00:00Z"
+    decision = {"outcome": "unscored", "winner": None, "reason": "Setup test."} if kind == "experiment" else {
+        "outcome": "win", "winner": "a", "reason": "Only A submitted a valid fix.",
+    }
+    with database.transaction(write=True) as db:
+        db.execute("INSERT INTO bugs VALUES (?, 'Split', 'python', ?)", ("b_" + fight_id, report))
+        db.execute(
+            """INSERT INTO fights (id, bug_id, kind, status, limit_ms, created_at, ended_at, scoring_version, decision)
+               VALUES (?, ?, ?, ?, 600000, ?, ?, ?, ?)""",
+            (fight_id, "b_" + fight_id, kind, status, stamp, stamp,
+             None if kind == "experiment" else 1, json.dumps(decision)),
+        )
+        db.executemany("INSERT INTO corners VALUES (?, ?, ?)", [
+            (fight_id, "a", json.dumps({"patch": PATCH, "grade": {"valid": True}})),
+            (fight_id, "b", json.dumps({"patch": None, "grade": None})),
+        ])
+        database.append_events(db, fight_id, [event("message", {"message": "A public message."}, "a", 2)])
+    return fight_id
+
+
+def worker(database, clock, **kwargs):
+    return ExportWorker(database, clock=clock, jitter=lambda *_: 1, **kwargs)
+
+
+def row(database):
+    with database.transaction() as db:
+        return dict(db.execute("SELECT * FROM exports").fetchone())
+
+
+def test_export_package(database, box, clock):
+    fight_id = fight(database)
+    exporter = worker(database, clock)
+    assert exporter.tick()
+    assert not exporter.tick()
+    assert box.folders == {"fight-" + fight_id: "1"}
+    assert [(action, name) for action, name in box.requests if action == "file"] == [
+        ("file", name) for name in FILES
+    ]
+    files = {name: box.files["1-" + name] for name in FILES}
+    with database.transaction() as db:
+        replay = database.fight(db, fight_id)
+        events = database.events(db, fight_id)
+    assert files["bug.md"] == replay["bug"]["report"].encode()
+    assert files["patch-a.diff"] == PATCH.encode()
+    assert files["patch-b.diff"] == b""
+    assert json.loads(files["grades.json"]) == {"a": {"valid": True}, "b": None}
+    assert json.loads(files["decision.json"]) == replay["decision"]
+    assert list(map(json.loads, files["events.jsonl"].splitlines())) == events
+    manifest = json.loads(files.pop("manifest.json"))
+    assert (manifest["fight_id"], manifest["kind"], manifest["scoring_version"]) == (fight_id, "official", 1)
+    assert manifest["description"] == "This was an official fight."
+    assert manifest["files"] == {
+        name: {"size": len(data), "sha256": sha256(data).hexdigest()} for name, data in files.items()
+    }
+    record = row(database)
+    assert (record["status"], record["files_done"], record["attempts"], record["finished_at"]) == ("done", 7, 1, clock())
+
+
+@pytest.mark.parametrize("status,retry", [(400, False), (401, False), (403, False), (404, False),
+                                         (408, False), (409, False), (429, True), (500, True), (503, True)])
+def test_http_retry_classes(database, box, clock, status, retry):
+    fight_id = fight(database)
+    box.errors.append((status, {"error": "Sensitive remote response"}, {}))
+    exporter = worker(database, clock)
+    assert exporter.tick()
+    record = row(database)
+    assert record["status"] == ("queued" if retry else "failed")
+    assert record["next_attempt_at"] == (clock() + 60 if retry else None)
+    assert "Sensitive" not in record["last_error"]
+    assert not exporter.tick()
+    if not retry:
+        assert exporter.retry(fight_id)["attempts"] == 0
+    else:
+        clock.now += 60
+    assert exporter.tick()
+    assert row(database)["status"] == "done"
+
+
+@pytest.mark.parametrize("kind,delay", [("seconds", 120), ("date", 180), ("extreme", MAX_DELAY), ("bad", 60)])
+def test_retry_after(database, box, clock, kind, delay):
+    fight(database)
+    header = {
+        "seconds": "120",
+        "date": format_datetime(datetime.fromtimestamp(clock() + 180, UTC), usegmt=True),
+        "extreme": "9" * 100,
+        "bad": "bad value",
+    }[kind]
+    box.errors.append((429, {}, {"Retry-After": header}))
+    assert worker(database, clock).tick()
+    assert row(database)["next_attempt_at"] == clock() + delay
+
+
+def test_growing_backoff_stops_after_ten_attempts(database, box, clock):
+    fight(database)
+    exporter = worker(database, clock)
+    for attempt in range(1, 11):
+        box.errors.append((500, {}, {}))
+        assert exporter.tick()
+        record = row(database)
+        assert record["attempts"] == attempt
+        if attempt < 10:
+            assert record["next_attempt_at"] == clock() + min(60 * 2 ** (attempt - 1), MAX_DELAY)
+            assert not exporter.tick()
+            clock.now = record["next_attempt_at"]
+    assert row(database)["status"] == "failed"
+    assert not exporter.tick()
+
+
+class Crash(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("crash_after", range(1, 8))
+def test_restart_after_saved_file(database, box, clock, monkeypatch, crash_after):
+    fight(database)
+    original = worker(database, clock)
+    update = original._update
+
+    def crash_after_update(row, assignments, *values):
+        changed = update(row, assignments, *values)
+        if assignments == "files_done = ?" and values == (crash_after,):
+            assert changed
+            raise Crash
+        return changed
+
+    monkeypatch.setattr(original, "_update", crash_after_update)
+    with pytest.raises(Crash):
+        original.tick()
+    assert row(database)["files_done"] == crash_after
+    restarted = worker(Database(database.path), clock)
+    assert not restarted.tick()
+    clock.now += LEASE_SECONDS
+    assert restarted.tick()
+    assert row(database)["status"] == "done"
+    assert Counter(box.requests) == Counter([("POST", "/gateway/2.0/folders"), *(("file", n) for n in FILES)])
+
+
+def test_lost_upload_response(database, box, clock):
+    fight(database)
+    box.drop.add("patch-a.diff")
+    assert worker(database, clock).tick()
+    record = row(database)
+    assert record["status"] == "queued"
+    assert record["files_done"] == 1
+    assert record["last_error"] == "Box network request failed"
+    clock.now = record["next_attempt_at"]
+    assert worker(Database(database.path), clock).tick()
+    assert row(database)["status"] == "done"
+    assert Counter(box.requests)["file", "patch-a.diff"] == 2
+    assert Counter(box.requests)["file", "bug.md"] == 1
+
+
+def test_network_timeout(database, box, clock, monkeypatch):
+    fight(database)
+    monkeypatch.setattr(export_box, "TIMEOUT", 0.1)
+    entered, release = box.block = (Event(), Event())
+    box.errors.append(None)
+    try:
+        assert worker(database, clock).tick()
+        assert entered.is_set()
+        record = row(database)
+        assert record["status"] == "queued"
+        assert record["next_attempt_at"] == clock() + 60
+        assert record["last_error"] == "Box network request failed"
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("copy,fields,success", [
+    (b"Fix the split.\n", ("sha1", "size"), True),
+    (b"Fix the split.\n", ("size",), True),
+    (b"Fix the split.\n", (), True),
+    (b"Bad the split.\n", ("sha1", "size"), False),
+    (b"Different length.\n", ("size",), False),
+])
+def test_name_conflicts(database, box, clock, copy, fields, success):
+    fight_id = fight(database)
+    box.folders["fight-" + fight_id] = "1"
+    box.files["1-bug.md"] = copy
+    box.conflict_fields = fields
+    assert worker(database, clock).tick()
+    assert box.folders == {"fight-" + fight_id: "1"}
+    assert box.files["1-bug.md"] == copy
+    record = row(database)
+    assert record["status"] == ("done" if success else "failed")
+    if not success:
+        assert "Box file conflict for bug.md" in record["last_error"]
+
+
+def test_two_workers(database, box, clock):
+    fight(database)
+    first = worker(database, clock)
+    entered, release = box.block = (Event(), Event())
+    first.start()
+    try:
+        assert entered.wait(2)
+        second = worker(Database(database.path), clock)
+        assert not second.tick()
+        assert len(box.requests) == 1
+        assert row(database)["status"] == "uploading"
+        started = monotonic()
+        first.stop()
+        assert monotonic() - started < 1
+        assert not second.tick()
+    finally:
+        release.set()
+        first.stop()
+        first._thread.join(2)
+    second.tick()
+    assert row(database)["status"] == "done"
+    assert all(count == 1 for count in Counter(box.requests).values())
+
+
+@pytest.mark.parametrize("leak", [
+    "gh" + "p_" + "abcd" * 8, "abc" + "@" + "example.org", "/home/" + "machine-user",
+    "test_hidden_" + "private_result", "test_exact_" + "shares", "C:\\Users\\" + "Jane",
+])
+def test_leak_refused_before_upload(database, box, clock, leak):
+    fight(database)
+    with database.transaction(write=True) as db:
+        database.append_events(db, "f_one", [event("message", {"message": leak}, "b", 3)])
+    assert worker(database, clock).tick()
+    assert box.requests == []
+    record = row(database)
+    assert record["status"] == "failed"
+    assert record["last_error"] == "Export leak check failed for events.jsonl"
+    assert leak not in record["last_error"]
+
+
+def test_redirect_refused(database, box, clock):
+    fight(database)
+    box.errors.append((307, {}, {"Location": "/redirect-target"}))
+    assert worker(database, clock).tick()
+    assert box.requests == [("POST", "/gateway/2.0/folders")]
+    record = row(database)
+    assert (record["status"], record["last_error"]) == ("failed", "Box returned HTTP 307")
+
+
+@pytest.mark.parametrize("address", [
+    "https://sprite.internal/v1/gateway/box/c", "http://sprite.internal/v1/gateway/github/c",
+    "http://sprite.internal/v1/gateway/box/", "http://sprite.internal:9000/v1/gateway/box/c",
+    "http://sprite.internal/v1/gateway/box/c/../github", "http://sprite.internal/v1/gateway/box/c%2f..",
+    "http://box.example.com/v1/gateway/box/c", "http://127.0.0.1@box.example.com/",
+    "http://127.0.0.1:65536", "http://127.0.0.1/?redirect=yes", "http://0.0.0.0",
+])
+@pytest.mark.parametrize("variable", ["TD_BOX_GATEWAY", "TD_BOX_UPLOAD_GATEWAY"])
+def test_invalid_gateway_refused(database, monkeypatch, clock, address, variable):
+    monkeypatch.setenv("TD_BOX_GATEWAY", "http://sprite.internal/v1/gateway/box/connection-id")
+    monkeypatch.setenv(variable, address)
+    with pytest.raises(ValueError, match="Invalid Box gateway address"):
+        worker(database, clock)
+
+
+def test_offline_discovery_restart_and_owner_routes(database, clock, contract):
+    fight(database, "f_sample", kind="sample")
+    fight(database, "f_cancelled", status="no_contest")
+    fight(database, "f_pending", status="pending")
+    official = fight(database, "f_official")
+    experiment = fight(database, "f_experiment", kind="experiment", day=2)
+    with database.transaction() as db:
+        replay, events = database.fight(db, experiment), database.events(db, experiment)
+    first_package = package_replay(replay, events)
+    assert first_package == package_replay(replay, events)
+    manifest = json.loads(first_package["manifest.json"])
+    assert manifest["description"] == "This was an unscored setup test."
+    assert manifest["kind"] == "experiment"
+    assert manifest["scoring_version"] is None
+    assert not worker(database, clock).tick()
+    app = FastAPI()
+
+    @app.exception_handler(Problem)
+    async def problem(_request, error):
+        return JSONResponse({"error": {"code": error.code, "message": str(error)}}, status_code=error.status)
+
+    exporter = register_exports(app, Database(database.path))
+    assert not exporter.tick()
+    with TestClient(app) as client:
+        url = "/api/owner/exports"
+        listing = client.get(url)
+        assert listing.status_code == 200
+        records = contract("ExportList", listing.json())
+        assert not records["connected"]
+        assert [record["fight_id"] for record in records["exports"]] == [experiment, official]
+        response = client.post(f"{url}/{official}/retry")
+        assert response.status_code == 202
+        queued = contract("Export", response.json())
+        assert queued["status"] == "queued"
+        assert queued["attempts"] == 0
+        assert queued["next_attempt_at"].endswith("Z")
+        response = client.post(f"{url}/f_sample/retry")
+        assert response.status_code == 404
+        assert contract("Error", response.json())["error"]["code"] == "not_found"
+
+        with database.transaction(write=True) as db:
+            db.execute("UPDATE exports SET status = 'done', files_done = 7 WHERE fight_id = ?", (experiment,))
+        response = client.post(f"{url}/{experiment}/retry")
+        assert response.status_code == 409
+        assert contract("Error", response.json())["error"]["code"] == "export_done"
