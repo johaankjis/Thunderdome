@@ -3,6 +3,7 @@
 import ast
 import configparser
 import io
+import re
 import tomllib
 from collections import ChainMap, Counter, defaultdict
 from dataclasses import dataclass, field
@@ -215,6 +216,7 @@ class PythonFacts(ast.NodeVisitor):
         old_classes, old_testcase = self.classes, self.testcase
         old_collected = self.collected
         self.classes += (node.name,)
+        self.replace(self.classes)
         bases = {self.resolve(base) for base in node.bases}
         self.testcase = "unittest.TestCase" in bases
         found = self.testcase or node.name.startswith("Test") and not any(
@@ -239,6 +241,7 @@ class PythonFacts(ast.NodeVisitor):
         parameters.extend(arg.arg for arg in (args.vararg, args.kwarg) if arg)
         if self.collected and (node.name.startswith("test_") or (self.testcase and node.name.startswith("test"))):
             self.test = test
+            self.replace(test)
             if node.decorator_list and any(not self.known(item) for item in node.decorator_list):
                 self.facts.unsure.add(test)  # A decorator can replace the test.
             if self.conditional:
@@ -282,10 +285,28 @@ class PythonFacts(ast.NodeVisitor):
         name = self.resolve(decorator.func if isinstance(decorator, ast.Call) else decorator)
         return name.startswith(("pytest.mark.", "unittest."))
 
+    def replace(self, owner):
+        """Python keeps only the last test or class with a name, so what an earlier one checked is gone."""
+        if self.conditional:
+            if any(test[:len(owner)] == owner for test in self.facts.tests):
+                self.facts.unsure.add(owner)  # Which one is kept is only known when it runs.
+            return
+        for found in (self.facts.tests, self.facts.setup, self.facts.names_used):
+            for test in [test for test in found if test[:len(owner)] == owner]:
+                del found[test]
+        for found in (self.facts.assertions, self.facts.skips, self.facts.possible_skips):
+            for key in [key for key in found if key[0][:len(owner)] == owner]:
+                del found[key]
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Store) and not self.in_function:
+            self.forget(node.id)
+
     def forget(self, name):
         """A name was given to something else, so a test with it is gone, or at least in doubt."""
-        if (*self.classes, name) in self.facts.tests:
-            self.facts.unsure.add((*self.classes, name))
+        owner = (*self.classes, name)
+        if any(test[:len(owner)] == owner for test in self.facts.tests):
+            self.facts.unsure.add(owner)
         if name in {"__test__", "python_functions", "python_classes"}:
             self.facts.unsure.add(self.classes)
 
@@ -388,6 +409,8 @@ class PythonFacts(ast.NodeVisitor):
             name = "unittest.TestCase.skipTest"
         if self.test and self.asserts(ast.Expr(node)):
             self.unittest_assertion(node)
+        if isinstance(node.func, ast.Name) and node.func.id in {"globals", "vars", "setattr", "exec", "eval"}:
+            self.facts.unsure.add(())  # It can replace any test.
         if name in PY_SKIP:
             self.skip(name)
         elif name == "pytest.param" and self.parameter_marks:
@@ -420,6 +443,9 @@ class PythonFacts(ast.NodeVisitor):
         if not self.in_function:
             for alias in node.names:
                 name = alias.asname or alias.name.partition(".")[0]
+                self.forget(name)
+                if name == "*":
+                    self.facts.unsure.add(())  # It can replace any test.
                 if self.names.get(name) and not self.classes:
                     self.facts.imports[name] = self.names[name]
                 if self.names.get(name):
@@ -629,6 +655,10 @@ def other_tokens(tokens, index, end, pairs):
         index = index + 1 if last is None else last + 1
 
 
+# Options that only change what pytest prints. Any other new one may change what runs.
+HARMLESS = re.compile(r"-[qvsl]+|-r\w*|--(?:quiet|verbose|tb|showlocals|strict|strict-markers|strict-config|durations|color|no-header|no-summary|cov.*)")
+
+
 def setup_flags(value):
     if isinstance(value, list):
         value = " ".join(value) if all(isinstance(item, str) for item in value) else ""
@@ -641,8 +671,8 @@ def setup_flags(value):
                         target = command.words[index + 1].text
                     if target and not target.startswith("-"):
                         yield flag, target
-                elif word.text.startswith(("-k", "-m", "-p")) or flag in {"--co", "--collect-only"}:
-                    target = command.words[index + 1].text if len(word.text) == 2 and index + 1 < len(command.words) else ""
+                elif word.text.startswith("-") and not HARMLESS.fullmatch(flag):
+                    target = command.words[index + 1].text if not equal and index + 1 < len(command.words) else ""
                     yield "option", f"{word.text} {target}".strip()
 
 
@@ -651,6 +681,8 @@ def config_facts(source, name):
         if name == "pyproject.toml":
             pytest = tomllib.loads(source).get("tool", {}).get("pytest", {})
             values = pytest.get("ini_options", pytest)
+            if values is not pytest and len(pytest) > 1:
+                return None  # pytest refuses to run with both kinds.
         elif name.endswith(".toml"):
             values = tomllib.loads(source).get("pytest", {})
         else:
@@ -666,6 +698,8 @@ def config_facts(source, name):
                 value = value.split()
             if isinstance(value, list):
                 exclusions.update((key, item) for item in value if isinstance(item, str) and item)
+                if not value and key in values and key.startswith("python_"):
+                    exclusions.add((key, ""))  # Nothing has this name, so nothing is found.
         return Facts(exclusions=exclusions)
     except (configparser.Error, ValueError, AttributeError, RecursionError):
         return None

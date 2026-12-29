@@ -455,7 +455,7 @@ class LiveController:
                 elif self.closing.is_set():
                     code = code or "cancelled"
             try:
-                if not run.broken and not run.muted:
+                if not run.broken and not run.muted and (final or not run.events.behind):
                     self.publish(db, run, final=final, stopping=code is not None)
             except (ValueError, OSError, RecursionError):
                 code = code or "setup_failed"
@@ -472,14 +472,17 @@ class LiveController:
         code = None
         if not run.muted:
             try:
-                run.events.check_artifacts()
+                run.events.check_artifacts(final=final)
                 run.events.refresh(final=final)
             except LogProblem as problem:
                 run.muted, run.unsafe, code = True, problem.code == "unsafe_output", problem.code
             except (ValueError, OSError, RecursionError):
                 run.muted, code = True, "setup_failed"
-        elif final and not run.unsafe and unsafe_folder(run.events.directory):
-            run.unsafe, code = True, "unsafe_output"  # Another problem had already stopped the reading.
+        elif not run.unsafe:
+            try:  # Another problem has stopped the reading, but a login must still be noticed.
+                run.events.check_artifacts(final=final, logs=True)
+            except LogProblem as problem:
+                run.unsafe, code = True, problem.code
         if run.unsafe:
             self.database.hold_exports(db, run.fight_id)  # Every time, in case an earlier save was undone.
         return code

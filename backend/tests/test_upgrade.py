@@ -100,6 +100,15 @@ def test_an_imported_leak_holds_exports_and_an_upgrade_carries_the_hold_along(in
     assert ("f_leaky", None) in {(row[0], row[2]) for row in contents(database.path)["export_holds"]}
 
 
+def test_a_recording_with_a_log_that_is_too_large_to_check_is_unsafe(tmp_path, monkeypatch):
+    from thunderdome import publication
+    folder = tmp_path / "large"
+    shutil.copytree(EXAMPLES / "run-standin", folder)
+    monkeypatch.setattr(publication, "MAX_LOG", 100_000)
+    (folder / "events-a.jsonl").write_text("{}\n" * 40_000)
+    assert RecordedRun(folder).run("f_large")[0]["no_contest_code"] == "unsafe_output"
+
+
 def test_unwritten_journal_entries_are_kept(installed):
     tmp_path, database, link = installed
     # As a server leaves it that was killed: the last changes are only in the journal.

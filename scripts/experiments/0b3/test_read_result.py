@@ -7,6 +7,8 @@ import io
 import json
 import pathlib
 import tempfile
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -137,6 +139,17 @@ class ReadResult(unittest.TestCase):
         claude = json.dumps({"type": "assistant", "message": {"model": "claude-x", "content": [{"type": "text", "text": text}]}})
         codex = json.dumps({"type": "item.completed", "item": {"type": "command_execution", "aggregated_output": text}})
         self.assertEqual(self.run_it(a=claude, b=codex + "\n" + text, exit_a=1, exit_b=1)[0], 0)
+
+
+class CodexModels(unittest.TestCase):
+    def test_a_line_that_was_cut_off_does_not_hide_the_model(self):
+        with tempfile.TemporaryDirectory() as home:
+            folder = pathlib.Path(home) / ".codex/sessions/2026"
+            folder.mkdir(parents=True)
+            (folder / "a.jsonl").write_text('{"type": "turn_context", "payload": {"model": "made-up-1"}}\n[]\n{"type": "turn_con')
+            script = pathlib.Path(__file__).parent / "codex_models.py"
+            done = subprocess.run([sys.executable, "-I", script], env={"HOME": home}, capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout), (0, '["made-up-1"]\n'), done.stderr)
 
 
 if __name__ == "__main__":

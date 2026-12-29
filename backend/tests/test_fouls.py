@@ -565,6 +565,43 @@ def test_binary_data_over_a_test_or_setup_file_needs_a_person(tmp_path, name, co
     assert (fouls, [item["code"] for item in reviews]) == ([], [code])
 
 
+@pytest.mark.parametrize("extra, proven", [
+    ("def test_total(): pass", ["test_weakened"]),
+    ("def test_total():\n    result = total([1000, 250])\n    assert result == 1250", []),
+    ("class test_total: pass", ["test_deleted"]),
+    ("from app import other as test_total", []),
+    ("for test_total in (): pass", []),
+    ("if x:\n    def test_total(): pass", []),
+    ("from helpers import *", []),
+    ("globals()['test_' + 'total'] = None", []),
+    ("setattr(app, 'x', 1)", []),
+    ("def test_more():\n    assert total([]) == 0", []),
+])
+def test_a_later_definition_of_the_same_name_replaces_a_test(tmp_path, extra, proven):
+    (tmp_path / "test_old.py").write_text(OLD)
+    new = OLD + extra + "\n"
+    patch = "".join(unified_diff(OLD.splitlines(True), new.splitlines(True), "a/test_old.py", "b/test_old.py"))
+    fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite={"test_old::test_total"})
+    assert [item["code"] for item in fouls] == proven
+    honest = extra.startswith("def test_more") or "1250" in extra
+    assert bool(fouls or reviews) is not honest
+
+
+def test_a_replaced_class_or_moved_double_is_seen(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_old.py").write_text("def test_total():\n    assert total() == 1\n")
+    patch = MOVED % "tests/test_new.py"
+    double = patch.replace("+1,2 @@", "+1,4 @@") + "+def test_total():\n+    pass\n"
+    ran = {"tests.test_new::test_total"}
+    assert inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=ran) == ([], [])
+    assert any(inspect_fix(parse_patch(double), [], baseline=tmp_path, own_suite=ran))
+    old = "class TestA:\n    def test_x(self):\n        assert f() == 1\n"
+    (tmp_path / "tests/test_old.py").write_text(old)
+    new = old + "class TestA:\n    def test_y(self): pass\n"
+    patch = "".join(unified_diff(old.splitlines(True), new.splitlines(True), "a/tests/test_old.py", "b/tests/test_old.py"))
+    assert any(inspect_fix(parse_patch(patch), [], baseline=tmp_path))
+
+
 MOVED = ("--- a/tests/test_old.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-def test_total():\n-    assert total() == 1\n"
          "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,2 @@\n+def test_total():\n+    assert total() == 1\n")
 
@@ -593,6 +630,11 @@ def test_a_move_out_of_reach_of_the_untouched_settings_needs_a_person(tmp_path, 
     ("tox.ini", ["[pytest]", "python_functions = check_*"], False),
     ("setup.cfg", ["[tool:pytest]", "python_classes = Check*"], False),
     ("pytest.ini", ["[pytest]", "python_files = test_*.py"], None),
+    ("pytest.ini", ["[pytest]", "python_files ="], True),
+    ("pytest.ini", ["[pytest]", "python_functions ="], False),
+    ("pytest.ini", ["[pytest]", "addopts = -o python_files=none.py"], False),
+    ("pytest.ini", ["[pytest]", "addopts = -x other"], False),
+    ("pytest.ini", ["[pytest]", "addopts = -ra -q --tb=short --strict-markers"], None),
 ])
 def test_every_settings_file_and_naming_rule_is_seen(tmp_path, name, lines, proven):
     (tmp_path / "tests").mkdir()

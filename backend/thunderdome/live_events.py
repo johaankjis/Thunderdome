@@ -1,13 +1,15 @@
+from itertools import count
+
 from .grades import inventory
 from .live_results import unsafe_reason
 from .log_events import ToolLog, integer, json_object, merge_corners, object_value
-from .publication import MAX_ARTIFACT, OVERLAP, has_credential
+from .publication import MAX_LOG, OVERLAP, has_credential
 from .runners import (
     EXPERIMENT, SCANNED, private_session_ids, private_test_names, public_step, read_json, start_ms,
 )
 
 TICK_BYTES = 128 * 1024
-LOG_BYTES = 4 * MAX_ARTIFACT  # More than this is not checked, so it counts as unsafe.
+TICK_READS = 16  # Read no more than this at once, so that a huge log cannot stop the server.
 
 
 class LogProblem(Exception):
@@ -36,7 +38,7 @@ class Tail:
         self.offset += len(chunk)
         if chunk:
             self.window = self.window[-OVERLAP:] + chunk
-            if self.offset > LOG_BYTES or has_credential(self.window):
+            if self.offset > MAX_LOG or has_credential(self.window):
                 raise LogProblem("unsafe_output")
         more = len(chunk) == TICK_BYTES
         lines = []
@@ -58,6 +60,7 @@ class LiveEvents:
         self.limit_ms = limit_ms
         self.tails = {key: Tail(directory / f"events-{key}.jsonl") for key in ("a", "b")}
         self.artifacts = {}
+        self.behind = False
         self.parsers = {key: ToolLog(key) for key in self.tails}
         self.steps = {key: [] for key in self.tails}
         self.published = dict.fromkeys(self.tails, 0)
@@ -66,9 +69,9 @@ class LiveEvents:
         self.starts = {}
 
     def refresh(self, *, final=False):
-        """Read all that is there, so that nothing is published while a login further on is still unread."""
+        """Read what is new. While it is behind, publish nothing, because a login further on is still unread."""
         for key, tail in self.tails.items():
-            while True:
+            for reads in count(1):
                 more, lines = tail.read(final=final)
                 for line in lines:
                     if item := json_object(line.decode("utf-8", errors="replace")):
@@ -77,6 +80,9 @@ class LiveEvents:
                             raise LogProblem("other")
                         self.parsers[key].push(item)
                 if not more:
+                    break
+                if reads >= TICK_READS and not final:
+                    self.behind = True
                     break
 
     def timings(self, *, final=False):
@@ -117,22 +123,30 @@ class LiveEvents:
             for key in self.steps
         ))
 
-    def check_artifacts(self):
-        """Raise if anything in the run folder looks like a login. Call it before publishing, every time."""
+    def check_artifacts(self, *, final=False, logs=False):
+        """Raise if anything in the run folder looks like a login. Call it before publishing, every time.
+
+        logs says to check the event logs too, once refresh() no longer reads them.
+        """
+        self.behind = False
         try:
             result = read_json(self.directory / "result.json", max_bytes=65536)
             if unsafe_reason(result):
                 raise LogProblem("unsafe_output")
             for pattern in SCANNED:
-                if pattern.startswith("events-"):
+                if pattern.startswith("events-") and not logs:
                     continue  # refresh() reads those.
                 for path in self.directory.glob(pattern):
                     size = path.lstat().st_size
                     known, tail = self.artifacts.get(path, (None, None))
                     if tail is None or size < known or pattern == "result.json" and size != known:
                         tail = Artifact(path)  # New, or written again from the start.
-                    while tail.read():
-                        pass
+                    for reads in count(1):
+                        if not tail.read():
+                            break
+                        if reads >= TICK_READS and not final:
+                            self.behind = True
+                            break
                     self.artifacts[path] = (tail.offset, tail)
         except (OSError, ValueError):
             raise LogProblem("unsafe_output") from None  # What cannot be checked is not safe.
@@ -154,6 +168,6 @@ class Artifact:
             chunk = source.read(TICK_BYTES)
         self.offset += len(chunk)
         self.window = self.window[-OVERLAP:] + chunk
-        if chunk and (self.offset > LOG_BYTES or has_credential(self.window)):
+        if chunk and (self.offset > MAX_LOG or has_credential(self.window)):
             raise LogProblem("unsafe_output")
         return len(chunk) == TICK_BYTES

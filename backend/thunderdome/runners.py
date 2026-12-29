@@ -9,7 +9,7 @@ from .log_events import (
 )
 from .live_results import BUG_ID, REASONS, no_contest_code, unsafe_reason
 from .patches import applies_to_fixture, inspect_fix, line_counts, parse_patch
-from .publication import MAX_ARTIFACT, private_text, public_patch, safe_to_publish, scan
+from .publication import MAX_ARTIFACT, MAX_LOG, private_text, public_patch, safe_to_publish, scan
 from .scoring import SCORING_VERSION, decide
 from .storage import (
     ROOT, empty_corner, event, needs_review, no_contest_event, now, public_event, sample_corner, start_event,
@@ -174,7 +174,7 @@ class RecordedRun:
         private = private_test_names(hidden)
         if live is None:
             for key in TOOLS:
-                log = list(json_lines(read_text(self.directory / f"events-{key}.jsonl", max_bytes=4 * MAX_ARTIFACT) or ""))
+                log = list(json_lines(read_text(self.directory / f"events-{key}.jsonl", max_bytes=MAX_LOG) or ""))
                 logs[key] = log
                 for item in log:
                     private.update(private_session_ids(item))

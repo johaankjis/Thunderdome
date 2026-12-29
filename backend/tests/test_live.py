@@ -661,7 +661,9 @@ stopping = []
 signal.signal(signal.SIGTERM, lambda *_: stopping.append(1))
 while not stopping:  # The server has noticed that the log is broken, and reads no more.
     time.sleep(.01)
-(folder / "stderr-a.txt").write_text(secret)"""
+(folder / "stderr-a.txt").write_text(secret)
+while not (folder / "seen").exists():
+    time.sleep(.01)"""
     app = create_app(live_directory=live_env, live_command=fake_command(live_env.parent, UNSAFE % problem),
                      live_timing=LiveTiming(poll=0.02))
     with TestClient(app) as client:
@@ -669,10 +671,31 @@ while not stopping:  # The server has noticed that the log is broken, and reads 
         fight_id = start(client, url, contract)
         wait_for(lambda: len(client.get(url + "/events").json()["events"]) > 1, "the message before")
         (live_env / fight_id[2:] / "go").touch()
+        held = wait_for(lambda: client.get("/api/owner/exports", headers=AUTH).json()["held_by"] or None, "the hold")
+        assert held == [fight_id]  # While the cleaning still goes on.
+        (live_env / fight_id[2:] / "seen").touch()
         data = replay(client, url, contract)
         assert data["fight"]["no_contest_code"] == "unsafe_output"
         assert [item["type"] for item in data["events"]] == ["fight_start", "message", "no_contest"]
         assert client.get("/api/owner/exports", headers=AUTH).json()["held_by"] == [fight_id]
+
+
+def test_a_huge_log_is_read_in_steps_and_nothing_is_published_until_it_is_read(tmp_path, monkeypatch):
+    from thunderdome import live_events
+    monkeypatch.setattr(live_events, "TICK_BYTES", 100)
+    (tmp_path / "events-a.jsonl").write_text("{}\n" * 1500)
+    (tmp_path / "stderr-a.txt").write_text("word " * 500)
+    events = live_events.LiveEvents(tmp_path, "real", 600000)
+    seen = []
+    for _ in range(4):
+        events.check_artifacts()
+        events.refresh()
+        seen.append(events.behind)
+    assert seen == [True, True, False, False]
+    late = live_events.LiveEvents(tmp_path, "real", 600000)
+    late.check_artifacts(final=True)
+    late.refresh(final=True)
+    assert not late.behind and late.tails["a"].offset == 4500
 
 
 def test_a_login_far_into_a_burst_is_found_before_anything_is_published(live_env, contract, monkeypatch):
@@ -703,7 +726,7 @@ def test_a_very_long_line_is_read_like_any_other(tmp_path, monkeypatch):
             more, found = tail.read(final=final)
             lines += found
         assert [len(line) for line in lines] == [1, 1_000_000] + [1] * final and lines[-1] == (last or lines[1])
-    monkeypatch.setattr(live_events, "LOG_BYTES", 300_000)
+    monkeypatch.setattr(live_events, "MAX_LOG", 300_000)
     tail, more = Tail(log), True
     with pytest.raises(LogProblem) as problem:  # Too much to check, so it is not safe.
         while more:

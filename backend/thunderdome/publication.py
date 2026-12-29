@@ -9,6 +9,7 @@ free text from a fighter is never published, and a patch is withheld whenever th
 """
 import base64
 import binascii
+import os
 import re
 import sys
 import unicodedata
@@ -27,6 +28,7 @@ INVALID_REASONS = frozenset({"patch_does_not_apply", "no_test_report", "visible_
 MAX_COMMAND = 20_000
 MAX_PATCH = 256 * 1024
 MAX_ARTIFACT = 8 * 1024 * 1024
+MAX_LOG = 4 * MAX_ARTIFACT  # More than this is not checked, so it counts as unsafe.
 OVERLAP = 8 * 1024
 
 CREDENTIAL = re.compile(
@@ -212,6 +214,9 @@ def public_data(kind, data):
 
 
 def scan(paths):
+    """Whether any of the files looks unsafe. The caller handles a file that cannot be read."""
+    if any(os.stat(path).st_size > MAX_LOG for path in paths):
+        return True
     for path in paths:
         with open(path, "rb") as source:
             window = b""
