@@ -53,7 +53,9 @@
       }
     },
     "decision": null,
-    "no_contest_reason": "Sample Tool A reached its usage limit"
+    "no_contest_reason": "Sample Tool A reached its usage limit",
+    "stage": null,
+    "no_contest_code": "usage_limit"
   },
   "events": [
     {

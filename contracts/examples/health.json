@@ -1,5 +1,7 @@
 {
   "status": "ok",
   "live_fights_enabled": false,
-  "contract_version": 1
+  "live_mode": "off",
+  "active_fight_id": null,
+  "contract_version": 2
 }

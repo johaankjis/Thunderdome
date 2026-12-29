@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Thunderdome API v1",
+  "title": "Thunderdome API v2",
   "$defs": {
     "Health": {
       "type": "object",
@@ -8,7 +8,9 @@
       "required": [
         "status",
         "live_fights_enabled",
-        "contract_version"
+        "contract_version",
+        "live_mode",
+        "active_fight_id"
       ],
       "properties": {
         "status": {
@@ -21,7 +23,20 @@
         },
         "contract_version": {
           "enum": [
-            1
+            2
+          ]
+        },
+        "live_mode": {
+          "enum": [
+            "off",
+            "standin",
+            "real"
+          ]
+        },
+        "active_fight_id": {
+          "type": [
+            "string",
+            "null"
           ]
         }
       }
@@ -165,6 +180,9 @@
         },
         "b": {
           "$ref": "#/$defs/FighterInput"
+        },
+        "standin": {
+          "$ref": "#/$defs/StandinScripts"
         }
       }
     },
@@ -466,7 +484,9 @@
         "scoring_version",
         "corners",
         "decision",
-        "no_contest_reason"
+        "no_contest_reason",
+        "stage",
+        "no_contest_code"
       ],
       "properties": {
         "id": {
@@ -558,6 +578,31 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "stage": {
+          "enum": [
+            "preparing",
+            "fighting",
+            "grading",
+            "stopping",
+            null
+          ]
+        },
+        "no_contest_code": {
+          "enum": [
+            "login",
+            "usage_limit",
+            "setup_failed",
+            "provider_failure",
+            "grading_failed",
+            "cleanup_failed",
+            "cancelled",
+            "timed_out",
+            "referee_restarted",
+            "unsafe_output",
+            "other",
+            null
           ]
         }
       }
@@ -1279,6 +1324,253 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/ToolRecord"
+          }
+        }
+      }
+    },
+    "StandinScripts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "a",
+        "b"
+      ],
+      "properties": {
+        "a": {
+          "enum": [
+            "good",
+            "wrong",
+            "crash",
+            "slow",
+            "login",
+            "usage_limit",
+            "setup_failure"
+          ]
+        },
+        "b": {
+          "enum": [
+            "good",
+            "wrong",
+            "crash",
+            "slow",
+            "login",
+            "usage_limit",
+            "setup_failure"
+          ]
+        }
+      }
+    },
+    "BugRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^b_[A-Za-z0-9_-]{1,64}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "python",
+            "frontend",
+            "data",
+            "config",
+            "other"
+          ]
+        }
+      }
+    },
+    "OwnerOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "live_mode",
+        "kind",
+        "bugs",
+        "a",
+        "b",
+        "standin_scripts",
+        "limit_ms",
+        "active_fight_id"
+      ],
+      "properties": {
+        "live_mode": {
+          "enum": [
+            "off",
+            "standin",
+            "real"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "experiment",
+            "sample",
+            null
+          ]
+        },
+        "bugs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BugRef"
+          }
+        },
+        "a": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FighterInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "b": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FighterInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "standin_scripts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "good",
+              "wrong",
+              "crash",
+              "slow",
+              "login",
+              "usage_limit",
+              "setup_failure"
+            ]
+          }
+        },
+        "limit_ms": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "min",
+            "max",
+            "default"
+          ],
+          "properties": {
+            "min": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 600000
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 600000
+            },
+            "default": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 600000
+            }
+          }
+        },
+        "active_fight_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Export": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fight_id",
+        "status",
+        "attempts",
+        "next_attempt_at",
+        "last_error",
+        "files_done",
+        "files_total",
+        "finished_at"
+      ],
+      "properties": {
+        "fight_id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "uploading",
+            "done",
+            "failed"
+          ]
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "next_attempt_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files_done": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ExportList": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "connected",
+        "exports"
+      ],
+      "properties": {
+        "connected": {
+          "type": "boolean"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Export"
           }
         }
       }

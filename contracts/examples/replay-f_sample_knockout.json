@@ -84,7 +84,9 @@
       "reason_code": "only_valid_fix",
       "reason": "Only B's fix works."
     },
-    "no_contest_reason": null
+    "no_contest_reason": null,
+    "stage": null,
+    "no_contest_code": null
   },
   "events": [
     {

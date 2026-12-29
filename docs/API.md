@@ -1,6 +1,6 @@
 # API contract
 
-**Version 1. Frozen for Milestone 1.** The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
+**Version 2. Frozen for Milestone 1.1.** Version 2 adds live fights, cancelling and exports. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
 
 `contracts/api.schema.json` is the exact shape of every response. The backend must test its real responses against it, and the frontend must match it. `contracts/examples/` holds sample responses.
 
@@ -44,12 +44,77 @@ Send `Authorization: Bearer <token>`. The server reads the token from `TD_OWNER_
 
 | Method and path | Body | Returns |
 | --- | --- | --- |
+| `GET /api/owner/options` | | `OwnerOptions`: what this server can start. Also how the page checks a token |
 | `POST /api/bugs` | `BugInput` | `201`, `Bug` |
 | `POST /api/fights` | `FightInput` | `201`, `Fight` with status `pending` |
-| `POST /api/fights/{id}/start` | none | `202`, `Fight`. **`409 live_fights_disabled` unless the server was started with live fights on**, which is off by default |
-| `POST /api/fights/{id}/no-contest` | `{"reason": "..."}` | `200`, `Fight`. `409 already_over` if it has ended |
+| `POST /api/fights/{id}/start` | none | `202`, `Fight` with `stage: preparing`. See Live fights for the errors |
+| `POST /api/fights/{id}/cancel` | none | `202`, `Fight` with `stage: stopping`. `409 not_active` unless this fight is the active one. Asking twice is fine |
+| `POST /api/fights/{id}/no-contest` | `{"reason": "..."}` | `200`, `Fight`. `409 already_over` if it has ended, `409 fight_active` if it is the active one: cancel it instead |
+| `GET /api/owner/exports` | | `ExportList`, newest first |
+| `POST /api/owner/exports/{fight_id}/retry` | none | `202`, `Export`, queued again now. `409 export_done` if it already finished |
 
 Recorded runs are imported with a command on the server, never through the API.
+
+## Live fights
+
+One server runs at most one fight at a time. The database enforces it, not only the process.
+
+**Modes.** `TD_LIVE_FIGHTS` picks one when the server starts. Any other value means `off`.
+
+| `TD_LIVE_FIGHTS` | Runs | Fight `kind` |
+| --- | --- | --- |
+| unset | Nothing | |
+| `standin` | A local controller with scripted stand-ins. No Sprites, AI, network or logins | `sample` |
+| `real` | `scripts/experiments/0b3/run-fight.sh` on the two fighters | `experiment` |
+
+The public website always runs with live fights off. Only a server on Johaan's machine may turn them on.
+
+**Starting.** In this order: `404 not_found`, `409 live_fights_disabled`, `409 not_pending`, `409 rules_not_approved` for `official`, `409 wrong_mode` when the kind, tools, bug or time limit do not fit the mode, `409 fight_in_progress`. A real fight must have `limit_ms` 600000 and the tools `claude` and `codex`. `standin` in `FightInput` picks the scripts and is only allowed for `sample`; the default is `good` against `wrong`.
+
+**Stage.** `stage` says what an active fight is doing. It is `null` when nothing is running for it.
+
+| `stage` | `status` | Meaning |
+| --- | --- | --- |
+| `preparing` | `pending` | Restoring and checking the fighters. The bell has not rung |
+| `fighting` | `running` | The tools are working |
+| `grading` | `grading` | Collecting fixes, running tests, cleaning up |
+| `stopping` | any of these | Cancel was asked for. The fighters are being cleaned |
+
+**How the server drives a controller.** The server starts the controller as a separate process group with a clean environment, never with `TD_OWNER_TOKEN`. They share only a run folder, and both controllers follow the same rules:
+
+- `TD_RUN_ID` names the run folder, and the fight ID is `f_` plus that name. The controller creates the folder and must refuse one that exists
+- `stage` holds one word: `preparing`, `fighting` or `grading`. It is replaced in one step, never half written
+- `start-a.json` and `start-b.json`, `{"start_ms": ...}`, appear when each tool starts. `events-a.jsonl` and `events-b.jsonl` grow during the fight. The other files are the ones a recorded run has
+- `SIGTERM` asks it to stop. It cleans both fighters before it exits, which can take two minutes
+- Exit status: 0 graded, 3 no contest, 4 another controller is running, anything else is a failure of our setup
+
+**Live events.** The server reads the event files as they grow and publishes each event once, through the same parser and cleaning as a recorded run. A step is published only when it will not change any more. A raw line that contains token-like text is never published, and the fight becomes a no contest. When the fight ends, the stored events are the whole record: a replay shows exactly what was streamed plus what came after.
+
+**Stopping.** The fight ends only after the controller has exited, so both fighters are clean. A controller that ignores `SIGTERM` for 180 seconds is killed, and the code is `cleanup_failed`. The same happens when a fight outlives its time limit plus 15 minutes, with the code `timed_out`. If the server stops, it stops the controller first. If the server crashed, the next start ends the fight as `referee_restarted`, stops a controller that is still alive, and allows no new fight until it is gone.
+
+**No contest codes**
+
+| `no_contest_code` | When |
+| --- | --- |
+| `login` | A tool's login was rejected or expired |
+| `usage_limit` | A tool reached its plan's limit |
+| `provider_failure` | The tool or its provider broke without giving an answer |
+| `setup_failed` | Preparing the fighters failed, or another controller was running |
+| `grading_failed` | A fix could not be collected, or grading did not finish |
+| `cleanup_failed` | The fighters may not be clean. Check them by hand |
+| `unsafe_output` | Token-like text appeared in the output |
+| `cancelled` | Johaan stopped it, before or during the fight |
+| `timed_out` | The controller took far too long. A tool that runs out of time is not this: its fix is still graded |
+| `referee_restarted` | The server restarted during the fight |
+| `other` | Anything else, and every older record |
+
+A tool that crashes or times out by its own fault still gets graded and can lose. Only the tool's own error events decide between the two, never text a model wrote.
+
+## Exports
+
+Each finished genuine fight (`official` or `experiment`) is saved to Box as one folder, `fight-<id>`. Sample fights and no contests are not exported. The files come from the same cleaned record that `/replay` returns: `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl`, `decision.json` and `manifest.json`, which lists the size and SHA-256 of the others and says which kind of fight it was.
+
+The queue is in SQLite, so it survives restarts. An upload that fails is tried again later and never changes a result. Uploading a file that is already there with the same contents counts as done. `connected` is false until the server is given the connector's address, and until then fights only wait in the queue.
 
 ## Status
 
@@ -58,7 +123,7 @@ pending -> running -> grading -> finished
    any of the first three     -> no_contest
 ```
 
-`finished` and `no_contest` never change again. If the server restarts while a fight is `running` or `grading`, it becomes `no_contest` with the reason `The referee restarted during the fight`.
+`finished` and `no_contest` never change again. If the server restarts while a fight is active, it becomes `no_contest` with the reason `The referee restarted during the fight`.
 
 ## Corners
 
@@ -76,7 +141,7 @@ pending -> running -> grading -> finished
 | `no_winner` | `null` | `no_valid_fix` |
 | `unscored` | `null` | `experiment` |
 
-A no contest has no decision. It has a `no_contest_reason`.
+A no contest has no decision. It has a `no_contest_reason` and a `no_contest_code`.
 
 `reason` is one plain sentence written by code, such as `Both fixes work. A scored 90.0 and B scored 80.0.`
 

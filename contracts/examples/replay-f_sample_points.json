@@ -90,7 +90,9 @@
       "reason_code": "higher_score",
       "reason": "Both fixes work. A scored 90.0 and B scored 80.0."
     },
-    "no_contest_reason": null
+    "no_contest_reason": null,
+    "stage": null,
+    "no_contest_code": null
   },
   "events": [
     {

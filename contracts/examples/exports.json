@@ -1,0 +1,15 @@
+{
+  "connected": false,
+  "exports": [
+    {
+      "fight_id": "f_example",
+      "status": "queued",
+      "attempts": 0,
+      "next_attempt_at": null,
+      "last_error": null,
+      "files_done": 0,
+      "files_total": 7,
+      "finished_at": null
+    }
+  ]
+}

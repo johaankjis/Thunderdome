@@ -91,7 +91,9 @@
         "reason_code": "higher_score",
         "reason": "Both fixes work. A scored 90.0 and B scored 80.0."
       },
-      "no_contest_reason": null
+      "no_contest_reason": null,
+      "stage": null,
+      "no_contest_code": null
     },
     {
       "id": "f_sample_knockout",
@@ -178,7 +180,9 @@
         "reason_code": "only_valid_fix",
         "reason": "Only B's fix works."
       },
-      "no_contest_reason": null
+      "no_contest_reason": null,
+      "stage": null,
+      "no_contest_code": null
     },
     {
       "id": "f_sample_no_contest",
@@ -234,7 +238,9 @@
         }
       },
       "decision": null,
-      "no_contest_reason": "Sample Tool A reached its usage limit"
+      "no_contest_reason": "Sample Tool A reached its usage limit",
+      "stage": null,
+      "no_contest_code": "usage_limit"
     }
   ]
 }

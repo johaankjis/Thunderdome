@@ -1,0 +1,34 @@
+{
+  "live_mode": "standin",
+  "kind": "sample",
+  "bugs": [
+    {
+      "id": "b_tabsplit",
+      "title": "Splitting a bill loses money",
+      "type": "python"
+    }
+  ],
+  "a": {
+    "tool": "sample-a",
+    "tool_name": "Sample Tool A"
+  },
+  "b": {
+    "tool": "sample-b",
+    "tool_name": "Sample Tool B"
+  },
+  "standin_scripts": [
+    "good",
+    "wrong",
+    "crash",
+    "slow",
+    "login",
+    "usage_limit",
+    "setup_failure"
+  ],
+  "limit_ms": {
+    "min": 5000,
+    "max": 600000,
+    "default": 60000
+  },
+  "active_fight_id": null
+}
