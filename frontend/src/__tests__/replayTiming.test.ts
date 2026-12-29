@@ -1,0 +1,256 @@
+import { describe, expect, it } from 'vitest';
+import replayKnockoutJson from '../../../contracts/examples/replay-f_sample_knockout.json';
+import replayNoContestJson from '../../../contracts/examples/replay-f_sample_no_contest.json';
+import replayPointsJson from '../../../contracts/examples/replay-f_sample_points.json';
+import {
+  advanceClock,
+  buildReplayTimeline,
+  clampReplayTime,
+  getCornerClockMs,
+  getFightClockMs,
+  getVisibleEvents,
+  isDecisionRevealed,
+} from '../lib/replayTiming';
+import type { Fight, FightEvent, Replay } from '../types/api';
+
+const replayPoints = replayPointsJson as unknown as Replay;
+const replayKnockout = replayKnockoutJson as unknown as Replay;
+const replayNoContest = replayNoContestJson as unknown as Replay;
+
+function makeBaseFight(overrides: Partial<Fight> = {}): Fight {
+  return {
+    ...replayPoints.fight,
+    corners: {
+      a: { ...replayPoints.fight.corners.a },
+      b: { ...replayPoints.fight.corners.b },
+    },
+    ...overrides,
+  };
+}
+
+describe('replayTiming', () => {
+  it('handles mixed timed and null-time corners (replay-f_sample_points)', () => {
+    const timeline = buildReplayTimeline(replayPoints.fight, replayPoints.events);
+
+    expect(timeline.cornerHasEstimatedTimes.a).toBe(false);
+    expect(timeline.cornerHasEstimatedTimes.b).toBe(true);
+    expect(timeline.actionEndMs).toBe(200000);
+    expect(timeline.decisionAtMs).toBeGreaterThan(timeline.actionEndMs);
+
+    // Corner B has 4 null-time events before finished at 200000 -> spaced evenly at 40s, 80s, 120s, 160s.
+    const cornerB = timeline.scheduled.filter(
+      (item) => item.event.corner === 'b' && item.phase === 'fight',
+    );
+    expect(cornerB.map((item) => item.displayMs)).toEqual([
+      40000, 80000, 120000, 160000, 200000,
+    ]);
+    expect(cornerB.slice(0, 4).every((item) => item.estimated)).toBe(true);
+    expect(cornerB[4]?.estimated).toBe(false);
+
+    // Corner A keeps exact recorded timestamps.
+    const cornerA = timeline.scheduled.filter(
+      (item) => item.event.corner === 'a' && item.phase === 'fight',
+    );
+    expect(cornerA.map((item) => item.displayMs)).toEqual([
+      4000, 21000, 70000, 112000, 120000,
+    ]);
+    expect(cornerA.every((item) => !item.estimated)).toBe(true);
+  });
+
+  it('does not mark corners as estimated when only post-fight grade events have null t_ms', () => {
+    const timeline = buildReplayTimeline(replayKnockout.fight, replayKnockout.events);
+
+    expect(timeline.cornerHasEstimatedTimes.a).toBe(false);
+    expect(timeline.cornerHasEstimatedTimes.b).toBe(false);
+    expect(timeline.actionEndMs).toBe(140000);
+    expect(timeline.decisionAtMs).toBeGreaterThan(140000);
+  });
+
+  it('handles all-null events for a corner up to corner time_ms and when time_ms is null', () => {
+    const fight = makeBaseFight({
+      limit_ms: 90000,
+      corners: {
+        a: { ...replayPoints.fight.corners.a, time_ms: 60000 },
+        b: { ...replayPoints.fight.corners.b, time_ms: null },
+      },
+    });
+    const events: FightEvent[] = [
+      {
+        id: 1,
+        fight_id: fight.id,
+        corner: null,
+        t_ms: 0,
+        type: 'fight_start',
+        text: 'Bell rings',
+        data: { limit_ms: 90000 },
+      },
+      {
+        id: 2,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: null,
+        type: 'message',
+        text: 'A step 1',
+        data: { message: 'A step 1' },
+      },
+      {
+        id: 3,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: null,
+        type: 'file_edit',
+        text: 'A step 2',
+        data: { paths: ['app.py'] },
+      },
+      {
+        id: 4,
+        fight_id: fight.id,
+        corner: 'b',
+        t_ms: null,
+        type: 'message',
+        text: 'B step 1',
+        data: { message: 'B step 1' },
+      },
+      {
+        id: 5,
+        fight_id: fight.id,
+        corner: 'b',
+        t_ms: null,
+        type: 'file_edit',
+        text: 'B step 2',
+        data: { paths: ['app.py'] },
+      },
+    ];
+
+    const timeline = buildReplayTimeline(fight, events);
+    expect(timeline.cornerHasEstimatedTimes.a).toBe(true);
+    expect(timeline.cornerHasEstimatedTimes.b).toBe(true);
+
+    const aTimes = timeline.scheduled
+      .filter((s) => s.event.corner === 'a')
+      .map((s) => s.displayMs);
+    const bTimes = timeline.scheduled
+      .filter((s) => s.event.corner === 'b')
+      .map((s) => s.displayMs);
+
+    // Corner A spaced evenly inside 0..60000 -> 20000, 40000
+    expect(aTimes).toEqual([20000, 40000]);
+    // Corner B has null time_ms so falls back to other corner's time_ms (60000) -> 20000, 40000
+    expect(bTimes).toEqual([20000, 40000]);
+  });
+
+  it('interpolates mixed null events between known anchors within one corner', () => {
+    const fight = makeBaseFight({
+      corners: {
+        a: { ...replayPoints.fight.corners.a, time_ms: 100000 },
+        b: { ...replayPoints.fight.corners.b, time_ms: 100000 },
+      },
+    });
+    const events: FightEvent[] = [
+      {
+        id: 1,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: null,
+        type: 'message',
+        text: 'Early null',
+        data: { message: 'Early null' },
+      },
+      {
+        id: 2,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: 20000,
+        type: 'file_read',
+        text: 'Read at 20s',
+        data: { action: 'read', path: 'x.py' },
+      },
+      {
+        id: 3,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: null,
+        type: 'file_edit',
+        text: 'Middle null 1',
+        data: { paths: ['x.py'] },
+      },
+      {
+        id: 4,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: null,
+        type: 'command',
+        text: 'Middle null 2',
+        data: { command: 'pytest', exit_code: 0 },
+      },
+      {
+        id: 5,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: 80000,
+        type: 'test_run',
+        text: 'Tests at 80s',
+        data: { passed: 5, failed: 0 },
+      },
+      {
+        id: 6,
+        fight_id: fight.id,
+        corner: 'a',
+        t_ms: null,
+        type: 'finished',
+        text: 'Finished',
+        data: { time_ms: 100000, exit_code: 0 },
+      },
+    ];
+
+    const timeline = buildReplayTimeline(fight, events);
+    expect(timeline.cornerHasEstimatedTimes.a).toBe(true);
+    expect(timeline.cornerHasEstimatedTimes.b).toBe(false);
+    expect(timeline.scheduled.map((s) => s.displayMs)).toEqual([
+      10000, 20000, 40000, 60000, 80000, 100000,
+    ]);
+  });
+
+  it('handles one-corner no_contest replay cleanly', () => {
+    const timeline = buildReplayTimeline(replayNoContest.fight, replayNoContest.events);
+
+    expect(timeline.cornerHasEstimatedTimes.a).toBe(false);
+    expect(timeline.cornerHasEstimatedTimes.b).toBe(false);
+    expect(timeline.actionEndMs).toBe(2100);
+    expect(timeline.decisionAtMs).toBeGreaterThan(2100);
+    expect(isDecisionRevealed(timeline, 2100)).toBe(false);
+    expect(isDecisionRevealed(timeline, timeline.decisionAtMs)).toBe(true);
+  });
+
+  it('hides decision before decisionAtMs and reveals it at decisionAtMs', () => {
+    const timeline = buildReplayTimeline(replayPoints.fight, replayPoints.events);
+
+    expect(isDecisionRevealed(timeline, 0)).toBe(false);
+    expect(isDecisionRevealed(timeline, timeline.actionEndMs)).toBe(false);
+    expect(isDecisionRevealed(timeline, timeline.decisionAtMs - 1)).toBe(false);
+    expect(isDecisionRevealed(timeline, timeline.decisionAtMs)).toBe(true);
+
+    const beforeDecision = getVisibleEvents(timeline, timeline.decisionAtMs - 1);
+    expect(beforeDecision.some((item) => item.event.type === 'decision')).toBe(false);
+
+    const atDecision = getVisibleEvents(timeline, timeline.decisionAtMs);
+    expect(atDecision.some((item) => item.event.type === 'decision')).toBe(true);
+  });
+
+  it('advances clock accurately at 1x, 4x, and 16x and freezes corner clocks when finished', () => {
+    const timeline = buildReplayTimeline(replayPoints.fight, replayPoints.events);
+
+    expect(advanceClock(0, 1000, 1, 50000)).toEqual({ nextMs: 1000, reachedEnd: false });
+    expect(advanceClock(0, 1000, 4, 50000)).toEqual({ nextMs: 4000, reachedEnd: false });
+    expect(advanceClock(0, 1000, 16, 50000)).toEqual({ nextMs: 16000, reachedEnd: false });
+    expect(advanceClock(45000, 1000, 16, 50000)).toEqual({ nextMs: 50000, reachedEnd: true });
+    expect(clampReplayTime(-50, 50000)).toBe(0);
+    expect(clampReplayTime(999999, 50000)).toBe(50000);
+
+    // Corner A finished at 120000 while Corner B ran to 200000.
+    expect(getCornerClockMs(timeline, replayPoints.fight, 'a', 150000)).toBe(120000);
+    expect(getCornerClockMs(timeline, replayPoints.fight, 'b', 150000)).toBe(150000);
+    // Fight clock caps at actionEndMs during grading/decision phase.
+    expect(getFightClockMs(timeline, timeline.decisionAtMs)).toBe(200000);
+  });
+});
