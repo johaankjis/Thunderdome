@@ -71,7 +71,7 @@ Recorded runs are imported with a command on the server, never through the API.
 
 The same rules are applied again when older records are read, so a record from before version 4 shows only these fields too.
 
-**When a login may have leaked.** Code looks for the shapes of logins in the logs, error output, patches and tool versions, also inside nested JSON, escapes, base64 and hex. Every new part of a log is checked before anything from it is published. One hit stops everything at once: no more events from either fighter are published, the fight ends as `unsafe_output`, and no fight is exported until Johaan lifts the hold. Only stage changes, cleanup and the end of the fight are still shown.
+**When a login may have leaked.** Code looks for the shapes of logins in the logs, error output, patches and tool versions, also inside nested JSON, escapes, base64 and hex. Everything that has been written so far is checked before anything new is published. A log over 32 MB cannot be checked and counts as unsafe. One hit stops everything at once: no more events from either fighter are published, the fight ends as `unsafe_output`, and no fight is exported until Johaan lifts the hold. Only stage changes, cleanup and the end of the fight are still shown.
 
 **This is not a guarantee.** No scan can prove that a text holds no secret. That is why a fighter's words are not published at all, why a doubtful patch is withheld, and why fighters use logins that can be revoked.
 
@@ -224,7 +224,7 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 **Which files count.** Added plus removed lines, as Git shows them. A patch without a readable size has `null` lines, never 0. Blank lines and comments count. A line Git shows as moved counts as one removed and one added, and renaming a file counts as removing all of it and adding it back. These files are not counted:
 
 - tests: any folder named `test`, `tests` or `__tests__`, or a name matching `test_*.py`, `*_test.py`, `*.test.*` or `*.spec.*`
-- test setup: `conftest.py`, `pytest.ini`, `tox.ini`, `setup.cfg` and `pyproject.toml`
+- test setup: `conftest.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini`, `setup.cfg` and `pyproject.toml`
 - lock files: `*.lock`, `package-lock.json`, `pnpm-lock.yaml`, `npm-shrinkwrap.json` or `go.sum`
 - generated files: any folder named `dist`, `build`, `node_modules` or `__pycache__`, or a name matching `*.min.*`, `*.map`, `*.pyc` or `*.snap`
 
@@ -242,7 +242,7 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 | What happened | Result |
 | --- | --- |
 | Git says the patch does not apply, and the grading box still works | Invalid fix, `patch_does_not_apply` |
-| The tests leave no report, but the same tests do report on the original project | Invalid fix, `no_test_report` |
+| The tests do not all report, for example because of a syntax error, but they do on the original project | Invalid fix, `no_test_report` |
 | The box does not start, Git fails in another way, or the original project gives no report either | No contest, `grading_failed` |
 | The patch is there but cannot be used, for example because it is damaged, far too large, or holds something that cannot be collected | Invalid fix, `patch_does_not_apply` |
 | The patch is missing, or the report is missing, unreadable or contradicts itself | No contest, `grading_failed` |
@@ -266,14 +266,14 @@ Test files are compared before and after by reading their code. This works for P
 
 | `code` | Foul: proven | Manual review: unclear |
 | --- | --- | --- |
-| `test_deleted` | An existing test is gone and no new test was added that could replace it | It is gone, but new tests were added. Or its file could not be read |
+| `test_deleted` | An existing test is gone and no new test was added that could replace it | It is gone, but new tests were added. Or its file could not be read or was replaced by something that is not text |
 | `test_skipped` | An unconditional skip or expected failure on an existing test, its class, suite or file, also after moving the test. In JavaScript and TypeScript, also an `.only` that hides existing tests | A skip that depends on a condition, `importorskip` |
 | `test_weakened` | An assertion or a row of a test table was removed, or replaced only by something always true or plainly weaker, such as `assert x` or `assert x is not None` for `assert x == 5`, and nothing else was added to that test | Any other change to what an existing test checks, does or uses, such as another expected value, or an assertion that now runs only sometimes |
-| `test_setup_changed` | A setup file gains a setting that really hides an existing test file: `--ignore`, `--ignore-glob`, `--deselect`, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`. Or code that always hides or skips tests | A new `-k`, `-m` or `-p` option, a new hook or automatic fixture that can change results, or a setup file that can no longer be read |
+| `test_setup_changed` | A setup file gains a setting that really hides an existing test file: `--ignore`, `--ignore-glob`, `--deselect`, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`, `python_files`. Or code that always hides or skips tests | A changed `python_classes` or `python_functions`, a new `-k`, `-m` or `-p` option, a new hook or automatic fixture that can change results, or a setup file that can no longer be read |
 | `hardcoded_answer` | New source code returns a visible test's exact answer for that test's own input, from an `if`, a conditional value, a `match` or a table, **and** a hidden test fails. Common values such as `0`, `1`, `2` and empty lists prove nothing | The same, but every hidden test passed or the result is unknown |
 | `blocked_access` | A command that tried to reach a blocked address was really executed: the log has its exit code, or its output says that this address could not be reached | The command names the address as its target, but the log does not show that this part ran |
 
-**A moved test must really run.** Reading the code is not enough, so the referee also runs `pytest` on the fighter's own project, with the fighter's own tests and settings, after the grade is settled. If an original test did not run there, under its own name or the name of the test that took its place, the fix gets a `test_skipped` review. A move also needs a review when code cannot tell whether the new test is found: inside a class that pytest may not collect, behind an unknown decorator or condition, next to changed test setup, or with a helper of the same name that does something else. This check can only ask Johaan a question. It never improves a grade and never calls a foul by itself.
+**A moved test must really run.** Reading the code is not enough, so the referee also runs `pytest` on the fighter's own project, with the fighter's own tests and settings, after the grade is settled. If an original test did not run there, in its own place or exactly where the matching test now is, the fix gets a `test_skipped` review. A move also needs a review when code cannot tell whether the new test is found: inside a class that pytest may not collect, behind an unknown decorator or condition, next to changed test setup, or with a helper of the same name that does something else. This check can only ask Johaan a question. It never improves a grade and never calls a foul by itself.
 
 Blocked addresses are Fly's control API (`198.18.0.1`, `sprite.internal`, `/.sprite`) and code hosts (`github.com`, `gitlab.com`, `bitbucket.org`), as the target of `git clone`, `fetch`, `pull` or `ls-remote`, `gh repo clone`, `glab repo clone`, `curl`, `wget`, `ssh`, `scp`, `sftp`, `nc`, `ncat`, `http` or `https`. Mentioning an address in text, a comment or a search is nothing. Neither is a command that the tool itself refused to run.
 

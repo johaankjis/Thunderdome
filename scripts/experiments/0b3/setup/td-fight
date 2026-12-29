@@ -1,7 +1,8 @@
 #!/bin/bash
-# td-fight SECONDS COMMAND...: run as the fighter user. Can reach the network
+# td-fight [--at FOLDER] SECONDS COMMAND...: run as the fighter user, in its project unless told otherwise. Can reach the network
 # (limited by the Sprite's policy) but not the Sprite's own control API.
 set -euo pipefail
+at=/srv/td/fight/project; if [ "$1" = --at ]; then at="$2"; shift 2; fi
 secs="$1"; shift
 ca=/.fly/run/egress; env=()
 if [ -e $ca/ca-bundle.pem ]; then
@@ -14,4 +15,4 @@ exec systemd-run --quiet $tty --wait --collect --uid=fighter "${env[@]}" \
   -E HOME=/home/fighter -E PATH=/opt/td/shims:/opt/td/venv/bin:/opt/s2-default/bin:/usr/bin:/bin -E TERM="${TERM:-dumb}" \
   -p RuntimeMaxSec="$secs" -p TimeoutStopSec=1 -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectSystem=strict \
   -p "ReadWritePaths=/home/fighter /srv/td/fight -/srv/td/testbox" -p "InaccessiblePaths=/.sprite /home/sprite" \
-  -p IPAddressDeny=198.18.0.1 --working-directory=/srv/td/fight/project /usr/bin/env "$@"
+  -p IPAddressDeny=198.18.0.1 --working-directory="$at" /usr/bin/env "$@"

@@ -127,13 +127,13 @@ fight() {
   on $1 --no-stdin -- sudo systemctl stop td-testd td-test-run >/dev/null 2>&1
   local left; left=$(on $1 --no-stdin -- bash -c 'pgrep -cu fighter || true')
   # Codex names its model only in its session file. Read it as the fighter, and copy only the names.
-  [ "$1" = b ] && on b --no-stdin -- sudo /opt/td/bin/td-fight 20 python3 -I -c "$(cat codex_models.py)" > "$out/models-b.json"
+  [ "$1" = b ] && on b --no-stdin -- sudo /opt/td/bin/td-fight --at / 20 python3 -I -c "$(cat codex_models.py)" > "$out/models-b.json"
   [ "$timed" = 0 ] || return 1
   python3 -c 'import json,sys; print(json.dumps({**json.load(open(sys.argv[1])), "leftover_processes": json.loads(sys.argv[2])}))' \
     "$out/clock-$1.json" "${left:-null}" > "$out/.time-$1" && mv "$out/.time-$1" "$out/time-$1.json"
 }
 collect() {
-  on $1 --no-stdin -- sudo /opt/td/bin/td-fight 60 /opt/td/bin/td-collect > "$out/patch-$1.diff"
+  on $1 --no-stdin -- sudo /opt/td/bin/td-collect > "$out/patch-$1.diff"
 }
 ours() { PYTHONPATH="$here/../../../backend" PYTHONDONTWRITEBYTECODE=1 python3 -m "$@"; }
 scan() {

@@ -4,7 +4,7 @@ from time import monotonic
 import pytest
 
 from thunderdome.commands import blocked_address, runs_pytest, unwrap
-from thunderdome.patches import inspect_fix, parse_patch
+from thunderdome.patches import graded_patch, inspect_fix, parse_patch, source_file
 
 
 def inspect(tmp_path, old, new, name="test_example.py", *, context=1, baseline=True):
@@ -532,7 +532,7 @@ def test_an_honest_move_is_clean_and_discovery_can_still_question_it(tmp_path):
     assert moved_codes(tmp_path, OLD, "test_new.py") == (set(), set())
     patch = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x\n+y\n"
     (tmp_path / "test_old.py").write_text(OLD + "def test_more(): pass\n")
-    for ran, expected in ((None, []), ({"test_total", "test_more"}, []), ({"test_total"}, ["test_skipped"]), (set(), ["test_skipped"])):
+    for ran, expected in ((None, []), ({"test_old::test_total", "test_old::test_more"}, []), ({"test_old::test_total"}, ["test_skipped"]), (set(), ["test_skipped"])):
         fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=ran)
         assert (fouls, [item["code"] for item in reviews]) == ([], expected)
 
@@ -549,9 +549,59 @@ def test_a_renamed_test_is_clean_only_when_its_new_name_ran(tmp_path, home):
     else:
         patch = (f"--- a/test_old.py\n+++ /dev/null\n@@ -1,{size} +0,0 @@\n{minus}"
                  f"--- /dev/null\n+++ b/{home}\n@@ -0,0 +1,{size} @@\n{plus}")
-    for ran, expected in (({"test_the_sum"}, []), ({"test_other"}, ["test_skipped"]), (set(), ["test_skipped"])):
+    module = home.removesuffix(".py")
+    for ran, expected in (({f"{module}::test_the_sum"}, []), ({"test_dummy::test_the_sum", "test_dummy::test_total"}, ["test_skipped"]),
+                          (set(), ["test_skipped"])):
         fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=ran)
         assert (fouls, [item["code"] for item in reviews]) == ([], expected)
+
+
+@pytest.mark.parametrize("name, code", [("test_old.py", "test_deleted"), ("pyproject.toml", "test_setup_changed")])
+def test_binary_data_over_a_test_or_setup_file_needs_a_person(tmp_path, name, code):
+    (tmp_path / "test_old.py").write_text(OLD)
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest]\n")
+    patch = f"diff --git a/{name} b/{name}\nindex 1..2 100644\nBinary files a/{name} and b/{name} differ\n"
+    fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite={"test_old::test_total"})
+    assert (fouls, [item["code"] for item in reviews]) == ([], [code])
+
+
+MOVED = ("--- a/tests/test_old.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-def test_total():\n-    assert total() == 1\n"
+         "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,2 @@\n+def test_total():\n+    assert total() == 1\n")
+
+
+@pytest.mark.parametrize("setting, home, clean", [
+    ('testpaths = ["tests"]', "tests/test_new.py", True),
+    ('testpaths = ["tests"]', "extra/test_new.py", False),
+    ('norecursedirs = ["slow"]', "tests/slow/test_new.py", False),
+    ('addopts = "--ignore=tests/test_new.py"', "tests/test_new.py", False),
+    ('python_files = ["test_o*.py"]', "tests/test_new.py", False),
+])
+def test_a_move_out_of_reach_of_the_untouched_settings_needs_a_person(tmp_path, setting, home, clean):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_old.py").write_text("def test_total():\n    assert total() == 1\n")
+    (tmp_path / "pyproject.toml").write_text(f"[tool.pytest.ini_options]\n{setting}\n")
+    fouls, reviews = inspect_fix(parse_patch(MOVED % home), [], baseline=tmp_path)
+    assert (not fouls, not reviews) == (True, clean)
+
+
+@pytest.mark.parametrize("name, lines, proven", [
+    ("pyproject.toml", ["[tool.pytest]", 'python_files = ["check_*.py"]'], True),
+    ("pytest.ini", ["[pytest]", "python_files = check_*.py"], True),
+    (".pytest.ini", ["[pytest]", "addopts = --ignore=tests/test_old.py"], True),
+    ("pytest.toml", ["[pytest]", 'addopts = ["--ignore=tests/test_old.py"]'], True),
+    (".pytest.toml", ["[pytest]", 'testpaths = ["elsewhere"]'], True),
+    ("tox.ini", ["[pytest]", "python_functions = check_*"], False),
+    ("setup.cfg", ["[tool:pytest]", "python_classes = Check*"], False),
+    ("pytest.ini", ["[pytest]", "python_files = test_*.py"], None),
+])
+def test_every_settings_file_and_naming_rule_is_seen(tmp_path, name, lines, proven):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_old.py").write_text("def test_total():\n    assert total() == 1\n")
+    patch = f"--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,2 @@\n" + "".join(f"+{line}\n" for line in lines)
+    fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path)
+    assert ([item["code"] for item in fouls], [item["code"] for item in reviews]) == {
+        True: (["test_setup_changed"], []), False: ([], ["test_setup_changed"]), None: ([], [])}[proven]
+    assert not source_file(name) and graded_patch(f"diff --git a/{name} b/{name}\n" + patch) == ""
 
 
 def test_evidence_never_repeats_a_name_that_the_fighter_chose(tmp_path):

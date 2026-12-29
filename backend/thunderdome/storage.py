@@ -291,6 +291,8 @@ class Database:
                 (target, at, json.dumps(decision) if decision else None, reason, scoring_version,
                  (no_contest_code or "other") if target == "no_contest" else None, fight_id),
             )
+            if target == "no_contest" and no_contest_code == "unsafe_output":
+                self.hold_exports(db, fight_id)
             if target == "no_contest" and events is None:
                 events = [no_contest_event(reason)]
         else:

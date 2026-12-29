@@ -85,6 +85,21 @@ def test_an_upgrade_keeps_every_record_and_adds_new_fights(installed):
         db.execute("DELETE FROM events")
 
 
+def test_an_imported_leak_holds_exports_and_an_upgrade_carries_the_hold_along(installed):
+    tmp_path, database, link = installed
+    second = release(tmp_path, "two")
+    folder = tmp_path / "leaky"
+    shutil.copytree(EXAMPLES / "run-standin", folder)
+    (folder / "stderr-a.txt").write_text("sk-" + "ant-" + "x" * 24)
+    records = Database(second / "records.sqlite3")
+    assert import_recording(records, RecordedRun(folder), "f_leaky")
+    with closing(sqlite3.connect(records.path)) as db:
+        assert db.execute("SELECT no_contest_code FROM fights WHERE id = 'f_leaky'").fetchone() == ("unsafe_output",)
+        assert db.execute("SELECT fight_id, lifted_at FROM export_holds").fetchall() == [("f_leaky", None)]
+    upgrade(second, database.path.parent, link)
+    assert ("f_leaky", None) in {(row[0], row[2]) for row in contents(database.path)["export_holds"]}
+
+
 def test_unwritten_journal_entries_are_kept(installed):
     tmp_path, database, link = installed
     # As a server leaves it that was killed: the last changes are only in the journal.

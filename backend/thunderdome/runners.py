@@ -52,11 +52,12 @@ def read_text(path, *, max_bytes=MAX_ARTIFACT):
 
 
 def unsafe_folder(directory):
-    """Whether anything a fighter wrote looks like a login, or cannot be checked."""
+    """Whether anything a fighter wrote looks like a login or cannot be checked, or the controller said so."""
     paths = [path for pattern in SCANNED for path in directory.glob(pattern)]
     try:
-        return any(path.is_symlink() or not path.is_file() for path in paths) or scan(paths)
-    except OSError:
+        return (any(path.is_symlink() or not path.is_file() for path in paths) or scan(paths)
+                or unsafe_reason(read_json(directory / "result.json")))
+    except (OSError, ValueError):
         return True
 
 
@@ -159,7 +160,7 @@ class RecordedRun:
         if outcome not in ("graded", "no contest"):
             raise ValueError("Invalid recording outcome")
         # A live fight was checked before any of it was published.
-        unsafe = live is None and (unsafe_reason(result) or unsafe_folder(self.directory))
+        unsafe = live is None and unsafe_folder(self.directory)
         if unsafe:
             reasons = result.get("no_contest_reasons")
             result = {**result, "no_contest_reasons": [
@@ -173,7 +174,7 @@ class RecordedRun:
         private = private_test_names(hidden)
         if live is None:
             for key in TOOLS:
-                log = list(json_lines(read_text(self.directory / f"events-{key}.jsonl") or ""))
+                log = list(json_lines(read_text(self.directory / f"events-{key}.jsonl", max_bytes=4 * MAX_ARTIFACT) or ""))
                 logs[key] = log
                 for item in log:
                     private.update(private_session_ids(item))

@@ -7,8 +7,7 @@ from .runners import (
 )
 
 TICK_BYTES = 128 * 1024
-LINE_BYTES = 256 * 1024
-LOG_BYTES = MAX_ARTIFACT
+LOG_BYTES = 4 * MAX_ARTIFACT  # More than this is not checked, so it counts as unsafe.
 
 
 class LogProblem(Exception):
@@ -20,7 +19,7 @@ class Tail:
     def __init__(self, path):
         self.path = path
         self.offset = 0
-        self.partial = b""
+        self.partial = []  # A line of any length, in pieces.
         self.window = b""
 
     def read(self, *, final=False):
@@ -37,17 +36,18 @@ class Tail:
         self.offset += len(chunk)
         if chunk:
             self.window = self.window[-OVERLAP:] + chunk
-            if has_credential(self.window):
+            if self.offset > LOG_BYTES or has_credential(self.window):
                 raise LogProblem("unsafe_output")
-        if self.offset > LOG_BYTES:
-            raise LogProblem("other")
-        *lines, self.partial = (self.partial + chunk).split(b"\n")
         more = len(chunk) == TICK_BYTES
-        if final and not more and self.partial:
-            lines.append(self.partial)
-            self.partial = b""
-        if len(self.partial) > LINE_BYTES or any(len(line) > LINE_BYTES for line in lines):
-            raise LogProblem("other")
+        lines = []
+        first, *others = chunk.split(b"\n")
+        self.partial.append(first)
+        for part in others:
+            lines.append(b"".join(self.partial))
+            self.partial = [part]
+        if final and not more:
+            lines.append(b"".join(self.partial))
+            self.partial = []
         return more, lines
 
 
@@ -66,6 +66,7 @@ class LiveEvents:
         self.starts = {}
 
     def refresh(self, *, final=False):
+        """Read all that is there, so that nothing is published while a login further on is still unread."""
         for key, tail in self.tails.items():
             while True:
                 more, lines = tail.read(final=final)
@@ -75,7 +76,7 @@ class LiveEvents:
                         if len(self.private) > 64:
                             raise LogProblem("other")
                         self.parsers[key].push(item)
-                if not final or not more:
+                if not more:
                     break
 
     def timings(self, *, final=False):
@@ -153,6 +154,6 @@ class Artifact:
             chunk = source.read(TICK_BYTES)
         self.offset += len(chunk)
         self.window = self.window[-OVERLAP:] + chunk
-        if chunk and (self.offset > 4 * MAX_ARTIFACT or has_credential(self.window)):
+        if chunk and (self.offset > LOG_BYTES or has_credential(self.window)):
             raise LogProblem("unsafe_output")
         return len(chunk) == TICK_BYTES

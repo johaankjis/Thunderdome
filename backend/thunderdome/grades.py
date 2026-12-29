@@ -55,7 +55,9 @@ def report_counts(report, visible, hidden):
 
 
 def own_suite(report, visible):
-    """The tests that ran and were not skipped in the fighter's own project. An original one needs all its cases.
+    """The tests that ran and were not skipped in the fighter's own project, such as tests.test_split::test_total.
+
+    An original one needs all its cases.
 
     None means that nobody looked. If its project did not report at all, no test is known to have run.
     """
@@ -65,7 +67,8 @@ def own_suite(report, visible):
     if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
         return set()
     ran = Counter(name.split("[", 1)[0] for name in names)
-    return {name for name in ran if name not in visible or ran[name] >= visible[name][1]}
+    cases = {f"tests.{module}::{name}": count for name, (module, count) in visible.items()}
+    return {name for name in ran if ran[name] >= cases.get(name, 1)}
 
 
 def grade_fix(*, report, visible, hidden, applied, lines, fouls):

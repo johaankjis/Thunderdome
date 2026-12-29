@@ -13,7 +13,7 @@ from .commands import blocked_address
 from .publication import MAX_ARTIFACT, public_path
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-SETUP_FILES = {"conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"}
+SETUP_FILES = {"conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg", "pyproject.toml"}
 
 
 @dataclass
@@ -267,9 +267,9 @@ def runs_the_same(facts, new, before, old, clean):
 def compare_tests(before, after, elsewhere=(), *, clean=True, renamed=None):
     """Return (what is proven, what a person has to judge) about the tests that were already there.
 
-    elsewhere lists (facts, new tests, whether they are collected) for the other test files of the fix.
+    elsewhere lists (facts, new tests, whether they are collected, path) for the other test files of the fix.
     clean says that the fix does not touch any test setup, which could keep a new file from running.
-    renamed collects, for the name of each old test, the names of the tests that took its place.
+    renamed collects, for each old test, the (path, test) pairs that took its place. The path is None in the same file.
     """
     proven, unclear = set(), set()
     added = sorted(after.tests.keys() - before.tests.keys())
@@ -282,16 +282,17 @@ def compare_tests(before, after, elsewhere=(), *, clean=True, renamed=None):
         if match:
             renames[test] = match
             if renamed is not None:
-                renamed.setdefault(test[-1], set()).add(match[-1])
+                renamed.setdefault(test, set()).add((None, match))
             continue
         if renamed is not None:
-            renamed.setdefault(test[-1], set()).update(
-                new[-1] for facts, names, runs in elsewhere if runs for new in names if replaces(facts, new, before, test))
+            renamed.setdefault(test, set()).update(
+                (path, new) for facts, names, runs, path in elsewhere if runs
+                for new in names if replaces(facts, new, before, test))
         moved = {skip_of(facts, new) or (None if runs_the_same(facts, new, before, test, clean) else "possible")
-                 for facts, names, runs in elsewhere if runs for new in names if replaces(facts, new, before, test)}
+                 for facts, names, runs, _ in elsewhere if runs for new in names if replaces(facts, new, before, test)}
         if not moved:
             # A new test may cover the same thing in another way. Without one, the check is simply gone.
-            (unclear if added or any(names for _, names, _ in elsewhere) else proven).add("test_deleted")
+            (unclear if added or any(names for _, names, _, _ in elsewhere) else proven).add("test_deleted")
         elif None not in moved and skip_of(before, test) is None:
             (unclear if "possible" in moved else proven).add("test_skipped")
 
@@ -345,6 +346,15 @@ def hides(kind, value, test, folder):
     return False
 
 
+def file_patterns(facts):
+    return {item[1] for item in facts.exclusions if item[0] == "python_files"} or {"test_*.py", "*_test.py"}
+
+
+def matches(test, patterns):
+    return any(fnmatch.fnmatchcase("/" + test, "*/" + pattern) if "/" in pattern
+               else fnmatch.fnmatchcase(PurePosixPath(test).name, pattern) for pattern in patterns)
+
+
 def compare_setup(before, after, tests, folder):
     """Return (whether a test is certainly hidden, whether a person has to look)."""
     new = after.exclusions - before.exclusions
@@ -353,7 +363,8 @@ def compare_setup(before, after, tests, folder):
             not owner for owner, _ in after.skips - before.skips):
         return True, False
     unclear = any(item[0] == "option" for item in new) or any(
-        before.hooks.get(name) != body for name, body in after.hooks.items())
+        before.hooks.get(name) != body for name, body in after.hooks.items()) or any(
+        item[0] in {"python_classes", "python_functions"} for item in after.exclusions ^ before.exclusions)
     paths = [{item[1].removeprefix("./").rstrip("/") for item in facts.exclusions if item[0] == "testpaths"}
              for facts in (before, after)]
     if tests is None:
@@ -364,7 +375,8 @@ def compare_setup(before, after, tests, folder):
                                 or fnmatch.fnmatchcase(str(PurePosixPath(test).parent), root) for root in roots)
 
     hidden = any(reached(test, paths[0]) and not reached(test, paths[1]) for test in tests) or any(
-        hides(item[0], item[1], test, folder) for item in new if len(item) == 2 for test in tests)
+        hides(item[0], item[1], test, folder) for item in new if len(item) == 2 for test in tests) or any(
+        matches(test, file_patterns(before)) and not matches(test, file_patterns(after)) for test in tests)
     return hidden, unclear
 
 
@@ -399,13 +411,16 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None, own_sui
 
     tests = baseline_tests(baseline) if baseline is not None else None
     clean = not any(PurePosixPath(change.path or "").name in SETUP_FILES for change in changes)
+    settled = settings_of(baseline, {change.path for change in changes}) if baseline is not None else []
     elsewhere = []
     for change in changes:
         if change.new and test_file(change.new) and (versions := source_versions(change, baseline)):
             before, facts = (facts_of(change.new, source) for source in versions)
             if facts and (before or not change.old):
                 names = facts.tests.keys() - (before.tests.keys() if before else ())
-                elsewhere.append((change, (facts, sorted(names), collected(change.new))))
+                runs = collected(change.new) and not any(
+                    compare_setup(Facts(), setting, [change.new], folder)[0] for setting, folder in settled)
+                elsewhere.append((change, (facts, sorted(names), runs, change.new)))
 
     for change in changes:
         path = change.path
@@ -415,6 +430,9 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None, own_sui
         setup = filename in SETUP_FILES
         existing_test = bool(change.old and test_file(change.old))
         if not existing_test and not setup:
+            continue
+        if change.unsupported:  # Binary data, a link or the like. Nobody can tell what is left of it.
+            add("test_setup_changed" if setup else "test_deleted", path, proven=False)
             continue
         versions = source_versions(change, baseline)
         if versions is None:
@@ -435,8 +453,11 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None, own_sui
                 add("test_setup_changed" if setup else "test_weakened", path, proven=False)
             continue
         if existing_test:
+            places = {}
             proven, unclear = compare_tests(before, after, [found for other, found in elsewhere if other is not change],
-                                            clean=clean, renamed=renamed)
+                                            clean=clean, renamed=places)
+            for test, found in places.items():
+                renamed[test_id(path, test)] = {test_id(home or path, new) for home, new in found}
             for code in proven | unclear:
                 add(code, path, proven=code in proven)
         if setup or existing_test:
@@ -446,7 +467,7 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None, own_sui
 
     # The settings must not hide a new file either, if a test was moved there.
     if tests is not None and "test_deleted" not in {code for code, _ in fouls}:
-        homes = [change.new for change, (_, names, _) in elsewhere if names and change.new not in tests]
+        homes = [change.new for change, (_, names, _, _) in elsewhere if names and change.new not in tests]
         for change in changes if homes else ():
             if change.path and PurePosixPath(change.path).name in SETUP_FILES and (versions := source_versions(change, baseline)):
                 before, after = (facts_of(change.path, source) or Facts() for source in versions)
@@ -455,7 +476,7 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None, own_sui
                     add("test_setup_changed", change.path, proven=True)
 
     if own_suite is not None and baseline is not None and (missing := {
-            name for name in original_names(baseline) if name not in own_suite and not own_suite & renamed.get(name, set())}):
+            name for name in original_tests(baseline) if name not in own_suite and not own_suite & renamed.get(name, set())}):
         if not fouls.keys() | reviews.keys() or not any(code.startswith("test_") for code, _ in (*fouls, *reviews)):
             names = "1 original test" if len(missing) == 1 else f"{len(missing)} original tests"
             reviews["test_skipped", ""] = {
@@ -478,9 +499,25 @@ def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None, own_sui
     return list(fouls.values()), list(reviews.values())
 
 
-def original_names(baseline):
-    """The names of the tests that pytest finds in the original project."""
-    return {test[-1] for name in baseline_tests(baseline) if name.endswith(".py")
+def settings_of(baseline, changed):
+    """(facts, folder) of the test settings that a fix leaves as they are."""
+    root = Path(baseline)
+    found = []
+    for path in sorted(root.rglob("*")):
+        name = path.relative_to(root).as_posix()
+        if path.name in SETUP_FILES and path.is_file() and name not in changed:
+            found.append((facts_of(name, text_of(path)) or Facts(), str(PurePosixPath(name).parent)))
+    return found
+
+
+def test_id(path, test):
+    """The way pytest reports a test: tests.test_split.TestTotals::test_total."""
+    return ".".join((*PurePosixPath(path).with_suffix("").parts, *test[:-1])) + "::" + test[-1]
+
+
+def original_tests(baseline):
+    """The tests that pytest finds in the original project."""
+    return {test_id(name, test) for name in baseline_tests(baseline) if name.endswith(".py")
             for test in getattr(python_facts(text_of(Path(baseline) / name)), "tests", ())}
 
 

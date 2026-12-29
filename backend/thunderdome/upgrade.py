@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .storage import Database
 
-MERGED = ("fights", "corners", "events", "export_files")
+MERGED = ("fights", "corners", "events", "export_files", "export_holds")
 NAME = "thunderdome.sqlite3"
 
 

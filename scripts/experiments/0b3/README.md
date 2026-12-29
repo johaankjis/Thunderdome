@@ -83,11 +83,11 @@ The controller starts each CLI once and stops it at its first emitted retry or e
 
 ## Grading
 
-1. `td-collect` prints the fighter's changes as a patch, as the fighter's user and with no network. It ignores every Git setting that the fighter left, passes file names with a zero byte between them, and skips `.git`, `__pycache__`, `.pytest_cache`, pipes and sockets. A project over 256 MB, a file over 8 MB or a project that cannot be read gives an unusable patch. That is the fighter's failure, not ours.
+1. `td-collect` prints the fighter's changes as a patch, as the fighter's user. It first opens the fighter's folder again, in case the fighter locked it. It ignores every Git setting that the fighter left, passes file names with a zero byte between them, and skips `.git`, `__pycache__`, `.pytest_cache`, pipes and sockets. A project over 256 MB, a file over 8 MB or a project that cannot be read gives an unusable patch. That is the fighter's failure, not ours.
 2. Stop if any output looks like a login. This is the same check that the server uses, in `backend/thunderdome/publication.py`.
 3. Deny all network access, restore `grade-m11` and confirm that no login is present. Apply only the files that count toward the size score, by the list in `docs/API.md`. A patch that does not fit the original project is a failed fix.
 4. Add the hidden tests and run everything with no network, control API or home folders, for at most 60 seconds.
-5. Pass only if every expected test ran and passed. If the fix leaves no report, the same tests run on the original project: if those report, the fix failed, and if they do not, grading is broken and the fight is a no contest.
+5. Pass only if every expected test ran and passed. The same tests run on the original project first. If those do not report, grading is broken and the fight is a no contest. After that, a fix whose tests do not report in the same way has failed, for example because of a syntax error. `pytest` reads only the original `pyproject.toml` here.
 6. After the grade is settled, run `pytest` on the fighter's own project, without the hidden tests. `own_suite` in `grade-*.json` lists the tests that ran, so the server can see whether a moved test is really found. It can only lead to a manual review.
 7. Restore `grade-m11` and stop both Sprites. This happens however a run ends.
 

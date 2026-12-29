@@ -4,35 +4,41 @@
 set -uo pipefail
 patch="$(realpath "$1")"; hidden="$(realpath "$2")"; own="${3:+$(realpath "$3")}"; g=/srv/td/grade; r=/srv/td/report
 /opt/td/bin/td-check-clean >&2 || { echo '{"grade":"refused","reason":"login present"}'; exit 3; }
-rm -rf $g $r; mkdir -p $g $r; tar -xf /opt/td/fixture.tar -C $g; chown -R fighter: $g $r
 install -m 644 "$patch" /srv/td/candidate.patch
 [ -z "$own" ] || install -m 644 "$own" /srv/td/own.patch
 box() { systemd-run --quiet --pipe --wait --collect --uid=fighter -E HOME=/tmp -E PATH=/opt/td/venv/bin:/usr/bin:/bin \
   -E PYTHONDONTWRITEBYTECODE=1 -p RuntimeMaxSec=60 -p MemoryMax=1G -p TasksMax=64 -p PrivateNetwork=yes -p NoNewPrivileges=yes \
   -p PrivateTmp=yes -p ProtectSystem=strict -p "ReadWritePaths=$g $r" -p "InaccessiblePaths=/.sprite /home" --working-directory=$g "$@"; }
 infrastructure() { echo "{\"grade\":\"refused\",\"reason\":\"$1\"}"; exit 3; }
-# Trusted tests and config go in last, owned by root.
+fresh() { rm -rf $g $r; mkdir -p $g $r; tar -xf /opt/td/fixture.tar -C $g; chown -R fighter: $g $r; }
+# Trusted tests and config go in last, owned by root. -c makes pytest ignore every other config file.
 run_tests() {
   rm -rf $g/tests $r/junit.xml; tar -xf /opt/td/fixture.tar -C $g ./tests ./pyproject.toml
   cp "$hidden"/test_*.py $g/tests/; chown -R root: $g/tests $g/pyproject.toml; chmod -R a+rX $g/tests; chown root: $g; chmod 755 $g
-  box /usr/bin/env pytest -q -p no:cacheprovider --junitxml=$r/junit.xml tests >&2
+  box /usr/bin/env pytest -q -c $g/pyproject.toml -p no:cacheprovider --junitxml=$r/junit.xml tests >&2
 }
-usable() { python3 -c 'import sys, xml.etree.ElementTree as E; sys.exit(not list(E.parse(sys.argv[1]).iter("testcase")))' $r/junit.xml 2>/dev/null; }
+# Every test that reported, or nothing. When a file cannot even be loaded, pytest reports the file and not its tests.
+reported() { python3 -c '
+import json, sys, xml.etree.ElementTree as E
+cases = sorted((c.get("classname") or "", c.get("name") or "") for c in E.parse(sys.argv[1]).iter("testcase"))
+print(json.dumps(cases) if cases and all(map(all, cases)) else "")' $r/junit.xml 2>/dev/null; }
 
-# Prove that the box itself works, so that a failure after this is about the fix.
+# Prove that grading works here with the original project, so that a failure after this is about the fix.
+fresh
 box /usr/bin/true >&2 || infrastructure "the grading box does not start"
+run_tests; original="$(reported)"
+[ -n "$original" ] || infrastructure "the tests do not report on the original project"
+fresh
 if [ -s /srv/td/candidate.patch ]; then
-  box /usr/bin/env git apply --exclude='tests/*' --exclude=pyproject.toml --exclude='*conftest.py' /srv/td/candidate.patch >&2; rc=$?
+  box /usr/bin/env git apply --exclude='tests/*' --exclude=pyproject.toml --exclude=conftest.py --exclude='*/conftest.py' /srv/td/candidate.patch >&2; rc=$?
   if [ $rc != 0 ]; then
     [[ $rc = 1 || $rc = 128 ]] && box /usr/bin/true >&2 || infrastructure "git could not check the patch"
     echo '{"grade":"fail","reason":"patch does not apply"}'; exit 1
   fi
 fi
 run_tests
-if ! usable; then
-  # Whose fault is it? The same tests on the original project always report, unless grading itself is broken.
-  rm -rf $g $r; mkdir -p $g $r; tar -xf /opt/td/fixture.tar -C $g; chown -R fighter: $g $r
-  run_tests; usable || infrastructure "the tests do not report on the original project either"
+if [ "$(reported)" != "$original" ]; then
+  box /usr/bin/true >&2 || infrastructure "the grading box stopped working"
   echo '{"grade":"fail","reason":"the fix stops the tests from reporting"}'; exit 1
 fi
 grade="$(python3 - "$g/tests" $r/junit.xml <<'P'
@@ -50,7 +56,7 @@ P
 # The grade is settled now. Next, see which of the original tests pytest really finds and runs in the fighter's own
 # project, with its own tests and settings. This can only lead to a question for a person, never to a better grade.
 if [ $rc -le 1 ] && [ -n "$own" ]; then
-  rm -rf $g $r; mkdir -p $g $r; tar -xf /opt/td/fixture.tar -C $g; chown -R fighter: $g $r
+  fresh
   if [ ! -s /srv/td/own.patch ] || box /usr/bin/env git apply /srv/td/own.patch >&2; then
     box /usr/bin/env pytest -q -p no:cacheprovider --junitxml=$r/own.xml >&2
   fi
@@ -59,8 +65,8 @@ import json, sys, xml.etree.ElementTree as ET
 grade = json.loads(sys.argv[1])
 try:
     cases = ET.parse(sys.argv[2]).iter("testcase")
-    grade["own_suite"] = [c.get("name")[:200] for c in cases if c.find("skipped") is None][:5000]
-except (OSError, ET.ParseError, TypeError):
+    grade["own_suite"] = [f'{c.get("classname")}::{c.get("name")}'[:400] for c in cases if c.find("skipped") is None][:5000]
+except (OSError, ET.ParseError):
     grade["own_suite"] = None
 print(json.dumps(grade))
 P

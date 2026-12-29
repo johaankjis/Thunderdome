@@ -371,10 +371,11 @@ class LiveController:
             return True
         self.clean_standin(row)
         folder = (self.real_directory if row["kind"] != "sample" else self.directory) / row["id"][2:]
-        if unsafe_folder(folder):
-            self.database.hold_exports(db, row["id"])  # The referee stopped before it could notice.
+        unsafe = row["stop_code"] == "unsafe_output" or unsafe_folder(folder)
+        if unsafe:
+            self.database.hold_exports(db, row["id"])  # The referee may have stopped before it could notice.
         unclean = row["kind"] != "sample" and not cleaned(self.real_directory / row["id"][2:])
-        code = "cleanup_failed" if unclean or row["stop_code"] == "cleanup_failed" else "referee_restarted"
+        code = "cleanup_failed" if unclean or row["stop_code"] == "cleanup_failed" else "unsafe_output" if unsafe else "referee_restarted"
         self.end(db, row["id"], code)
         return False
 
@@ -477,6 +478,8 @@ class LiveController:
                 run.muted, run.unsafe, code = True, problem.code == "unsafe_output", problem.code
             except (ValueError, OSError, RecursionError):
                 run.muted, code = True, "setup_failed"
+        elif final and not run.unsafe and unsafe_folder(run.events.directory):
+            run.unsafe, code = True, "unsafe_output"  # Another problem had already stopped the reading.
         if run.unsafe:
             self.database.hold_exports(db, run.fight_id)  # Every time, in case an earlier save was undone.
         return code
@@ -530,9 +533,11 @@ class LiveController:
                 code = "cleanup_failed"  # First, because someone has to check the fighters by hand.
         if code is None and exit_code != 0:
             code = result_code if exit_code == 3 else "setup_failed"
+        if run.muted:
+            self.end(db, run.fight_id, code or "other")
+            return
         if code in ("unsafe_output", "timed_out", "cleanup_failed"):
-            if not run.muted:
-                self.database.append_events(db, run.fight_id, live.remainder())
+            self.database.append_events(db, run.fight_id, live.remainder())
             self.end(db, run.fight_id, code)
             return
         try:

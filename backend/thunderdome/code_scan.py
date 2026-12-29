@@ -651,6 +651,8 @@ def config_facts(source, name):
         if name == "pyproject.toml":
             pytest = tomllib.loads(source).get("tool", {}).get("pytest", {})
             values = pytest.get("ini_options", pytest)
+        elif name.endswith(".toml"):
+            values = tomllib.loads(source).get("pytest", {})
         else:
             parser = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#", ";"))
             parser.read_file(io.StringIO(source))
@@ -658,7 +660,7 @@ def config_facts(source, name):
             values = parser[section] if parser.has_section(section) else {}
         options = values.get("addopts", "")
         exclusions = set(setup_flags(options)) if isinstance(options, (str, list)) else set()
-        for key in {"norecursedirs", "testpaths"}:
+        for key in ("norecursedirs", "testpaths", "python_files", "python_classes", "python_functions"):
             value = values.get(key, "")
             if isinstance(value, str):
                 value = value.split()

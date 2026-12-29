@@ -653,6 +653,64 @@ def test_nothing_is_published_after_an_unsafe_file_while_the_cleaning_goes_on(li
         assert contract("ExportList", lifted.json())["held_by"] == []
 
 
+def test_a_login_after_another_log_problem_still_holds_exports(live_env, contract, monkeypatch):
+    monkeypatch.setenv("TD_LIVE_FIGHTS", "real")
+    problem = """with (folder / "events-b.jsonl").open("a") as log:
+    log.truncate(0)
+stopping = []
+signal.signal(signal.SIGTERM, lambda *_: stopping.append(1))
+while not stopping:  # The server has noticed that the log is broken, and reads no more.
+    time.sleep(.01)
+(folder / "stderr-a.txt").write_text(secret)"""
+    app = create_app(live_directory=live_env, live_command=fake_command(live_env.parent, UNSAFE % problem),
+                     live_timing=LiveTiming(poll=0.02))
+    with TestClient(app) as client:
+        url = create(client, kind="experiment", limit=600000)
+        fight_id = start(client, url, contract)
+        wait_for(lambda: len(client.get(url + "/events").json()["events"]) > 1, "the message before")
+        (live_env / fight_id[2:] / "go").touch()
+        data = replay(client, url, contract)
+        assert data["fight"]["no_contest_code"] == "unsafe_output"
+        assert [item["type"] for item in data["events"]] == ["fight_start", "message", "no_contest"]
+        assert client.get("/api/owner/exports", headers=AUTH).json()["held_by"] == [fight_id]
+
+
+def test_a_login_far_into_a_burst_is_found_before_anything_is_published(live_env, contract, monkeypatch):
+    monkeypatch.setenv("TD_LIVE_FIGHTS", "real")
+    burst = """line = json.dumps({"type": "item.completed", "item": {"id": "x", "type": "agent_message", "text": "word " * 800}})
+with (folder / "events-b.jsonl").open("a") as log:
+    log.write("\\n".join([line] * 90 + [secret]) + "\\n")"""
+    app = create_app(live_directory=live_env, live_command=fake_command(live_env.parent, UNSAFE % burst),
+                     live_timing=LiveTiming(poll=0.02))
+    with TestClient(app) as client:
+        url = create(client, kind="experiment", limit=600000)
+        fight_id = start(client, url, contract)
+        wait_for(lambda: len(client.get(url + "/events").json()["events"]) > 1, "the message before")
+        (live_env / fight_id[2:] / "go").touch()
+        data = replay(client, url, contract)
+        assert data["fight"]["no_contest_code"] == "unsafe_output"
+        assert [item["type"] for item in data["events"]] == ["fight_start", "message", "no_contest"]
+
+
+def test_a_very_long_line_is_read_like_any_other(tmp_path, monkeypatch):
+    from thunderdome import live_events
+    from thunderdome.live_events import LogProblem, Tail
+    log = tmp_path / "events-b.jsonl"
+    log.write_text("a\n" + "word " * 200_000 + "\nb")
+    for final, last in ((False, None), (True, b"b")):
+        tail, lines, more = Tail(log), [], True
+        while more:
+            more, found = tail.read(final=final)
+            lines += found
+        assert [len(line) for line in lines] == [1, 1_000_000] + [1] * final and lines[-1] == (last or lines[1])
+    monkeypatch.setattr(live_events, "LOG_BYTES", 300_000)
+    tail, more = Tail(log), True
+    with pytest.raises(LogProblem) as problem:  # Too much to check, so it is not safe.
+        while more:
+            more, _ = tail.read()
+    assert problem.value.code == "unsafe_output"
+
+
 def test_a_restart_still_notices_an_unsafe_folder(live_env, contract, monkeypatch):
     monkeypatch.setenv("TD_LIVE_FIGHTS", "real")
     app = create_app(live_directory=live_env)
@@ -667,7 +725,7 @@ def test_a_restart_still_notices_an_unsafe_folder(live_env, contract, monkeypatc
         db.execute("UPDATE fights SET stage = 'fighting', status = 'running', controller_pid = 4194304, "
                    "controller_start = '1' WHERE id = ?", (fight_id,))
     with TestClient(create_app(live_directory=live_env)) as client:
-        replay(client, url, contract)
+        assert replay(client, url, contract)["fight"]["no_contest_code"] == "unsafe_output"
         assert client.get("/api/owner/exports", headers=AUTH).json()["held_by"] == [fight_id]
 
 
