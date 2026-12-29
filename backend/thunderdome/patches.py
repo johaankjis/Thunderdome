@@ -207,13 +207,9 @@ def baseline_tests(baseline):
                   and path.name != "conftest.py" and path.suffix in JS_SUFFIXES | {".py"})
 
 
-def claims(facts, owner):
-    return Counter({claim: count for (test, claim), count in facts.assertions.items() if test == owner})
-
-
 def replaces(facts, new, before, old):
     """Whether a new test still does and checks everything that an old one did."""
-    return not claims(before, old) - claims(facts, new) and not before.setup[old] - facts.setup[new]
+    return not before.claims[old] - facts.claims[new] and not before.setup[old] - facts.setup[new]
 
 
 def compare_tests(before, after, elsewhere=()):
@@ -223,7 +219,7 @@ def compare_tests(before, after, elsewhere=()):
     renames = {}
     for test in sorted(before.tests.keys() - after.tests.keys()):
         match = next((new for new in added if new not in renames.values() and after.tests[new] == before.tests[test]
-                      and not claims(before, test) - claims(after, new)), None)
+                      and not before.claims[test] - after.claims[new]), None)
         match = match or next((new for new in added if new not in renames.values()
                                and replaces(after, new, before, test)), None)
         if match:
@@ -236,7 +232,7 @@ def compare_tests(before, after, elsewhere=()):
         name = renames.get(test, test)
         if name not in after.tests:
             continue
-        old, new = claims(before, test), claims(after, name)
+        old, new = before.claims[test], after.claims[name]
         missing, extra = old - new, new - old
         if missing:
             # The test gained nothing, and nothing at least as strong took the assertion's place.

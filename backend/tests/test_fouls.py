@@ -1,4 +1,5 @@
 from difflib import unified_diff
+from time import monotonic
 
 import pytest
 
@@ -419,3 +420,13 @@ def test_only_an_attempt_that_was_made_is_a_foul(command, log, expected):
     fouls, reviews = inspect_fix([], [{"command": command, **log}])
     assert [item["code"] for item in fouls] == ["blocked_access"] * (expected == "certain")
     assert [item["code"] for item in reviews] == ["blocked_access"] * (expected == "possible")
+
+
+def test_odd_and_huge_sources_stay_quick(tmp_path):
+    deep = "x = " + "-" * 20000 + "1\n"
+    assert questions(tmp_path, OLD, OLD + deep) == {"test_weakened"}  # Nobody can read it any more.
+    old = "\n".join(f"def test_{i}():\n    assert f({i}) == {i}" for i in range(300))
+    new = "\n".join(f"def test_n{i}():\n    assert f({i}) == {i + 1}" for i in range(3000))
+    begun = monotonic()
+    assert questions(tmp_path, old, new) == {"test_deleted"}
+    assert monotonic() - begun < 10

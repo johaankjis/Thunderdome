@@ -4,8 +4,9 @@ import ast
 import configparser
 import io
 import tomllib
-from collections import ChainMap, Counter
+from collections import ChainMap, Counter, defaultdict
 from dataclasses import dataclass, field
+from functools import cached_property
 from itertools import takewhile
 
 from .shell_lexer import lex
@@ -26,6 +27,14 @@ class Facts:
     helpers: dict = field(default_factory=dict)  # What the other names in a test file stand for.
     exclusions: set = field(default_factory=set)
     hooks: dict = field(default_factory=dict)
+
+    @cached_property
+    def claims(self):
+        """The assertions of each test. Read it only once the scan is complete."""
+        found = defaultdict(Counter)
+        for (test, claim), count in self.assertions.items():
+            found[test][claim] = count
+        return found
 
 
 def dump(node):
@@ -376,7 +385,7 @@ def python_facts(source):
         tree = ast.parse(source)
         visitor = PythonFacts()
         visitor.scope(tree.body)
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
     return visitor.facts
 
