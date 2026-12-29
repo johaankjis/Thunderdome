@@ -30,6 +30,7 @@ const REAL_LIMIT_MS = 600000;
 export function OwnerPage() {
   const { navigate } = useRouter();
   const { token, setToken, forgetToken } = useOwnerToken();
+  const tokenOnArrival = useRef(token);
   const sampleMode = isSampleModeEnabled();
 
   // Sign-in form state
@@ -186,18 +187,19 @@ export function OwnerPage() {
     [handleUnauthorized, syncFormDefaults],
   );
 
-  // Automatically load sample preview in sample mode, or refresh when returning with token in memory.
+  // Load once on arrival: sample data, or live data when the token is still in memory. This must not
+  // depend on `options`, because loading them would then cancel the rest of the same load.
   useEffect(() => {
     const controller = new AbortController();
     if (sampleMode) {
       loadOfficeData('', controller.signal);
-    } else if (token !== null && options === null) {
-      loadOfficeData(token, controller.signal);
+    } else if (tokenOnArrival.current !== null) {
+      loadOfficeData(tokenOnArrival.current, controller.signal);
     }
     return () => {
       controller.abort();
     };
-  }, [sampleMode, token, options, loadOfficeData]);
+  }, [sampleMode, loadOfficeData]);
 
   const handleUnlockSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();

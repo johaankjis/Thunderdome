@@ -197,6 +197,32 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     expect(screen.getByLabelText('Owner token')).toHaveValue('');
   });
 
+  it('finishes loading exports when returning to the office with the token still in memory', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/owner/options') {
+        return jsonResponse(sampleOwnerOptions);
+      }
+      if (url === '/api/owner/exports') {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        init?.signal?.throwIfAborted();
+        return jsonResponse(sampleExports);
+      }
+      return jsonResponse({ fights: [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    render(<App initialPath="/owner" />);
+    await user.type(screen.getByLabelText('Owner token'), `${SECRET_TOKEN}{Enter}`);
+    await screen.findByRole('button', { name: 'Forget token' });
+    await user.click(screen.getByRole('link', { name: 'Replays' }));
+    await user.click(screen.getByRole('link', { name: "Promoter's Office" }));
+
+    expect(await screen.findByRole('button', { name: 'Refresh' })).toBeEnabled();
+    expect(screen.queryByText(/Loading export queue/)).not.toBeInTheDocument();
+  });
+
   it('removes token from memory on 401 and shows plain error messages for 401 and 503', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

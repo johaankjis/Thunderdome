@@ -60,6 +60,7 @@ def collect(database):
 def main(database, output):
     page = (DIST / "index.html").read_text()
     script = (DIST / re.search(r'src="/(assets/[^"]+\.js)"', page)[1]).read_text()
+    script = re.sub(r"</(script)", r"<\\/\1", script, flags=re.I)
     style = (DIST / re.search(r'href="/(assets/[^"]+\.css)"', page)[1]).read_text()
     saved = json.dumps(collect(database)).replace("<", "\\u003c")
     title = re.search(r"<title>.*?</title>", page)[0]
@@ -68,7 +69,7 @@ def main(database, output):
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{POLICY}">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">{title}<style>{style}</style></head><body>{BANNER}'
         f'<div id="root"></div><script id="saved" type="application/json">{saved}</script><script>{SHIM}</script>'
-        f'<script type="module">{re.sub(r"</(script)", r"<\\/\1", script, flags=re.I)}</script></body></html>')
+        f'<script type="module">{script}</script></body></html>')
     print(f"{output} ({output.stat().st_size // 1024} KB)")
 
 
