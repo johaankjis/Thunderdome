@@ -49,7 +49,7 @@ class FightInput(Input):
 
 
 class NoContestInput(Input):
-    reason: str = Field(min_length=1)
+    reason: str = Field(min_length=1, max_length=500)
 
 
 def error(status, code, message):

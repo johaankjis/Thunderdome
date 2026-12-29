@@ -49,7 +49,7 @@ def path_value(value, cwd):
 def command_events(command, exit_code, output, completed, cwd, corner, time=None):
     original = unwrap(command)
     display = project_paths(original, cwd)
-    yield event("command", {"command": display, "exit_code": exit_code}, "Ran a command.", corner, time)
+    yield event("command", {"command": display, "exit_code": exit_code}, corner, time)
     if completed and runs_pytest(original) and isinstance(output, str):
         summary = re.search(
             r"^\s*=*\s*((?:\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)(?:, )?)+)"
@@ -60,7 +60,7 @@ def command_events(command, exit_code, output, completed, cwd, corner, time=None
                       if len(count) <= 9}
             passed, failed = counts.get("passed", 0), counts.get("failed", 0)
             if "passed" in counts or "failed" in counts:
-                yield event("test_run", {"passed": passed, "failed": failed}, "Ran pytest.", corner, time)
+                yield event("test_run", {"passed": passed, "failed": failed}, corner, time)
 
 
 def codex_events(log, corner, cwd):
@@ -81,11 +81,11 @@ def codex_events(log, corner, cwd):
             continue
         if kind == "agent_message" and isinstance(item.get("text"), str):
             text = project_paths(item["text"], cwd)
-            yield event("message", {"message": text}, "The fighter spoke.", corner)
+            yield event("message", {"message": text}, corner)
         elif kind == "file_change":
             paths = [path for change in objects(item.get("changes"))
                      if (path := path_value(change.get("path"), cwd)) is not None]
-            yield event("file_edit", {"paths": paths}, "Edited project files.", corner)
+            yield event("file_edit", {"paths": paths}, corner)
         elif kind == "command_execution" and isinstance(command, str):
             yield from command_events(command, integer(item.get("exit_code")),
                                       item.get("aggregated_output"), True, cwd, corner)
@@ -122,7 +122,7 @@ def claude_events(log, corner, cwd, start, duration):
         for block in objects(object_value(raw.get("message")).get("content")):
             if block.get("type") == "text" and isinstance(block.get("text"), str):
                 text = project_paths(block["text"], cwd)
-                yield event("message", {"message": text}, "The fighter spoke.", corner)
+                yield event("message", {"message": text}, corner)
             if block.get("type") != "tool_use":
                 continue
             key = block.get("id")
@@ -138,10 +138,10 @@ def claude_events(log, corner, cwd, start, duration):
             if tool in ("Read", "Grep", "Glob"):
                 action = "read" if tool == "Read" else "search"
                 path = path_value(args.get("file_path") if tool == "Read" else args.get("path"), cwd)
-                yield event("file_read", {"action": action, "path": path}, "Read or searched files.", corner, time)
+                yield event("file_read", {"action": action, "path": path}, corner, time)
             elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
                 path = path_value(args.get("file_path") or args.get("notebook_path"), cwd)
-                yield event("file_edit", {"paths": [path] if path else []}, "Edited a file.", corner, time)
+                yield event("file_edit", {"paths": [path] if path else []}, corner, time)
             elif tool == "Bash" and isinstance(args.get("command"), str):
                 contents = output.get("content")
                 if isinstance(contents, list):

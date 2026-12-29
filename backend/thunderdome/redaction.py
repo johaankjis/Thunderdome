@@ -10,7 +10,7 @@ REPLACEMENTS = (
      (\b[\w-]*(?:password|passwd|pwd|secret|token|api[_-]?key|credentials)[\w-]*["']?\s*[:=]\s*)
      (?!\[redacted)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;\]}]+)
      """, r"\1[redacted]"),
-    (r"(?i)[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}", "[redacted email]"),
+    (r"(?i)[A-Z0-9][A-Z0-9.!#$%&'*+/=?^_`{|}~-]*@[A-Z0-9.-]+\.[A-Z]{2,}", "[redacted email]"),
     (r"""(?ix)(?:[A-Z]:[\\/]Users[\\/]|/(?:home|Users)/|/root(?=/|\b)|(?<![\w/])~(?=/))
      [^\s\"'\x60;,<>|)\]}]*""", "[redacted home]"),
 )

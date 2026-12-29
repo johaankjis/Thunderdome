@@ -144,7 +144,7 @@ def test_codex_completed_command_only_and_own_command_line():
 
 def test_merge_keeps_sequences_and_known_times():
     def item(corner, value):
-        return event("message", {"message": str(value)}, "The fighter spoke.", corner, value)
+        return event("message", {"message": str(value)}, corner, value)
     a = [item("a", time) for time in (None, 5, 20)]
     b = [item("b", time) for time in (None, 10, None, 15)]
     merged = list(merge_corners([a, b]))

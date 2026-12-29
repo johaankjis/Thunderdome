@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .redaction import redact
+from .wording import describe
 
 ROOT = Path(__file__).resolve().parents[2]
 TERMINAL = {"finished", "no_contest"}
@@ -47,16 +48,16 @@ def sample_corner(key):
     return empty_corner(key, f"sample-{key}", f"Sample Tool {key.upper()}")
 
 
-def event(kind, data, text, corner=None, t_ms=None):
-    return {"type": kind, "data": data, "text": text, "corner": corner, "t_ms": t_ms}
+def event(kind, data, corner=None, t_ms=None):
+    return {"type": kind, "data": data, "text": describe(kind, data), "corner": corner, "t_ms": t_ms}
 
 
 def start_event(limit_ms):
-    return event("fight_start", {"limit_ms": limit_ms}, "The fight begins.", t_ms=0)
+    return event("fight_start", {"limit_ms": limit_ms}, t_ms=0)
 
 
 def no_contest_event(reason):
-    return event("no_contest", {"reason": reason}, reason)
+    return event("no_contest", {"reason": reason})
 
 
 class Database:

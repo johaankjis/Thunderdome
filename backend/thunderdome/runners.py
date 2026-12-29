@@ -84,9 +84,7 @@ def terminal_event(key, corner):
     if duration is None or (code is None and corner["timed_out"] is not True):
         return []
     kind = "timeout" if corner["timed_out"] else "crash" if code else "finished"
-    text = {"timeout": "The fighter ran out of time.", "crash": "The fighter stopped with an error.",
-            "finished": "The fighter finished."}
-    return [event(kind, {"time_ms": duration, "exit_code": code}, text[kind], key, duration)]
+    return [event(kind, {"time_ms": duration, "exit_code": code}, key, duration)]
 
 
 class RecordedRun:
@@ -139,15 +137,14 @@ class RecordedRun:
         created = folder_date(self.directory.resolve().name) or start or now()
         opening = start_event(limit * 1000)
         if start is None:
-            opening.update(text="The recording opened.", t_ms=None)
+            opening["t_ms"] = None
         events = [opening, *merge_corners(streams)]
         for key, corner in corners.items():
             if grade := corner["grade"]:
-                events.append(event("grade", {k: v for k, v in grade.items() if k != "applied"},
-                                    "The fix passed grading." if grade["valid"] else "The fix failed grading.", key))
+                events.append(event("grade", {k: v for k, v in grade.items() if k != "applied"}, key))
         for key, corner in corners.items():
             for foul in corner["fouls"]:
-                events.append(event("foul", foul, foul["evidence"], key))
+                events.append(event("foul", foul, key))
 
         reason = decision = version = None
         if outcome == "no contest":
@@ -166,8 +163,7 @@ class RecordedRun:
             version = None if kind == "experiment" else SCORING_VERSION
             for key, score in scores.items():
                 corners[key]["score"] = score
-            events.append(event("decision", {k: v for k, v in decision.items() if k != "reason_code"},
-                                decision["reason"]))
+            events.append(event("decision", {k: v for k, v in decision.items() if k != "reason_code"}))
         bug = {
             "id": "b_tabsplit", "type": "python", "title": "Splitting a bill loses money",
             "report": redact((EXPERIMENT / "BUG.md").read_text(), private),
@@ -201,7 +197,9 @@ class RecordedRun:
         )
         stream = list(claude_events(log, key, cwd, start, duration) if key == "a" else codex_events(log, key, cwd))
         commands = [e["data"]["command"] for e in stream if e["type"] == "command"]
-        stream = [*redact(stream, private), *terminal_event(key, corner)]
+        # Redact the data first: shortening a line could cut a secret below what the patterns catch.
+        stream = [event(e["type"], redact(e["data"], private), key, e["t_ms"]) for e in stream]
+        stream += terminal_event(key, corner)
         patch = read_text(self.directory / f"patch-{key}.diff")
         report = read_json(self.directory / f"grade-{key}.json")
         if patch is not None or report is not None or result["outcome"] != "no contest":

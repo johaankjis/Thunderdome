@@ -126,3 +126,12 @@ def test_redaction():
     for fragment in ("keybody", "case with spaces", "abcdEFG567890", "fighter"):
         assert fragment not in text
     assert redact("Read tabsplit/split.py") == "Read tabsplit/split.py"
+
+
+@pytest.mark.parametrize("line", ("+@pytest.mark.parametrize(", "-@app.route.get", " @dataclasses.dataclass"))
+def test_decorators_in_a_patch_are_not_emails(line):
+    assert redact(line) == line
+
+
+def test_emails_in_a_patch_are_redacted():
+    assert redact("+someone.else+tag@" + "example.com") == "+[redacted email]"

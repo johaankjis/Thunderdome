@@ -992,6 +992,21 @@ a:hover {
   overflow-wrap: anywhere;
 }
 
+.event-full {
+  margin-top: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.event-full summary {
+  cursor: pointer;
+}
+
+.event-full p {
+  margin: 0.5rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .event-list--ring .event-item {
   display: flex;
   flex-wrap: wrap;

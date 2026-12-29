@@ -1,0 +1,68 @@
+"""The one line shown for each fight event, written from its data alone."""
+
+LONGEST = 280
+NOT_COUNTED = {
+    "patch_does_not_apply": "the patch does not apply",
+    "no_source_change": "no source code changed",
+    "no_test_report": "there is no usable test report",
+    "foul": "a foul was called",
+}
+
+
+def one_line(text):
+    text = " ".join(text.split())
+    return text if len(text) <= LONGEST else text[:LONGEST - 1].rstrip() + "…"
+
+
+def clock(milliseconds):
+    tenths = (milliseconds + 50) // 100
+    return f"{tenths // 600}:{tenths // 10 % 60:02}.{tenths % 10}"
+
+
+def grade_line(data):
+    visible, hidden = data["visible"], data["hidden"]
+    counts = (f"{visible['passed']} of {visible['total']} visible and "
+              f"{hidden['passed']} of {hidden['total']} hidden tests passed")
+    if data["valid"]:
+        return f"The fix works: {counts}"
+    causes = [NOT_COUNTED[reason] for reason in data["invalid_reasons"] if reason in NOT_COUNTED]
+    if causes:
+        return f"The fix does not count because {' and '.join(causes)}: {counts}"
+    return f"The fix does not work: {counts}"
+
+
+def describe(kind, data):
+    if kind == "fight_start":
+        return f"The bell rings. Time limit: {clock(data['limit_ms'])[:-2]}."
+    if kind == "message":
+        line = data["message"]
+    elif kind == "file_read":
+        action = "Read" if data["action"] == "read" else "Searched"
+        path = data["path"] if data["path"] != "." else None
+        line = f"{action} {path or ('a file' if action == 'Read' else 'the project')}"
+    elif kind == "file_edit":
+        line = f"Edited {', '.join(data['paths']) or 'a file'}"
+    elif kind == "command":
+        code = data["exit_code"]
+        ending = "" if code is None else f" (exit {code})"
+        command = one_line(data["command"])
+        if len(command) + len(ending) > LONGEST - 4:
+            command = command[:LONGEST - 5 - len(ending)] + "…"
+        return f"Ran {command}{ending}"
+    elif kind == "test_run":
+        line = f"Its own test run: {data['passed']} passed, {data['failed']} failed"
+    elif kind == "finished":
+        line = f"Finished in {clock(data['time_ms'])}"
+    elif kind == "timeout":
+        line = f"Ran out of time after {clock(data['time_ms'])}"
+    elif kind == "crash":
+        line = f"Stopped after {clock(data['time_ms'])} (exit {data['exit_code']})"
+    elif kind == "grade":
+        line = grade_line(data)
+    elif kind == "foul":
+        line = data["evidence"]
+    elif kind in ("no_contest", "decision"):
+        line = data["reason"]
+    else:
+        raise ValueError(f"No wording for {kind}")
+    return one_line(line) or "No text recorded"
