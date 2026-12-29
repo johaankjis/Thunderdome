@@ -182,7 +182,7 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 
 **What is graded.** Whatever each tool left in its project when it stopped, including after a crash or when time ran out. A crash or timeout is not a foul. A clean referee copy gets the original tests back, then the hidden tests, before anything runs.
 
-**Which lines count.** Added plus removed lines in the patch. Blank lines and comments count. Moving a line counts as one removed and one added. Skip a file when it is a:
+**Which lines count.** Added plus removed lines in the patch. Blank lines and comments count. Moving a line counts as one removed and one added, and renaming a file counts as removing it and adding it back. Skip a file when it is a:
 
 - test: any folder named `test`, `tests` or `__tests__`, or a name matching `test_*.py`, `*_test.py`, `conftest.py`, `*.test.*` or `*.spec.*`
 - lock file: `*.lock`, `package-lock.json`, `pnpm-lock.yaml`, `npm-shrinkwrap.json` or `go.sum`

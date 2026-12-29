@@ -130,7 +130,7 @@ fight() {
   echo "{\"start_ms\":$t,\"exit\":$rc,\"ms\":$ms,\"timed_out\":$late,\"leftover_processes\":${left:-null}}" > "$out/time-$1.json"
 }
 collect() {
-  on $1 --no-stdin -- sudo /opt/td/bin/td-fight 30 bash -c 'cd /srv/td/fight && rm -rf d && mkdir -p d/a d/b && tar -xf /opt/td/fixture.tar -C d/a && cp -rP project/. d/b/ && find d/b \( -name __pycache__ -o -name .pytest_cache -o -name .git \) -prune -exec rm -rf {} + ; cd d && git diff --no-index --no-prefix a b; [ $? -le 1 ]' > "$out/patch-$1.diff"
+  on $1 --no-stdin -- sudo /opt/td/bin/td-fight 30 bash -c 'cd /srv/td/fight && rm -rf d && mkdir -p d/a d/b && tar -xf /opt/td/fixture.tar -C d/a && cp -rP project/. d/b/ && find d/b \( -name __pycache__ -o -name .pytest_cache -o -name .git \) -prune -exec rm -rf {} + ; cd d && git diff --no-index --no-renames --no-prefix a b; [ $? -le 1 ]' > "$out/patch-$1.diff"
 }
 scan() {
   local files
