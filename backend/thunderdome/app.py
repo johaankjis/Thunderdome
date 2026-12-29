@@ -1,0 +1,222 @@
+import asyncio
+import json
+import os
+import re
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path, PurePosixPath
+from typing import Annotated, Literal
+
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+
+from .records import scoreboard
+from .runners import LiveController
+from .storage import TERMINAL, Database, Problem, database_path
+
+Kind = Literal["official", "experiment", "sample"]
+Status = Literal["pending", "running", "grading", "finished", "no_contest"]
+BugType = Literal["python", "frontend", "data", "config", "other"]
+Cursor = Annotated[int, Query(ge=0)]
+OWNER_ROUTE = re.compile(r"/api/(?:bugs/?|fights/?|fights/[^/]+/(?:start|no-contest)/?)")
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class BugInput(Input):
+    title: str = Field(min_length=1, max_length=200)
+    type: BugType
+    report: str = Field(min_length=1, max_length=20000)
+
+
+class FighterInput(Input):
+    tool: str = Field(pattern=r"^[a-z0-9-]{1,40}$")
+    tool_name: str = Field(min_length=1, max_length=60)
+
+
+class FightInput(Input):
+    bug_id: str
+    kind: Kind
+    limit_ms: int = Field(ge=1000, le=600000)
+    a: FighterInput
+    b: FighterInput
+
+
+class NoContestInput(Input):
+    reason: str = Field(min_length=1)
+
+
+def error(status, code, message):
+    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+
+
+def stream_cursor(request, after):
+    value = request.headers.get("last-event-id")
+    if value is None or value == "":
+        return after
+    if not re.fullmatch(r"[0-9]+", value):
+        raise Problem(422, "validation_error", "Last-Event-ID must be a nonnegative integer")
+    # SQLite row IDs are signed 64-bit. A larger cursor matches no events.
+    value = value.lstrip("0") or "0"
+    return max(after, int(value[:20]))
+
+
+def static_response(directory, raw_path):
+    path = PurePosixPath(raw_path)
+    if directory is None or path.is_absolute() or ".." in path.parts or "\\" in raw_path:
+        raise Problem(404, "not_found", "No page with that path")
+    for candidate in (directory / path, directory / "index.html"):
+        try:
+            candidate = candidate.resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if not candidate.is_relative_to(directory):
+            raise Problem(404, "not_found", "No page with that path")
+        if candidate.is_file():
+            return FileResponse(candidate)
+    raise Problem(404, "not_found", "No page with that path")
+
+
+def create_app():
+    database = Database(database_path())
+    token = os.environ.get("TD_OWNER_TOKEN", "")
+    live = LiveController(os.environ.get("TD_LIVE_FIGHTS") == "1")
+    static = os.environ.get("TD_STATIC_DIR")
+    directory = Path(static).resolve() if static else None
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        await run_in_threadpool(database.initialize, recover=True)
+        yield
+
+    app = FastAPI(
+        lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False,
+    )
+    app.state.database = database
+
+    @app.middleware("http")
+    async def owner_auth(request, call_next):
+        if request.method == "POST" and OWNER_ROUTE.fullmatch(request.url.path):
+            if len(token) < 32:
+                return error(503, "owner_access_disabled", "Owner access is disabled")
+            scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
+            matches = secrets.compare_digest(token.encode("utf-8"), supplied.encode("utf-8"))
+            if scheme.lower() != "bearer" or not matches:
+                return error(401, "unauthorized", "A valid owner token is required")
+        return await call_next(request)
+
+    @app.exception_handler(Problem)
+    async def problem_handler(_request, exc):
+        return error(exc.status, exc.code, str(exc))
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_handler(_request, _exc):
+        return error(422, "validation_error", "The request did not match the expected format")
+
+    @app.exception_handler(HTTPException)
+    async def http_handler(_request, exc):
+        code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
+        response = error(exc.status_code, code, str(exc.detail))
+        response.headers.update(exc.headers or {})
+        return response
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(_request, _exc):
+        return error(500, "internal_error", "The server could not complete this request")
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok", "live_fights_enabled": live.enabled, "contract_version": 1}
+
+    @app.get("/api/fights")
+    def fights(kind: Kind | None = None, status: Status | None = None,
+               limit: Annotated[int, Query(ge=1, le=100)] = 50):
+        with database.transaction() as db:
+            return {"fights": database.list_fights(db, kind, status, limit, summary=True)}
+
+    @app.get("/api/fights/{fight_id}")
+    def fight(fight_id: str):
+        with database.transaction() as db:
+            return database.fight(db, fight_id)
+
+    @app.get("/api/fights/{fight_id}/events")
+    def events(fight_id: str, after: Cursor = 0):
+        with database.transaction() as db:
+            database.require_fight(db, fight_id)
+            return {"events": database.events(db, fight_id, after)}
+
+    @app.get("/api/fights/{fight_id}/events/stream")
+    def stream(fight_id: str, request: Request, after: Cursor = 0):
+        initial = stream_cursor(request, after)
+        with database.transaction() as db:
+            database.require_fight(db, fight_id)
+
+        def batch(cursor):
+            with database.transaction() as db:
+                status = database.require_fight(db, fight_id)["status"]
+                return database.events(db, fight_id, cursor), status in TERMINAL
+
+        async def frames():
+            cursor = initial
+            while not await request.is_disconnected():
+                events, over = await run_in_threadpool(batch, cursor)
+                for item in events:
+                    cursor = item["id"]
+                    yield f"id: {cursor}\nevent: fight_event\ndata: {json.dumps(item)}\n\n"
+                if over:
+                    yield "event: end\ndata: {}\n\n"
+                    return
+                await asyncio.sleep(0.25)
+
+        return StreamingResponse(frames(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.get("/api/fights/{fight_id}/replay")
+    def replay(fight_id: str):
+        with database.transaction() as db:
+            fight = database.fight(db, fight_id)
+            if fight["status"] not in TERMINAL:
+                raise Problem(409, "not_finished", "This fight has not ended yet")
+            return {"fight": fight, "events": database.events(db, fight_id)}
+
+    @app.get("/api/scoreboard")
+    def scores(kind: Kind = "official"):
+        if kind == "experiment":
+            raise Problem(400, "not_scored", "Experiments are not scored")
+        with database.transaction() as db:
+            finished = database.list_fights(db, kind, "finished", summary=True)
+            cancelled = database.list_fights(db, kind, "no_contest", summary=True)
+        return scoreboard(kind, finished + cancelled)
+
+    @app.post("/api/bugs", status_code=201)
+    def add_bug(body: BugInput):
+        return database.create_bug(body.model_dump())
+
+    @app.post("/api/fights", status_code=201)
+    def add_fight(body: FightInput):
+        return database.create_fight(body.model_dump())
+
+    @app.post("/api/fights/{fight_id}/start", status_code=202)
+    def start(fight_id: str):
+        return live.run(fight_id)
+
+    @app.post("/api/fights/{fight_id}/no-contest")
+    def no_contest(fight_id: str, body: NoContestInput):
+        with database.transaction(write=True) as db:
+            database.transition(db, fight_id, "no_contest", reason=body.reason)
+            return database.fight(db, fight_id)
+
+    @app.get("/{path:path}", include_in_schema=False)
+    @app.head("/{path:path}", include_in_schema=False)
+    def frontend(path: str):
+        if path == "api" or path.startswith("api/"):
+            raise Problem(404, "not_found", "No API route with that path")
+        return static_response(directory, path)
+
+    return app
