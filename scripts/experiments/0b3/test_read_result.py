@@ -1,0 +1,110 @@
+"""Run with: python3 -m unittest discover -s scripts/experiments/0b3 -p 'test_read*.py'
+
+The failure samples in standin/ are real tool output, captured from a fake local provider.
+"""
+import contextlib
+import io
+import json
+import pathlib
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import read_result
+import watch_cli
+
+HERE = pathlib.Path(__file__).parent
+CLAUDE_OK = "\n".join(map(json.dumps, [
+    {"type": "system", "subtype": "init", "model": "claude-x",
+     "tools": ["Read", "Edit", "Write"], "mcp_servers": []},
+    {"type": "assistant", "message": {"model": "claude-x", "content": []}},
+    {"type": "result", "is_error": False, "result": "OK", "modelUsage": {"claude-x": {}, "claude-small": {}}}]))
+CODEX_OK = "\n".join(map(json.dumps, [
+    {"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}, {"type": "turn.completed"}]))
+
+
+def sample(name):
+    return (HERE / "standin" / f"{name}.sh").read_text().split("<<'E'\n")[1].split("\nE\n")[0]
+
+
+class ReadResult(unittest.TestCase):
+    def run_it(self, a=CLAUDE_OK, b=CODEX_OK, exit_a=0, exit_b=0, models=("gpt-x",), mode="standin", check=False):
+        with tempfile.TemporaryDirectory() as folder:
+            run = pathlib.Path(folder)
+            (run / "meta.json").write_text(json.dumps({"mode": mode}))
+            for corner, text, code in (("a", a, exit_a), ("b", b, exit_b)):
+                (run / f"events-{corner}.jsonl").write_text(text)
+                (run / f"time-{corner}.json").write_text(json.dumps({
+                    "exit": code, "timed_out": False, "leftover_processes": 0}))
+            (run / "models-b.json").write_text(json.dumps(models))
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = read_result.check_claude(run) if check else read_result.main(run)
+            return code, json.loads((run / "result.json").read_text())
+
+    def test_normal_fight_is_graded_and_names_models(self):
+        code, r = self.run_it()
+        self.assertEqual((code, r["outcome"]), (0, "graded"))
+        self.assertEqual(r["a"]["models_used"], ["claude-x"])
+        self.assertEqual(r["b"]["models_requested"], ["gpt-x"])
+        self.assertEqual(r["b"]["models_used"], [])
+
+    def test_real_failures_are_no_contests(self):
+        for name, reason in (("claude-login", "login"), ("claude-limit", "usage limit"), ("codex-login", "login"), ("codex-limit", "usage limit")):
+            with self.subTest(name):
+                tool = name.split("-")[0]
+                corner = "a" if tool == "claude" else "b"
+                code, r = self.run_it(**{corner: sample(name), f"exit_{corner}": 1})
+                self.assertEqual((code, r["no_contest_reasons"]), (3, [f"{tool}: {reason}"]))
+                self.assertEqual(r[corner]["models_used"], [])
+
+    def test_expired_codex_login(self):
+        text = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+        code, _ = self.run_it(b=json.dumps({"type": "turn.failed", "error": {"message": text}}), exit_b=1)
+        self.assertEqual(code, 3)
+
+    def test_claude_stopped_at_first_rejection(self):
+        for name, reason in (("claude-login", "login"), ("claude-limit", "usage limit")):
+            with self.subTest(name):
+                code, result = self.run_it(a=sample(name).splitlines()[0], exit_a=77)
+                self.assertEqual((code, result["a"]["problem"]), (3, reason))
+
+    def test_limit_reached_halfway_is_a_no_contest(self):
+        code, _ = self.run_it(b=CODEX_OK + "\n" + sample("codex-limit"), exit_b=1)
+        self.assertEqual(code, 3)
+
+    def test_recovered_problem_is_graded(self):
+        retry = json.dumps({"type": "system", "subtype": "api_retry", "error": "rate_limit"})
+        self.assertEqual(self.run_it(a=retry + "\n" + CLAUDE_OK, exit_a=1)[0], 0)
+
+    def test_crash_and_other_errors_are_not_no_contests(self):
+        self.assertEqual(self.run_it(a="", exit_a=7)[0], 0)
+        other = json.dumps({"type": "turn.failed", "error": {"message": "stream disconnected before completion"}})
+        self.assertEqual(self.run_it(b=other, exit_b=1)[0], 0)
+
+    def test_real_infrastructure_and_unknown_provider_errors_are_no_contests(self):
+        self.assertEqual(self.run_it(a="", exit_a=7, mode="real")[0], 3)
+        self.assertEqual(self.run_it(exit_b=1, mode="real")[0], 3)
+
+    def test_claude_check_requires_local_tools_and_a_real_reply(self):
+        self.assertEqual(self.run_it(check=True)[0], 0)
+        for bad in ("RemoteTrigger", "DesignSync", "PushNotification", "Bash", "WebSearch", "mcp__x"):
+            with self.subTest(tool=bad):
+                a = CLAUDE_OK.replace('"Write"', f'"{bad}"')
+                self.assertEqual(self.run_it(a=a, check=True)[0], 3)
+                self.assertEqual(self.run_it(a=a, mode="real")[0], 3)
+        self.assertEqual(self.run_it(a=CLAUDE_OK.replace('"OK"', '"Hello"'), check=True)[0], 3)
+
+    def test_watch_stops_on_cli_failures_but_ignores_fighter_text(self):
+        self.assertTrue(watch_cli.should_stop("claude", next(read_result.events(sample("claude-login")))))
+        self.assertTrue(watch_cli.should_stop("codex", {"type": "error", "message": "Reconnecting..."}))
+        self.assertFalse(watch_cli.should_stop("codex", {"type": "item.completed", "item": {"text": "error"}}))
+
+    def test_fighter_text_cannot_claim_a_no_contest(self):
+        text = "401 Unauthorized. You've hit your usage limit. " + json.dumps({"error": "authentication_failed"})
+        claude = json.dumps({"type": "assistant", "message": {"model": "claude-x", "content": [{"type": "text", "text": text}]}})
+        codex = json.dumps({"type": "item.completed", "item": {"type": "command_execution", "aggregated_output": text}})
+        self.assertEqual(self.run_it(a=claude, b=codex + "\n" + text, exit_a=1, exit_b=1)[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

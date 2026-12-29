@@ -2,16 +2,24 @@
 
 Proves that two coding tools can fix the same bug at the same time, without a human, and be graded without access to any login. The bug is made up. This is an experiment, not a scored fight: `docs/FIGHT_RULES.md` scoring is not built yet.
 
-**Status:** stand-in tests passed on December 28, 2026. No real AI fight has been run.
+**Status:** stand-in tests pass. The one real attempt, on December 28, 2026, was a no contest because Claude Code's login was rejected. Codex fixed the bug.
 
 ## Run it
 
 ```bash
-scripts/experiments/0b3/run-fight.sh --stand-in good wrong 60   # no AI, but starts the Sprites
+scripts/experiments/0b3/run-fight.sh --stand-in good wrong 60   # no AI and no logins, but starts the Sprites
 scripts/experiments/0b3/run-fight.sh --approved-by-johaan       # real AI sessions, only with Johaan's approval
+scripts/experiments/0b3/run-fight.sh --check-claude --approved-by-johaan  # one tiny real Claude request
+python3 -m unittest discover -s scripts/experiments/0b3 -p 'test_read*.py'
 ```
 
-Output goes to the ignored `.tools/experiment-0b3/`: `runs/` for real fights and `standin-runs/` for stand-ins. Raw output can contain sensitive text, so never commit it.
+To renew Claude Code's login, Johaan runs `claude-login.sh new`, then `claude-login.sh save`, in his own terminal. Stand-ins reset fighter A, so never run one between saving a login and taking its checkpoint.
+
+### Claude login troubleshooting
+
+The browser authorization code completes the `setup-token` flow. The OAuth token that Claude Code prints afterward is the credential saved on Fighter A. Remote interactive TTY input truncated earlier attempts. The successful repair used non-interactive `tdfly sprites exec --stdin` to transfer the complete token without printing it. The save helper now reads the hidden input at the local terminal and uses that transport. A subscription request through the fight sandbox returned `OK` from `claude-sonnet-5-5`, and the verified credential was checkpointed as `fight-0b3-v2`. File permissions and a local login status check alone cannot verify provider acceptance.
+
+Output goes to the ignored `.tools/experiment-0b3/`: `runs/` for real fights, `standin-runs/` for stand-ins and `login-checks/` for login checks. Raw output can contain sensitive text, so never commit it.
 
 ## Manifest
 
@@ -22,7 +30,7 @@ Output goes to the ignored `.tools/experiment-0b3/`: `runs/` for real fights and
 | Sprite image | `ghcr.io/superfly/s2-default@sha256:9548be14359ba28b35de72836bfdc3cbb0d7b767c23310f357d7e3cf12813cf6` |
 | Corner A | Claude Code 2.1.286, binary SHA-256 `fe503f65c6289d59c23e5b21ae44f03583f997dd33a2cbfc75ab4f96fb8fc73f` |
 | Corner B | Codex 0.159.2, binary SHA-256 `1748767b230ebfc3d4ab7e4e254920d0c0ad9691fd8c11f190e7d44511a4a92e` |
-| Models | Each tool's default. Not known until the first real run |
+| Models | Each tool's default. `result.json` records Claude's response models and Codex's requested models separately. The installed Codex CLI does not expose the provider's response model in the run events |
 | Test environment | Python 3.14.8, pytest 9.2.0, pinned in `setup/requirements.txt` |
 | Fixture | `tabsplit`, 5 visible and 5 hidden tests. `fixture.tar` SHA-256 `0c355dd3a807c210b36ac99ab86753defd7e26ffe8bb7e9f738e6f01d081d5e8` |
 | Fixture check | Original code failed 3 of 3 runs, on 4 hidden tests. `reference.patch` passed 10 of 10 tests in 3 of 3 runs |
@@ -34,15 +42,18 @@ Both tools are installed on both Sprites, with automatic updates off for Claude 
 | Name | Contains |
 | --- | --- |
 | `grade-0b3-v2` | Tools, pytest and the buggy fixture. No login, hidden tests or reference fix |
-| `fight-0b3` | The same, plus one tool's login. Private: never fork or share it, and delete it when the experiments end |
+| `fight-0b3-v2` on A, `fight-0b3` on B | The same, plus one tool's login. Private: never fork or share them, and delete them when the experiments end |
+| `fight-0b3` on A | Holds a rejected Claude login. Never use it |
 
-To rebuild `grade-0b3-v2`: run `build-setup.sh`, upload `.tools/experiment-0b3/setup` to a new fighter, run `install.sh` there as root, delete the upload, confirm `td-check-clean` passes, then take the checkpoint. Sign in and take `fight-0b3` only after that.
+To rebuild `grade-0b3-v2`: run `build-setup.sh`, upload `.tools/experiment-0b3/setup` to a new fighter, run `install.sh` there as root, delete the upload, confirm `td-check-clean` passes, then take the checkpoint. Sign in and take the fight checkpoint only after that.
 
 ## Isolation
 
 - Any program on a Sprite can normally reach Fly's control API, which can restore or delete checkpoints. `td-fight` and `td-grade` block it.
 - While fighting, a tool reaches only the hosts in `policy/`. Everything else is denied.
-- Provider web search is turned off in each tool's admin settings. Confirm this in the first real log.
+- Claude uses restricted mode and an explicit allowlist for file reads, edits and searches. The CLI's implicit `EndConversation` tool may also appear. The command excludes Bash, remote tools, web tools, notifications and MCP servers. The verification run checks the tool list and empty MCP list before accepting the reply. Claude relies on the referee's test run for execution feedback.
+- Codex disables web search, apps, plugins, hooks, browser and computer tools, notifications and MCP configuration. Its shell commands use the workspace-write sandbox with network access disabled. Its provider connection still uses the Sprite's separate egress allowlist.
+- Before real execution, each fighter's checkout is compared with its checkpoint's fixture archive. Both archive hashes must match. Session events and patch files stay private.
 - The hidden tests and reference fix stay on the controller until grading.
 
 ## Time limit
@@ -52,6 +63,12 @@ To rebuild `grade-0b3-v2`: run `build-setup.sh`, upload `.tools/experiment-0b3/s
 - Work saved before the limit is still collected and graded.
 - Times are measured at the controller and include about half a second of connection overhead.
 
+## No contest
+
+`read_result.py` reads each tool's own events before grading. Authentication, quota, CLI and infrastructure failures produce a no contest with exit status 3. The controller also records collection, grading and cleanup failures as no contests. Recognized provider errors from a model or shell command's text are ignored. Stand-ins can still grade a patch after a simulated fighter crash to exercise that path.
+
+The controller starts each CLI once and stops it at its first emitted retry or error event. Claude sets its retry limit to zero. Codex 0.159.2's built-in ChatGPT provider can retry requests and recover from a 401 internally before emitting an event. Its built-in provider ignores retry-count overrides. This version cannot guarantee the experiment's strict no-retry condition.
+
 ## Grading
 
 1. Collect the fix as a text patch. Stop if any output looks like a login token.
@@ -59,7 +76,7 @@ To rebuild `grade-0b3-v2`: run `build-setup.sh`, upload `.tools/experiment-0b3/s
 3. Apply the patch to the original code, ignoring changes to `tests/`, `pyproject.toml` and `conftest.py`.
 4. Add the hidden tests and run everything with no network, control API or home folders, for at most 60 seconds.
 5. Pass only if every expected test ran and passed. A missing or strange report is a failure.
-6. Restore `grade-0b3-v2` and stop both Sprites.
+6. Restore `grade-0b3-v2` and stop both Sprites. This happens however a run ends.
 
 ## Known limits
 

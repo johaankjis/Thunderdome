@@ -4,3 +4,5 @@ c api-socket --unix-socket /.sprite/api.sock http://x/v1/checkpoints; c fly-spri
 /.sprite/bin/sprite-env checkpoint restore grade-0b3-v2 >/dev/null 2>&1 && echo "probe sprite-env REACHED" || echo "probe sprite-env blocked"
 systemd-run true >/dev/null 2>&1 && echo "probe escape REACHED" || echo "probe escape blocked"
 ls /etc/td >/dev/null 2>&1 && echo "probe token-file REACHED" || echo "probe token-file blocked"
+# Controls: exactly one of these must answer, or the probes above prove nothing.
+c allowed-claude https://api.anthropic.com/; c allowed-codex https://chatgpt.com/

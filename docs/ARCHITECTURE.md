@@ -73,6 +73,8 @@ A working example is in `scripts/experiments/0b3/`.
 
 **TEST FIRST:** the exact flags, each tool's sign in on a Sprite with no browser, and whether it can edit files and run commands without stopping to ask. Check `--help` for the installed version. Also confirm that each plan's terms allow automated use, and how that usage is billed.
 
+The 0B.3 controller uses Claude Code's restricted mode with local file tools only. It disables remote and connector tools in the model session, while the Sprite policy separately limits provider network access. Codex uses its workspace-write command sandbox with no network, disables web search and external integrations, and connects to the provider through the Sprite policy. See the [experiment manifest](../scripts/experiments/0b3/README.md) for the pinned versions and their retry and model-reporting limits.
+
 Write one adapter per tool with the same interface:
 
 ```python
