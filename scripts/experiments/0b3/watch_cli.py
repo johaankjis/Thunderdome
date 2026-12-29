@@ -5,17 +5,27 @@ import subprocess
 import sys
 
 
-CLAUDE_TOOLS = {"Read", "Edit", "Write", "Glob", "Grep", "EndConversation"}
+CLAUDE_TOOLS = {"Read", "Edit", "Write", "Glob", "Grep"}
+CLAUDE_SECURITY_PLUGIN = {
+    "name": "cc-plugin-sec-default",
+    "path": "builtin",
+    "source": "cc-plugin-sec-default@builtin",
+}
 
 
 def claude_restricted(event):
     tools = event.get("tools")
+    plugins = event.get("plugins")
     return (
         isinstance(tools, list)
-        and {"Read", "Edit"}.issubset(tools)
-        and all(tool in CLAUDE_TOOLS for tool in tools)
+        and len(tools) == len(CLAUDE_TOOLS)
+        and all(isinstance(tool, str) for tool in tools)
+        and set(tools) == CLAUDE_TOOLS
         and event.get("mcp_servers") == []
-        and not event.get("plugins")
+        and (
+            plugins == []
+            or (event.get("claude_code_version") == "2.1.286" and plugins == [CLAUDE_SECURITY_PLUGIN])
+        )
     )
 
 

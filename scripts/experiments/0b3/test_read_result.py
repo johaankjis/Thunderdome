@@ -15,8 +15,8 @@ import watch_cli
 
 HERE = pathlib.Path(__file__).parent
 CLAUDE_OK = "\n".join(map(json.dumps, [
-    {"type": "system", "subtype": "init", "model": "claude-x",
-     "tools": ["Read", "Edit", "Write"], "mcp_servers": []},
+    {"type": "system", "subtype": "init", "model": "claude-x", "claude_code_version": "2.1.286",
+     "tools": ["Read", "Edit", "Write", "Glob", "Grep"], "mcp_servers": [], "plugins": []},
     {"type": "assistant", "message": {"model": "claude-x", "content": []}},
     {"type": "result", "is_error": False, "result": "OK", "modelUsage": {"claude-x": {}, "claude-small": {}}}]))
 CODEX_OK = "\n".join(map(json.dumps, [
@@ -93,6 +93,28 @@ class ReadResult(unittest.TestCase):
                 self.assertEqual(self.run_it(a=a, check=True)[0], 3)
                 self.assertEqual(self.run_it(a=a, mode="real")[0], 3)
         self.assertEqual(self.run_it(a=CLAUDE_OK.replace('"OK"', '"Hello"'), check=True)[0], 3)
+
+    def test_claude_accepts_only_exact_builtin_guard_metadata(self):
+        init = next(read_result.events(CLAUDE_OK))
+        guard = {"name": "cc-plugin-sec-default", "path": "builtin", "source": "cc-plugin-sec-default@builtin"}
+        self.assertFalse(watch_cli.should_stop("claude", init))
+        self.assertFalse(watch_cli.should_stop("claude", {**init, "plugins": [guard]}))
+        self.assertTrue(watch_cli.should_stop("claude", {**init, "plugins": [guard], "claude_code_version": "2.1.287"}))
+        for plugins in (
+            [guard, guard], [{**guard, "name": "unknown"}], [{**guard, "path": "/tmp/plugin"}],
+            [{**guard, "source": "cc-plugin-sec-default@other"}], [{**guard, "tools": ["Bash"]}],
+            [{"name": "cc-plugin-plugin-authoring", "path": "builtin", "source": "cc-plugin-plugin-authoring@builtin"}],
+            None,
+        ):
+            with self.subTest(plugins=plugins):
+                self.assertTrue(watch_cli.should_stop("claude", {**init, "plugins": plugins}))
+
+    def test_builtin_guard_does_not_allow_other_tools_or_mcp_servers(self):
+        init = next(read_result.events(CLAUDE_OK))
+        init["plugins"] = [{"name": "cc-plugin-sec-default", "path": "builtin", "source": "cc-plugin-sec-default@builtin"}]
+        for tools in (init["tools"] + ["RemoteTrigger"], init["tools"][:-1]):
+            self.assertTrue(watch_cli.should_stop("claude", {**init, "tools": tools}))
+        self.assertTrue(watch_cli.should_stop("claude", {**init, "mcp_servers": [{"name": "external"}]}))
 
     def test_watch_stops_on_cli_failures_but_ignores_fighter_text(self):
         self.assertTrue(watch_cli.should_stop("claude", next(read_result.events(sample("claude-login")))))

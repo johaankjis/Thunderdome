@@ -51,7 +51,8 @@ To rebuild `grade-0b3-v2`: run `build-setup.sh`, upload `.tools/experiment-0b3/s
 
 - Any program on a Sprite can normally reach Fly's control API, which can restore or delete checkpoints. `td-fight` and `td-grade` block it.
 - While fighting, a tool reaches only the hosts in `policy/`. Everything else is denied.
-- Claude uses restricted mode and an explicit allowlist for file reads, edits and searches. The CLI's implicit `EndConversation` tool may also appear. The command excludes Bash, remote tools, web tools, notifications and MCP servers. The verification run checks the tool list and empty MCP list before accepting the reply. Claude relies on the referee's test run for execution feedback.
+- Claude uses restricted mode with exactly `Read`, `Edit`, `Write`, `Glob` and `Grep`. The command excludes Bash, remote tools, web tools, notifications and MCP servers. Claude relies on the referee's test run for execution feedback.
+- Session settings disable the `AGENTS.md` loader and plugin-authoring skill. The initialization check accepts only the exact built-in metadata for `cc-plugin-sec-default`, which protects managed policy from user plugins. Claude Code 2.1.286 reports no skills, agents, hooks, MCP or LSP components for that guard. The same check still requires all five coding tools and zero MCP servers. [Claude Code built-in mods](https://code.claude.com/docs/en/plugins/mods/overview#mods-built-into-claude-code)
 - Codex disables web search, apps, plugins, hooks, browser and computer tools, notifications and MCP configuration. Its shell commands use the workspace-write sandbox with network access disabled. Its provider connection still uses the Sprite's separate egress allowlist.
 - Before real execution, each fighter's checkout is compared with its checkpoint's fixture archive. Both archive hashes must match. Session events and patch files stay private.
 - The hidden tests and reference fix stay on the controller until grading.

@@ -81,7 +81,8 @@ fight() {
     claude -p --output-format stream-json --verbose --no-session-persistence
     --restricted --permission-mode acceptEdits --tools Read,Edit,Write,Glob,Grep
     --disallowedTools 'mcp__*' RemoteTrigger DesignSync PushNotification WebSearch WebFetch
-    --strict-mcp-config --mcp-config '{"mcpServers":{}}')
+    --strict-mcp-config --mcp-config '{"mcpServers":{}}'
+    --settings '{"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false}}')
   if [ "$1" = b ]; then
     cmd=(python3 -I -c "$(cat watch_cli.py)" codex env -u OPENAI_API_KEY -u CODEX_API_KEY -u OPENAI_BASE_URL
       codex exec --json --skip-git-repo-check --strict-config --ignore-user-config --sandbox workspace-write
