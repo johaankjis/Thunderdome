@@ -1,6 +1,6 @@
 # Deployment plan for `td-ref`
 
-**Nothing here has been done.** Every step that changes Fly.io, a connector or the public site waits for Johaan. Fly's pages were read on December 29, 2026. Amounts are Fly's list prices.
+**Nothing here has been done.** No upgrade, no new Sprite, no connector. Every step that changes Fly.io, a connector or the public site waits for Johaan. Fly's pages were read on December 29, 2026. Amounts are Fly's list prices.
 
 ## What Fly says today
 
@@ -22,41 +22,115 @@ Prices: CPU $0.0385 an hour, memory $0.021875 per GB hour, awake storage $0.50 a
 
 **Unclear, check in the dashboard first:** the exact threshold amount, whether a card is already on file, how much credit is left, and what the page says just before the upgrade is confirmed. One Fly page says "100 active Sprites" where the others say "running". Either is far more than we need.
 
-## What an upgrade changes
+## Credits and the monthly reset
 
-- It is for the **whole organization**, so the other project's Sprite also loses the free $5 and starts being billed. Its settings and data are not touched by a plan change as far as Fly's pages say, but they do not promise it
-- Usage by the whole organization from December 1 to 29 comes to about **$0.15** at list price, almost all of it storage requests. That is what the change would bill for December so far
+- **The free $5** goes away on upgrade, and the whole month is billed from the first cent. For December that is about **$0.15** so far, for the whole organization
+- **The $1 welcome credit** is used first and ends 7 days after the account was made. Fly does not say whether an unused part survives an upgrade. Treat it as gone
+- **Purchased credit** still applies
+- **Spend limits ignore credits.** They count usage at list price
+- **Every spend limit starts again at $0 on January 1 at 00:00 UTC, which is December 31 at 7:00 PM Eastern.** So `td-ref` has $0.50 for December 30 and 31, and another $0.50 for all of January. A Sprite that its limit stopped can start again then
 - January has no free $5 while we are on Developer
 
-## What `td-ref` would cost
+**Johaan checks in the dashboard before upgrading**, because Fly's pages leave it open: how much credit is left, whether a card is on file, the amount that triggers an early charge, and what the page says just before the upgrade is confirmed.
 
-Smallest useful size: 1 CPU, 1 GB of memory, a few GiB of disk, asleep when nobody visits.
+An upgrade is for the **whole organization**, so the other project's Sprite also loses the free $5. Nothing in Fly's pages says its settings or data change, but they do not promise it either.
 
-| Case | Estimate |
+## Limits
+
+| What | Limit |
 | --- | --- |
-| Asleep all month with 5 GiB | $0.10 |
-| Awake, CPU mostly idle | About $0.03 an hour |
-| Awake with the CPU fully busy | About $0.07 an hour |
-| Awake without a break from December 30 to January 5, mostly idle | About $4 |
+| `td-ref` | 1 CPU, 1 GB of memory, 10 GB of disk, sleeps after 1 minute, **$0.50 a month** |
+| `td-fighter-a`, `td-fighter-b` | Unchanged: $0.18 a month each |
+| Organization alert | Unchanged: **$1**. It only sends an email |
+| Together, our three Sprites | About **$0.86 a month**, plus a few cents of overshoot and sleeping storage |
 
-One open live view or a bot can keep it awake, so the limit matters more than the estimate.
+$0.50 is about **16 hours awake** for `td-ref` when mostly idle ($0.03 an hour), or 7 hours fully busy ($0.07 an hour). When it is used up, **the site goes down until the next month or until Johaan raises the limit**. That is right for private testing. It is not enough for public judging, so that is a separate decision before going public.
 
-## Recommended plan
+## Private deployment, December 30
 
-1. **Johaan** checks the four unclear points above, then moves the organization to Developer on December 30. Waiting for January 1 saves only cents and leaves no time for problems
-2. **Johaan** sets an organization spend alert at $5. It is only an email
-3. Create `td-ref` with 1 CPU, 1 GB, 10 GB of disk and a short idle time, and set its spend limit to **$3** in the same step. Keep both fighters at $0.18. The most our three Sprites can then cost in a month is about $3.40 plus a few cents
-4. Keep its address private. Copy a built release: code, the built site and a database made only from cleaned replays. No Fly token, tool login, raw run folder or owner token goes to it, and live fights stay off
-5. **Johaan** connects Box, limited to the name prefix `td-ref`. Then prove one export: the folder call, the upload address, and the size limit, which Fly's pages give as both 32 MB and 50 MiB
-6. Check with a private browser window that nothing starts a fight, then **Johaan** makes the address public
-7. After judging: download the exports, destroy `td-ref`, and go back to Free if it is still wanted
+Run everything from the project folder. `F` is `scripts/experiments/0b3/tdfly`. Nothing here opens the site to the public.
 
-**Stop at once** if the bill shows anything unexpected, the spend limit cannot be set, or a step needs a fifth resource.
+**1. Johaan: upgrade.** Check the four points above, then move the organization to Developer. Leave the alert at $1. Then I check that nothing else changed:
 
-**If Johaan prefers not to upgrade:** finish all fights, then replace one fighter with `td-ref`. It is free, but ends two-tool fights and deletes that fighter's checkpoints.
+```bash
+F=scripts/experiments/0b3/tdfly
+$F sprites list -o personal -q                                  # td-fighter-a, td-fighter-b and the other project's Sprite
+$F sprites spend-limit -o personal -s td-fighter-a              # $0.18
+$F sprites spend-limit -o personal -s td-fighter-b              # $0.18
+```
+
+**2. Build the release.** It holds the code, the site and a new database with the sample fights and the recorded fights we name. It has no tokens, logins, tests, controller or raw run folders. The script refuses to run with uncommitted changes.
+
+```bash
+scripts/dev/make-release.sh .tools/experiment-0b3/runs/20261229T153901Z
+```
+
+**3. Create `td-ref` stopped, and limit it before it ever runs.**
+
+```bash
+$F sprites create td-ref -o personal --max-cpus 1 --max-ram-gb 1 --max-disk-gb 10 --idle-timeout 1m \
+  --label role:referee --no-start --skip-console
+$F sprites spend-limit set -o personal -s td-ref 0.50
+$F sprites spend-limit -o personal -s td-ref                    # must say $0.50. If not, destroy td-ref and stop
+$F sprites url -o personal -s td-ref                            # must say private
+```
+
+**4. Install and start it.**
+
+```bash
+$F sprites file push -o personal -s td-ref .tools/td-ref-release.tar.gz /tmp/release.tar.gz
+$F sprites exec -o personal -s td-ref --no-port-forward -- bash -ec '
+  mkdir -p ~/thunderdome && tar -xzf /tmp/release.tar.gz -C ~/thunderdome && rm /tmp/release.tar.gz
+  cd ~/thunderdome && python3 -m venv venv && venv/bin/pip install -q -r backend/requirements.txt
+  cat COMMIT && pwd'
+```
+
+Use the folder it prints as `D`. No owner token is set, so every owner route answers `503`. `TD_LIVE_FIGHTS` is not set, so no fight can start.
+
+```bash
+D=/the/folder/it/printed
+$F sprites services register -o personal -s td-ref http --port 8080 --cwd $D/backend \
+  --env TD_DB=$D/data/thunderdome.sqlite3 --env TD_STATIC_DIR=$D/site \
+  -- $D/venv/bin/python -m thunderdome --host 0.0.0.0 --port 8080
+```
+
+**5. Verify while it is private.**
+
+```bash
+$F sprites exec -o personal -s td-ref --no-port-forward -- curl -s http://127.0.0.1:8080/api/health
+$F sprites exec -o personal -s td-ref --no-port-forward -- curl -s -X POST http://127.0.0.1:8080/api/fights
+$F sprites grants list -o personal                              # nothing that starts with url-public- for td-ref
+$F sprites proxy -o personal -s td-ref 8081:8080                # then open http://127.0.0.1:8081
+URL=the-address-from-step-3
+curl -s -o /dev/null -w '%{http_code}\n' "$URL"                 # from outside, without a login: must not be 200
+```
+
+- Health must say `"live_mode": "off"` and `"live_fights_enabled": false`. The `POST` must say `owner_access_disabled`
+- Open a replay, the scoreboard and an unknown address on a phone and a computer
+- Leave it alone for 5 minutes and check that it went to sleep. Open it again and check that it wakes up
+- Check `spend-limit` again after an hour. More than $0.10 means something keeps it awake: stop it with `$F sprites stop -o personal td-ref --cold`
+
+**6. Box, only when Johaan says so.** Johaan opens the organization's Connectors page, adds Box, and signs in. A new connector refuses every Sprite until it has a rule. On its Access Configuration card he sets **Name Prefix `td-ref`** and **Sprite Label `role:referee`**, and never "Allow all sprites". Both must match, so no fighter and no other project can use it.
+
+```bash
+$F sprites connectors find box -o personal -s td-ref --json          # connected, with a gateway address
+$F sprites connectors find box -o personal -s td-fighter-a --json    # must be restricted. This wakes the fighter briefly
+```
+
+Then register the service again with `--env TD_BOX_GATEWAY=<gateway address>`, and prove one export: the folder, the seven files and their SHA-1. If Box needs its separate upload address, set `TD_BOX_UPLOAD_GATEWAY` too. Uploading through the connector has never been tried.
+
+**Stop at once** if a bill shows anything unexpected, the limit cannot be set, the address is not private, or a step needs another resource.
+
+**Undo:** `$F sprites destroy -o personal -s td-ref`. Nothing on it is the only copy, except exports that are still waiting.
 
 ## Before anything is public
 
+- Johaan decides on a higher `td-ref` limit for judging, and the same day decides on the alert. About $4 covers December 30 to January 5 awake without a break
+- Johaan makes the address public himself: `$F sprites config update -o personal td-ref --url-auth public`
 - The `tabsplit` bug is a **demonstration only**. Its hidden tests are in this repository, so once the repository is public it can never be a blind test. The server refuses to run or import it as an official fight. Keep hidden tests for real fights outside the repository
-- The fighters need new checkpoints with the shared test runner. See `scripts/experiments/0b3/README.md`
-- Johaan approves the scoring and foul rules
+- The fighters need new checkpoints with the shared test runner and `td-clock`. See `scripts/experiments/0b3/README.md`
+- Johaan confirms the corrected scoring and foul rules in `API.md`
+
+**If Johaan prefers not to upgrade:** finish all fights, then replace one fighter with `td-ref`. It is free, but ends two-tool fights and deletes that fighter's checkpoints.
+
+After judging: download the exports, destroy `td-ref`, and go back to Free if it is still wanted.
