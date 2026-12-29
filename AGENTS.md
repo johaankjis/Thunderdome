@@ -6,6 +6,7 @@ Rules for every AI agent that works in this repository. Read this file first, ev
 | --- | --- |
 | `docs/PRODUCT.md` | You need to know what Thunderdome is, who it is for, or what is in scope |
 | `docs/ARCHITECTURE.md` | You touch Sprites, connectors, the API, storage or the UI |
+| `docs/API.md` | You touch the backend, the frontend or `contracts/` |
 | `docs/FIGHT_RULES.md` | You touch matchmaking, grading, scoring, cheating checks or the announcer |
 | `docs/PLAN.md` | You are picking the next task, or preparing the demo and submission |
 
@@ -115,7 +116,7 @@ Then push with that same explicit refspec, without `--dry-run`. If something sli
 Every agent, including delegated workers, must follow this. Tools, MCP servers, dependencies, scripts, settings and logins added for Thunderdome belong to this project only.
 
 - Put command line tools in `.tools/bin/`, which Git ignores. Run Fly through `scripts/experiments/0b3/tdfly`, which keeps its login and logs in `.tools/`. Never run `flyctl` directly, because it writes to the home folder
-- Use a Python virtual environment and Node packages inside the project
+- Use a Python virtual environment and Node packages inside the project. Run `scripts/dev/python-setup.sh` for Python, and `scripts/dev/npm` instead of `npm`
 - Use the coding tool's project level settings for MCP servers, such as `.mcp.json` for Claude Code
 - Keep logins separate from the machine's shared logins wherever the tool supports it
 - Never commit downloaded programs, virtual environments, caches, login state or raw fight output

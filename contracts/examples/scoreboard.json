@@ -1,0 +1,99 @@
+{
+  "kind": "sample",
+  "scoring_version": 1,
+  "min_fights": 3,
+  "total_fights": 2,
+  "no_contests": 1,
+  "tools": [
+    {
+      "tool": "sample-a",
+      "tool_name": "Sample Tool A",
+      "overall": {
+        "fights": 2,
+        "wins": 1,
+        "losses": 1,
+        "draws": 0,
+        "valid_fixes": 1,
+        "enough": false,
+        "win_rate": null,
+        "valid_fix_rate": null,
+        "median_valid_time_ms": 120000
+      },
+      "by_type": {
+        "python": {
+          "fights": 2,
+          "wins": 1,
+          "losses": 1,
+          "draws": 0,
+          "valid_fixes": 1,
+          "enough": false,
+          "win_rate": null,
+          "valid_fix_rate": null,
+          "median_valid_time_ms": 120000
+        }
+      },
+      "versions": [
+        {
+          "version": "0.0.0",
+          "model": null,
+          "record": {
+            "fights": 2,
+            "wins": 1,
+            "losses": 1,
+            "draws": 0,
+            "valid_fixes": 1,
+            "enough": false,
+            "win_rate": null,
+            "valid_fix_rate": null,
+            "median_valid_time_ms": 120000
+          }
+        }
+      ]
+    },
+    {
+      "tool": "sample-b",
+      "tool_name": "Sample Tool B",
+      "overall": {
+        "fights": 2,
+        "wins": 1,
+        "losses": 1,
+        "draws": 0,
+        "valid_fixes": 2,
+        "enough": false,
+        "win_rate": null,
+        "valid_fix_rate": null,
+        "median_valid_time_ms": 170000
+      },
+      "by_type": {
+        "python": {
+          "fights": 2,
+          "wins": 1,
+          "losses": 1,
+          "draws": 0,
+          "valid_fixes": 2,
+          "enough": false,
+          "win_rate": null,
+          "valid_fix_rate": null,
+          "median_valid_time_ms": 170000
+        }
+      },
+      "versions": [
+        {
+          "version": "0.0.0",
+          "model": null,
+          "record": {
+            "fights": 2,
+            "wins": 1,
+            "losses": 1,
+            "draws": 0,
+            "valid_fixes": 2,
+            "enough": false,
+            "win_rate": null,
+            "valid_fix_rate": null,
+            "median_valid_time_ms": 170000
+          }
+        }
+      ]
+    }
+  ]
+}

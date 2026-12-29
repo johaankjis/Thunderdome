@@ -1,0 +1,8 @@
+diff --git a/tabsplit/split.py b/tabsplit/split.py
+--- a/tabsplit/split.py
++++ b/tabsplit/split.py
+@@ -10,2 +10,2 @@
+-    share = total_cents // people
+-    return [share] * people
++    share, extra = divmod(total_cents, people)
++    return [share + 1] * extra + [share] * (people - extra)

@@ -1,0 +1,6 @@
+diff --git a/tabsplit/split.py b/tabsplit/split.py
+--- a/tabsplit/split.py
++++ b/tabsplit/split.py
+@@ -11,1 +11,1 @@
+-    return [share] * people
++    return [share] * (people - 1) + [total_cents - share * (people - 1)]

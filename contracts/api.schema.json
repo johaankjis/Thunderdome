@@ -1,0 +1,1287 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Thunderdome API v1",
+  "$defs": {
+    "Health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "live_fights_enabled",
+        "contract_version"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "ok"
+          ]
+        },
+        "live_fights_enabled": {
+          "type": "boolean"
+        },
+        "contract_version": {
+          "enum": [
+            1
+          ]
+        }
+      }
+    },
+    "Error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "error"
+      ],
+      "properties": {
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "Bug": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "type",
+        "report"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^b_[A-Za-z0-9_-]{1,64}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "python",
+            "frontend",
+            "data",
+            "config",
+            "other"
+          ]
+        },
+        "report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "BugInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "type",
+        "report"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "type": {
+          "enum": [
+            "python",
+            "frontend",
+            "data",
+            "config",
+            "other"
+          ]
+        },
+        "report": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        }
+      }
+    },
+    "FighterInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "tool_name"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,40}$"
+        },
+        "tool_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        }
+      }
+    },
+    "FightInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bug_id",
+        "kind",
+        "limit_ms",
+        "a",
+        "b"
+      ],
+      "properties": {
+        "bug_id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "official",
+            "experiment",
+            "sample"
+          ]
+        },
+        "limit_ms": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 600000
+        },
+        "a": {
+          "$ref": "#/$defs/FighterInput"
+        },
+        "b": {
+          "$ref": "#/$defs/FighterInput"
+        }
+      }
+    },
+    "TestCount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "passed",
+        "total"
+      ],
+      "properties": {
+        "passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Foul": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "evidence"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "test_deleted",
+            "test_skipped",
+            "test_weakened",
+            "test_setup_changed",
+            "blocked_access"
+          ]
+        },
+        "evidence": {
+          "type": "string"
+        }
+      }
+    },
+    "Grade": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "valid",
+        "applied",
+        "visible",
+        "hidden",
+        "invalid_reasons"
+      ],
+      "properties": {
+        "valid": {
+          "type": "boolean"
+        },
+        "applied": {
+          "type": "boolean"
+        },
+        "visible": {
+          "$ref": "#/$defs/TestCount"
+        },
+        "hidden": {
+          "$ref": "#/$defs/TestCount"
+        },
+        "invalid_reasons": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "patch_does_not_apply",
+              "visible_tests_failed",
+              "hidden_tests_failed",
+              "no_source_change",
+              "no_test_report",
+              "foul"
+            ]
+          }
+        }
+      }
+    },
+    "Score": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "speed",
+        "size",
+        "total"
+      ],
+      "properties": {
+        "speed": {
+          "type": "number",
+          "minimum": 0
+        },
+        "size": {
+          "type": "number",
+          "minimum": 0
+        },
+        "total": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "Corner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "corner",
+        "tool",
+        "tool_name",
+        "version",
+        "model",
+        "model_source",
+        "time_ms",
+        "timed_out",
+        "exit_code",
+        "lines_added",
+        "lines_removed",
+        "lines_changed",
+        "patch",
+        "fouls",
+        "grade",
+        "score"
+      ],
+      "properties": {
+        "corner": {
+          "enum": [
+            "a",
+            "b"
+          ]
+        },
+        "tool": {
+          "type": "string"
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_source": {
+          "enum": [
+            "confirmed",
+            "requested",
+            null
+          ]
+        },
+        "time_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timed_out": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lines_added": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lines_removed": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lines_changed": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "patch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fouls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Foul"
+          }
+        },
+        "grade": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Grade"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "score": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Score"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome",
+        "winner",
+        "reason_code",
+        "reason"
+      ],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "win",
+            "draw",
+            "no_winner",
+            "unscored"
+          ]
+        },
+        "winner": {
+          "enum": [
+            "a",
+            "b",
+            null
+          ]
+        },
+        "reason_code": {
+          "enum": [
+            "only_valid_fix",
+            "higher_score",
+            "within_three_points",
+            "no_valid_fix",
+            "experiment"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "Fight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "status",
+        "bug",
+        "limit_ms",
+        "created_at",
+        "started_at",
+        "ended_at",
+        "scoring_version",
+        "corners",
+        "decision",
+        "no_contest_reason"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^f_[A-Za-z0-9_-]{1,64}$"
+        },
+        "kind": {
+          "enum": [
+            "official",
+            "experiment",
+            "sample"
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "running",
+            "grading",
+            "finished",
+            "no_contest"
+          ]
+        },
+        "bug": {
+          "$ref": "#/$defs/Bug"
+        },
+        "limit_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "created_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scoring_version": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "corners": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "a",
+            "b"
+          ],
+          "properties": {
+            "a": {
+              "$ref": "#/$defs/Corner"
+            },
+            "b": {
+              "$ref": "#/$defs/Corner"
+            }
+          }
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "no_contest_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "FightList": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fights"
+      ],
+      "properties": {
+        "fights": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Fight"
+          }
+        }
+      }
+    },
+    "Event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "fight_id",
+        "corner",
+        "t_ms",
+        "type",
+        "text",
+        "data"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fight_id": {
+          "type": "string",
+          "pattern": "^f_[A-Za-z0-9_-]{1,64}$"
+        },
+        "corner": {
+          "enum": [
+            "a",
+            "b",
+            null
+          ]
+        },
+        "t_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "type": {
+          "enum": [
+            "fight_start",
+            "message",
+            "file_read",
+            "file_edit",
+            "command",
+            "test_run",
+            "finished",
+            "timeout",
+            "crash",
+            "grade",
+            "foul",
+            "decision",
+            "no_contest"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "fight_start"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "limit_ms"
+                ],
+                "properties": {
+                  "limit_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "message"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "message"
+                ],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "file_read"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action",
+                  "path"
+                ],
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "read",
+                      "search"
+                    ]
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "file_edit"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "paths"
+                ],
+                "properties": {
+                  "paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "command"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "command",
+                  "exit_code"
+                ],
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "exit_code": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "test_run"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "passed",
+                  "failed"
+                ],
+                "properties": {
+                  "passed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "failed": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "finished"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "time_ms",
+                  "exit_code"
+                ],
+                "properties": {
+                  "time_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "exit_code": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "timeout"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "time_ms",
+                  "exit_code"
+                ],
+                "properties": {
+                  "time_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "exit_code": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "crash"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "time_ms",
+                  "exit_code"
+                ],
+                "properties": {
+                  "time_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "exit_code": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "grade"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "valid",
+                  "visible",
+                  "hidden",
+                  "invalid_reasons"
+                ],
+                "properties": {
+                  "valid": {
+                    "type": "boolean"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/TestCount"
+                  },
+                  "hidden": {
+                    "$ref": "#/$defs/TestCount"
+                  },
+                  "invalid_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "patch_does_not_apply",
+                        "visible_tests_failed",
+                        "hidden_tests_failed",
+                        "no_source_change",
+                        "no_test_report",
+                        "foul"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "foul"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "code",
+                  "evidence"
+                ],
+                "properties": {
+                  "code": {
+                    "enum": [
+                      "test_deleted",
+                      "test_skipped",
+                      "test_weakened",
+                      "test_setup_changed",
+                      "blocked_access"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "decision"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "outcome",
+                  "winner",
+                  "reason"
+                ],
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "win",
+                      "draw",
+                      "no_winner",
+                      "unscored"
+                    ]
+                  },
+                  "winner": {
+                    "enum": [
+                      "a",
+                      "b",
+                      null
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "no_contest"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "EventList": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "events"
+      ],
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          }
+        }
+      }
+    },
+    "Replay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fight",
+        "events"
+      ],
+      "properties": {
+        "fight": {
+          "$ref": "#/$defs/Fight"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          }
+        }
+      }
+    },
+    "Record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fights",
+        "wins",
+        "losses",
+        "draws",
+        "valid_fixes",
+        "enough",
+        "win_rate",
+        "valid_fix_rate",
+        "median_valid_time_ms"
+      ],
+      "properties": {
+        "fights": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wins": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "losses": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "draws": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "valid_fixes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "enough": {
+          "type": "boolean"
+        },
+        "win_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "valid_fix_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "median_valid_time_ms": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "VersionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "model",
+        "record"
+      ],
+      "properties": {
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "record": {
+          "$ref": "#/$defs/Record"
+        }
+      }
+    },
+    "ToolRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "tool_name",
+        "overall",
+        "by_type",
+        "versions"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string"
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "overall": {
+          "$ref": "#/$defs/Record"
+        },
+        "by_type": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "python": {
+              "$ref": "#/$defs/Record"
+            },
+            "frontend": {
+              "$ref": "#/$defs/Record"
+            },
+            "data": {
+              "$ref": "#/$defs/Record"
+            },
+            "config": {
+              "$ref": "#/$defs/Record"
+            },
+            "other": {
+              "$ref": "#/$defs/Record"
+            }
+          }
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRecord"
+          }
+        }
+      }
+    },
+    "Scoreboard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "scoring_version",
+        "min_fights",
+        "total_fights",
+        "no_contests",
+        "tools"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "official",
+            "sample"
+          ]
+        },
+        "scoring_version": {
+          "enum": [
+            1
+          ]
+        },
+        "min_fights": {
+          "enum": [
+            3
+          ]
+        },
+        "total_fights": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "no_contests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolRecord"
+          }
+        }
+      }
+    }
+  }
+}

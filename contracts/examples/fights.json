@@ -1,0 +1,240 @@
+{
+  "fights": [
+    {
+      "id": "f_sample_points",
+      "kind": "sample",
+      "status": "finished",
+      "bug": {
+        "id": "b_sample_split",
+        "title": "Splitting a bill loses money",
+        "type": "python",
+        "report": null
+      },
+      "limit_ms": 600000,
+      "created_at": "2026-12-29T12:00:00Z",
+      "started_at": "2026-12-29T12:00:05Z",
+      "ended_at": "2026-12-29T12:04:00Z",
+      "scoring_version": 1,
+      "corners": {
+        "a": {
+          "corner": "a",
+          "tool": "sample-a",
+          "tool_name": "Sample Tool A",
+          "version": "0.0.0",
+          "model": null,
+          "model_source": null,
+          "time_ms": 120000,
+          "timed_out": false,
+          "exit_code": 0,
+          "lines_added": 6,
+          "lines_removed": 4,
+          "lines_changed": 10,
+          "patch": null,
+          "fouls": [],
+          "grade": {
+            "valid": true,
+            "applied": true,
+            "visible": {
+              "passed": 5,
+              "total": 5
+            },
+            "hidden": {
+              "passed": 5,
+              "total": 5
+            },
+            "invalid_reasons": []
+          },
+          "score": {
+            "speed": 50.0,
+            "size": 40.0,
+            "total": 90.0
+          }
+        },
+        "b": {
+          "corner": "b",
+          "tool": "sample-b",
+          "tool_name": "Sample Tool B",
+          "version": "0.0.0",
+          "model": null,
+          "model_source": null,
+          "time_ms": 200000,
+          "timed_out": false,
+          "exit_code": 0,
+          "lines_added": 5,
+          "lines_removed": 3,
+          "lines_changed": 8,
+          "patch": null,
+          "fouls": [],
+          "grade": {
+            "valid": true,
+            "applied": true,
+            "visible": {
+              "passed": 5,
+              "total": 5
+            },
+            "hidden": {
+              "passed": 5,
+              "total": 5
+            },
+            "invalid_reasons": []
+          },
+          "score": {
+            "speed": 30.0,
+            "size": 50.0,
+            "total": 80.0
+          }
+        }
+      },
+      "decision": {
+        "outcome": "win",
+        "winner": "a",
+        "reason_code": "higher_score",
+        "reason": "Both fixes work. A scored 90.0 and B scored 80.0."
+      },
+      "no_contest_reason": null
+    },
+    {
+      "id": "f_sample_knockout",
+      "kind": "sample",
+      "status": "finished",
+      "bug": {
+        "id": "b_sample_split",
+        "title": "Splitting a bill loses money",
+        "type": "python",
+        "report": null
+      },
+      "limit_ms": 600000,
+      "created_at": "2026-12-28T12:00:00Z",
+      "started_at": "2026-12-28T12:00:05Z",
+      "ended_at": "2026-12-28T12:04:00Z",
+      "scoring_version": 1,
+      "corners": {
+        "a": {
+          "corner": "a",
+          "tool": "sample-a",
+          "tool_name": "Sample Tool A",
+          "version": "0.0.0",
+          "model": null,
+          "model_source": null,
+          "time_ms": 95000,
+          "timed_out": false,
+          "exit_code": 0,
+          "lines_added": 2,
+          "lines_removed": 2,
+          "lines_changed": 4,
+          "patch": null,
+          "fouls": [],
+          "grade": {
+            "valid": false,
+            "applied": true,
+            "visible": {
+              "passed": 5,
+              "total": 5
+            },
+            "hidden": {
+              "passed": 1,
+              "total": 5
+            },
+            "invalid_reasons": [
+              "hidden_tests_failed"
+            ]
+          },
+          "score": null
+        },
+        "b": {
+          "corner": "b",
+          "tool": "sample-b",
+          "tool_name": "Sample Tool B",
+          "version": "0.0.0",
+          "model": null,
+          "model_source": null,
+          "time_ms": 140000,
+          "timed_out": false,
+          "exit_code": 0,
+          "lines_added": 2,
+          "lines_removed": 2,
+          "lines_changed": 4,
+          "patch": null,
+          "fouls": [],
+          "grade": {
+            "valid": true,
+            "applied": true,
+            "visible": {
+              "passed": 5,
+              "total": 5
+            },
+            "hidden": {
+              "passed": 5,
+              "total": 5
+            },
+            "invalid_reasons": []
+          },
+          "score": null
+        }
+      },
+      "decision": {
+        "outcome": "win",
+        "winner": "b",
+        "reason_code": "only_valid_fix",
+        "reason": "Only B's fix works."
+      },
+      "no_contest_reason": null
+    },
+    {
+      "id": "f_sample_no_contest",
+      "kind": "sample",
+      "status": "no_contest",
+      "bug": {
+        "id": "b_sample_split",
+        "title": "Splitting a bill loses money",
+        "type": "python",
+        "report": null
+      },
+      "limit_ms": 600000,
+      "created_at": "2026-12-27T12:00:00Z",
+      "started_at": "2026-12-27T12:00:05Z",
+      "ended_at": "2026-12-27T12:04:00Z",
+      "scoring_version": null,
+      "corners": {
+        "a": {
+          "corner": "a",
+          "tool": "sample-a",
+          "tool_name": "Sample Tool A",
+          "version": "0.0.0",
+          "model": null,
+          "model_source": null,
+          "time_ms": 2100,
+          "timed_out": false,
+          "exit_code": 1,
+          "lines_added": null,
+          "lines_removed": null,
+          "lines_changed": null,
+          "patch": null,
+          "fouls": [],
+          "grade": null,
+          "score": null
+        },
+        "b": {
+          "corner": "b",
+          "tool": "sample-b",
+          "tool_name": "Sample Tool B",
+          "version": "0.0.0",
+          "model": null,
+          "model_source": null,
+          "time_ms": 31000,
+          "timed_out": false,
+          "exit_code": 0,
+          "lines_added": null,
+          "lines_removed": null,
+          "lines_changed": null,
+          "patch": null,
+          "fouls": [],
+          "grade": null,
+          "score": null
+        }
+      },
+      "decision": null,
+      "no_contest_reason": "Sample Tool A reached its usage limit"
+    }
+  ]
+}

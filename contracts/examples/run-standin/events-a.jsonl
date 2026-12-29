@@ -1,0 +1,11 @@
+{"type": "system", "subtype": "init", "cwd": "/srv/td/fight/project", "session_id": "SAMPLE-SESSION", "tools": ["Edit", "Glob", "Grep", "Read", "Write"], "mcp_servers": [], "model": "stand-in"}
+{"type": "assistant", "message": {"model": "stand-in", "content": [{"type": "tool_use", "id": "t1", "name": "Grep", "input": {"pattern": "split", "path": "/srv/td/fight/project/"}}]}, "session_id": "SAMPLE-SESSION"}
+{"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {"five_hour": {"utilization": 0.5}}}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "tabsplit/split.py:4:def split_evenly"}]}, "session_id": "SAMPLE-SESSION", "timestamp": "2026-12-29T12:00:09.500Z"}
+{"type": "assistant", "message": {"model": "stand-in", "content": [{"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": "/srv/td/fight/project/tabsplit/split.py"}}]}, "session_id": "SAMPLE-SESSION"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": "SAMPLE FILE CONTENTS"}]}, "session_id": "SAMPLE-SESSION", "timestamp": "2026-12-29T12:00:11.000Z"}
+{"type": "assistant", "message": {"model": "stand-in", "content": [{"type": "tool_use", "id": "t3", "name": "Edit", "input": {"file_path": "/srv/td/fight/project/tabsplit/split.py", "old_string": "x", "new_string": "y"}}]}, "session_id": "SAMPLE-SESSION"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t3", "content": "updated"}]}, "session_id": "SAMPLE-SESSION", "timestamp": "2026-12-29T12:00:15.250Z"}
+{"type": "assistant", "message": {"model": "stand-in", "content": [{"type": "thinking", "thinking": "PRIVATE THINKING", "signature": "SAMPLE"}]}, "session_id": "SAMPLE-SESSION"}
+{"type": "assistant", "message": {"model": "stand-in", "content": [{"type": "text", "text": "Fixed the split. Contact fake@example.com or see /home/fighter/notes."}]}, "session_id": "SAMPLE-SESSION"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "Fixed the split.", "modelUsage": {"stand-in": {}}, "total_cost_usd": 0.01, "session_id": "SAMPLE-SESSION"}

@@ -1,0 +1,94 @@
+{
+  "fight": {
+    "id": "f_sample_no_contest",
+    "kind": "sample",
+    "status": "no_contest",
+    "bug": {
+      "id": "b_sample_split",
+      "title": "Splitting a bill loses money",
+      "type": "python",
+      "report": "SAMPLE DATA. When I split $10.00 between 3 people, everyone is told to pay $3.33, so the bill is a cent short."
+    },
+    "limit_ms": 600000,
+    "created_at": "2026-12-27T12:00:00Z",
+    "started_at": "2026-12-27T12:00:05Z",
+    "ended_at": "2026-12-27T12:04:00Z",
+    "scoring_version": null,
+    "corners": {
+      "a": {
+        "corner": "a",
+        "tool": "sample-a",
+        "tool_name": "Sample Tool A",
+        "version": "0.0.0",
+        "model": null,
+        "model_source": null,
+        "time_ms": 2100,
+        "timed_out": false,
+        "exit_code": 1,
+        "lines_added": null,
+        "lines_removed": null,
+        "lines_changed": null,
+        "patch": null,
+        "fouls": [],
+        "grade": null,
+        "score": null
+      },
+      "b": {
+        "corner": "b",
+        "tool": "sample-b",
+        "tool_name": "Sample Tool B",
+        "version": "0.0.0",
+        "model": null,
+        "model_source": null,
+        "time_ms": 31000,
+        "timed_out": false,
+        "exit_code": 0,
+        "lines_added": null,
+        "lines_removed": null,
+        "lines_changed": null,
+        "patch": null,
+        "fouls": [],
+        "grade": null,
+        "score": null
+      }
+    },
+    "decision": null,
+    "no_contest_reason": "Sample Tool A reached its usage limit"
+  },
+  "events": [
+    {
+      "id": 1,
+      "fight_id": "f_sample_no_contest",
+      "corner": null,
+      "t_ms": 0,
+      "type": "fight_start",
+      "text": "The bell rings. Time limit: 10:00.",
+      "data": {
+        "limit_ms": 600000
+      }
+    },
+    {
+      "id": 2,
+      "fight_id": "f_sample_no_contest",
+      "corner": "a",
+      "t_ms": 2100,
+      "type": "crash",
+      "text": "Stopped after 0:02.1 (exit 1)",
+      "data": {
+        "time_ms": 2100,
+        "exit_code": 1
+      }
+    },
+    {
+      "id": 3,
+      "fight_id": "f_sample_no_contest",
+      "corner": null,
+      "t_ms": null,
+      "type": "no_contest",
+      "text": "Sample Tool A reached its usage limit",
+      "data": {
+        "reason": "Sample Tool A reached its usage limit"
+      }
+    }
+  ]
+}

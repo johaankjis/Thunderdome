@@ -151,35 +151,9 @@ SQLite on `td-ref`.
 
 Calculate records from finished fights. Never store a win count that could drift from the fights behind it.
 
-### Events
+## API and events
 
-```json
-{
-  "id": 42,
-  "fight_id": "f_007",
-  "corner": "a",
-  "t_ms": 81250,
-  "type": "test_run",
-  "data": { "passed": 11, "failed": 1 }
-}
-```
-
-Types: `fight_start`, `thinking`, `file_edit`, `command`, `test_run`, `finished`, `timeout`, `crash`, `grade`, `foul`, `decision`.
-
-The live view and the replay use the same events and the same screen component.
-
-## API
-
-| Method and path | Access |
-| --- | --- |
-| `GET /api/fights` | Public |
-| `GET /api/fights/{id}` | Public |
-| `GET /api/fights/{id}/events` | Public, live stream |
-| `GET /api/scoreboard` | Public |
-| `POST /api/bugs` | Johaan |
-| `POST /api/fights` | Johaan |
-| `POST /api/fights/{id}/pull-request` | Johaan |
-| `POST /api/recommend` | Johaan |
+`docs/API.md` is the contract, and `contracts/api.schema.json` is its exact shape. The live view and the replay use the same events and the same screen component. Requests to start a fight, change a record or open a pull request need Johaan's login.
 
 ## Folder layout
 
@@ -189,6 +163,7 @@ CLAUDE.md
 README.md
 .githooks/commit-msg
 docs/
+contracts/      API schema and sample responses
 backend/
   thunderdome/
     api/          routes
@@ -199,7 +174,7 @@ backend/
     records/      scoreboard and recommendations
   tests/
 frontend/
-scripts/          setup and bug import
+scripts/          project-only tool setup, and the 0B.3 experiment
 ```
 
 ## When things go wrong
@@ -224,3 +199,5 @@ scripts/          setup and bug import
 | Dec 28 | Separate `grade` and `fight` checkpoints | Untrusted code never runs next to a login |
 | Dec 28 | Block Fly's control API for fighters and tests | It can restore or delete checkpoints |
 | Dec 28 | Johaan's machine controls the first experiment | The Free plan has no slot for `td-ref` yet |
+| Dec 29 | Freeze the API contract before building both sides | Two workers build at the same time |
+| Dec 29 | Label every fight `official`, `experiment` or `sample` | Setup tests and made up data must never look like real results |

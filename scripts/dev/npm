@@ -1,0 +1,6 @@
+#!/bin/sh
+# npm with its cache, config and logs inside this checkout. Use it instead of npm.
+d="$(cd "$(dirname "$0")/../.." && pwd)/.tools"
+mkdir -p "$d/cache/npm"
+export npm_config_cache="$d/cache/npm" npm_config_userconfig="$d/cache/npmrc" npm_config_update_notifier=false npm_config_fund=false
+exec npm "$@"
