@@ -878,6 +878,65 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     ).toBeGreaterThan(0);
   });
 
+  it('lets only the owner rule on a point the code could not judge', async () => {
+    const base = makeActiveFight({ status: 'grading', stage: null });
+    const review = {
+      code: 'test_weakened' as const,
+      evidence: 'Changed an existing test in tests/test_split.py.',
+      ruling: null,
+      note: null,
+    };
+    const waiting: Fight = {
+      ...base,
+      corners: {
+        a: { ...base.corners.a, grade: sampleReplay.fight.corners.a.grade, reviews: [review] },
+        b: base.corners.b,
+      },
+    };
+    expect(waiting.corners.a.grade?.valid).toBe(true);
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === '/api/owner/options') {
+          return jsonResponse({ ...sampleOwnerOptions, active_fight_id: waiting.id });
+        }
+        if (url === '/api/owner/exports') {
+          return jsonResponse(sampleExports);
+        }
+        if (url.endsWith('/review')) {
+          expect((init?.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET_TOKEN}`);
+          bodies.push(JSON.parse(String(init?.body)));
+          return jsonResponse({ error: { code: 'already_ruled', message: 'x' } }, 409);
+        }
+        if (url.includes('/events')) {
+          return jsonResponse({ events: [] });
+        }
+        return jsonResponse(waiting);
+      }),
+    );
+    const visitor = render(<App initialPath={`/fights/${waiting.id}`} />);
+    expect(
+      await screen.findByRole('heading', { name: 'Waiting for manual review' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(review.evidence)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Call a foul' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Grading')).not.toBeInTheDocument();
+    visitor.unmount();
+
+    const user = userEvent.setup();
+    render(<App initialPath="/owner" />);
+    await user.type(screen.getByLabelText('Owner token'), SECRET_TOKEN);
+    await user.click(screen.getByRole('button', { name: 'Unlock office' }));
+    await user.click(await screen.findByRole('link', { name: 'Open live fight' }));
+    await user.type(await screen.findByLabelText(/Reason/), 'Same check');
+    expect(screen.queryByRole('button', { name: 'Cancel fight' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Allow it' }));
+    expect(bodies).toEqual([{ corner: 'a', review: 0, ruling: 'allowed', note: 'Same check' }]);
+    expect(await screen.findByRole('alert')).toHaveTextContent('already been ruled on');
+  });
+
   it('keeps all owner form controls keyboard-focusable with explicit labels', async () => {
     vi.stubGlobal(
       'fetch',

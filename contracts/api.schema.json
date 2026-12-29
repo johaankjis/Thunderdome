@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Thunderdome API v2",
+  "title": "Thunderdome API v3",
   "$defs": {
     "Health": {
       "type": "object",
@@ -23,7 +23,7 @@
         },
         "contract_version": {
           "enum": [
-            2
+            3
           ]
         },
         "live_mode": {
@@ -218,7 +218,8 @@
             "test_skipped",
             "test_weakened",
             "test_setup_changed",
-            "blocked_access"
+            "blocked_access",
+            "hardcoded_answer"
           ]
         },
         "evidence": {
@@ -305,6 +306,7 @@
         "lines_changed",
         "patch",
         "fouls",
+        "reviews",
         "grade",
         "score"
       ],
@@ -406,6 +408,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/Foul"
+          }
+        },
+        "reviews": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Review"
           }
         },
         "grade": {
@@ -595,6 +603,7 @@
             "usage_limit",
             "setup_failed",
             "provider_failure",
+            "connection_lost",
             "grading_failed",
             "cleanup_failed",
             "cancelled",
@@ -670,7 +679,9 @@
             "grade",
             "foul",
             "decision",
-            "no_contest"
+            "no_contest",
+            "review",
+            "ruling"
           ]
         },
         "text": {
@@ -1028,7 +1039,8 @@
                       "test_skipped",
                       "test_weakened",
                       "test_setup_changed",
-                      "blocked_access"
+                      "blocked_access",
+                      "hardcoded_answer"
                     ]
                   },
                   "evidence": {
@@ -1100,6 +1112,92 @@
                 "properties": {
                   "reason": {
                     "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "review"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "code",
+                  "evidence"
+                ],
+                "properties": {
+                  "code": {
+                    "enum": [
+                      "test_deleted",
+                      "test_skipped",
+                      "test_weakened",
+                      "test_setup_changed",
+                      "blocked_access",
+                      "hardcoded_answer"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "ruling"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "code",
+                  "evidence",
+                  "ruling",
+                  "note"
+                ],
+                "properties": {
+                  "code": {
+                    "enum": [
+                      "test_deleted",
+                      "test_skipped",
+                      "test_weakened",
+                      "test_setup_changed",
+                      "blocked_access",
+                      "hardcoded_answer"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  },
+                  "ruling": {
+                    "enum": [
+                      "foul",
+                      "allowed"
+                    ]
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 }
               }
@@ -1344,7 +1442,8 @@
             "slow",
             "login",
             "usage_limit",
-            "setup_failure"
+            "setup_failure",
+            "review"
           ]
         },
         "b": {
@@ -1355,7 +1454,8 @@
             "slow",
             "login",
             "usage_limit",
-            "setup_failure"
+            "setup_failure",
+            "review"
           ]
         }
       }
@@ -1451,7 +1551,8 @@
               "slow",
               "login",
               "usage_limit",
-              "setup_failure"
+              "setup_failure",
+              "review"
             ]
           }
         },
@@ -1572,6 +1673,79 @@
           "items": {
             "$ref": "#/$defs/Export"
           }
+        }
+      }
+    },
+    "Review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "evidence",
+        "ruling",
+        "note"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "test_deleted",
+            "test_skipped",
+            "test_weakened",
+            "test_setup_changed",
+            "blocked_access",
+            "hardcoded_answer"
+          ]
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "ruling": {
+          "enum": [
+            "foul",
+            "allowed",
+            null
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ReviewInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "corner",
+        "review",
+        "ruling"
+      ],
+      "properties": {
+        "corner": {
+          "enum": [
+            "a",
+            "b"
+          ]
+        },
+        "review": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "ruling": {
+          "enum": [
+            "foul",
+            "allowed"
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
         }
       }
     }

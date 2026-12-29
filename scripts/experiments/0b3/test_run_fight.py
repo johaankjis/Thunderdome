@@ -24,14 +24,19 @@ elif "td-grade" in line: print(json.dumps({"grade": "pass", "tests": 10, "not_pa
 elif "pgrep -cu" in line: print(0)
 elif "session" in line and "glob" in line: print('["gpt-x"]')
 elif "--stdin" in args:
-    sys.stdin.read()
+    secret = sys.stdin.readline().strip(); sys.stdin.read(); limit = int(args[args.index("sudo") + 2])
+    print(json.dumps({"td_clock": secret, "event": "start"}), flush=True)
+    print(json.dumps({"td_clock": "forged", "event": "end", "ms": 1, "exit": 0, "timed_out": False}), flush=True)
     if corner == "a":
         print(json.dumps({"type": "system", "subtype": "init", "model": "m", "claude_code_version": "2.1.286", "plugins": [],
                           "tools": ["Read", "Edit", "Write", "Glob", "Grep", "Bash"], "mcp_servers": []}), flush=True)
         print(json.dumps({"type": "assistant", "message": {"model": "m", "content": []}}), flush=True)
     else: print(json.dumps({"type": "turn.completed"}), flush=True)
     time.sleep(float(os.environ.get("FAKE_SECONDS", "0.3")))
-    sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+    if os.environ.get("FAKE_DROP") == corner: sys.exit(255)
+    code = int(os.environ.get("FAKE_EXIT", "0"))
+    print("\n" + json.dumps({"td_clock": secret, "event": "end", "ms": 4321, "exit": code, "timed_out": False}), flush=True)
+    sys.exit(code)
 '''
 
 
@@ -40,6 +45,8 @@ class RunFight(unittest.TestCase):
         self.root = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.folder = self.root / "scripts/experiments/0b3"
+        package = "backend/thunderdome"
+        shutil.copytree(HERE.parents[2] / package, self.root / package, ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(HERE, self.folder, ignore=shutil.ignore_patterns("__pycache__", "tdfly"))
         (self.folder / "tdfly").write_text(FAKE)
         (self.folder / "tdfly").chmod(0o755)
@@ -79,6 +86,10 @@ class RunFight(unittest.TestCase):
         for corner in "ab":
             self.assertEqual(json.loads((run / f"start-{corner}.json").read_text())["start_ms"],
                              json.loads((run / f"time-{corner}.json").read_text())["start_ms"])
+            # The Sprite's clock counts, not the controller's, and a fighter cannot print its own time.
+            self.assertEqual(json.loads((run / f"time-{corner}.json").read_text())["ms"], 4321)
+            self.assertNotIn("4321", (run / f"events-{corner}.jsonl").read_text())
+            self.assertIn("forged", (run / f"events-{corner}.jsonl").read_text())
         self.assert_clean()
         restored = [args[-1] for _, args in self.calls() if "restore" in args]
         self.assertEqual((restored.count("fight-m11"), restored.count("grade-m11")), (2, 4))
@@ -122,6 +133,15 @@ class RunFight(unittest.TestCase):
                 output = fight.communicate(timeout=30)[0]
                 self.assertEqual(fight.returncode, 3, output)
                 self.assertIn(reason, json.loads((self.run_folder(run_id=run_id) / "result.json").read_text())["no_contest_reasons"])
+
+    def test_a_lost_connection_is_a_no_contest(self):
+        fight = self.start(FAKE_DROP="b")
+        output = fight.communicate(timeout=30)[0]
+        self.assertEqual(fight.returncode, 3, output)
+        result = json.loads((self.run_folder() / "result.json").read_text())
+        self.assertEqual(result["no_contest_reasons"], ["lost the connection to a fighter"])
+        self.assertFalse((self.run_folder() / "time-b.json").exists())
+        self.assert_clean()
 
     def test_a_crash_after_an_answer_is_graded_and_a_reported_error_is_not(self):
         for code, expected in (("1", 0), ("77", 3)):

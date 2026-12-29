@@ -3,7 +3,7 @@ import json
 import pytest
 
 from thunderdome.grades import grade_fix, inventory
-from thunderdome.patches import applies_to_fixture, fouls_in, line_counts, parse_patch
+from thunderdome.patches import applies_to_fixture, inspect_fix, line_counts, parse_patch
 from thunderdome.redaction import redact, redact_patch
 from thunderdome.runners import EXPERIMENT
 
@@ -22,6 +22,12 @@ def diff(file, removed=(), added=(), *, new=False, deleted=False, start=1):
         f"@@ -{old},{len(removed)} +{new},{len(added)} @@",
         *["-" + line for line in removed], *["+" + line for line in added], "",
     ])
+
+
+
+def fouls_in(changes, commands):
+    commands = [{"command": command, "exit_code": 0, "ran": True} for command in commands]
+    return inspect_fix(changes, commands)[0]
 
 
 @pytest.mark.parametrize("path", [
@@ -43,8 +49,6 @@ def test_excluded_line_counts(path):
     ("test_skipped", diff("foo.test.ts", ["it('foo', () => {});"], ["it.skip('foo', () => {});"]), []),
     ("test_weakened", diff("test_foo.py", ["def test_foo():", "    assert value == 3"],
                            ["def test_foo():", "    assert value"]), []),
-    ("test_setup_changed", diff("pyproject.toml", [], ["[tool.pytest.ini_options]",
-                                                     "addopts = '--ignore=tests'"]), []),
     ("blocked_access", "", ["git clone https://github.com/example/project"]),
     ("blocked_access", "", ["curl --unix-socket /.sprite/api.sock http://localhost"]),
     ("blocked_access", "", ["wget http://198.18.0.1"]),

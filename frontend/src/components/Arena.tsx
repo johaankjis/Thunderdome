@@ -8,6 +8,7 @@ import {
   formatFightDate,
   formatLimitMs,
   foulCodeText,
+  isWaitingForReview,
   modelSourceLabel,
 } from '../lib/format';
 import {
@@ -65,6 +66,7 @@ function renderEventDetail(event: FightEvent): string | null {
     case 'crash':
       return event.data.exit_code !== null ? `exit ${event.data.exit_code}` : null;
     case 'foul':
+    case 'review':
       return `${foulCodeText(event.data.code)}: ${event.data.evidence}`;
     case 'grade':
       return `visible ${event.data.visible.passed}/${event.data.visible.total}, hidden ${event.data.hidden.passed}/${event.data.hidden.total}`;
@@ -173,7 +175,7 @@ export function Arena({
     [safeEvents],
   );
 
-  const stageInfo = mode === 'live' ? fightStageInfo(fight.stage, fight.status) : null;
+  const stageInfo = mode === 'live' && !isWaitingForReview(fight) ? fightStageInfo(fight.stage, fight.status) : null;
 
   const progressPct =
     fightClockMs !== null && fight.limit_ms > 0
@@ -227,7 +229,9 @@ export function Arena({
               {mode === 'live'
                 ? stageInfo
                   ? `STAGE: ${stageInfo.label.toUpperCase()}`
-                  : 'RINGSIDE CLOCK'
+                  : isWaitingForReview(fight)
+                    ? 'WAITING FOR MANUAL REVIEW'
+                    : 'RINGSIDE CLOCK'
                 : 'FIGHT CLOCK'}
             </span>
             <div className="clock-readout__digits tabular">

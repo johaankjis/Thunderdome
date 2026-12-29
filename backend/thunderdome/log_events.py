@@ -3,7 +3,7 @@ import re
 from collections import deque
 from datetime import UTC, datetime, timedelta
 
-from .commands import runs_pytest, unwrap
+from .commands import BLOCKED_HOSTS, runs_pytest, unwrap
 from .storage import event
 
 PROJECT = "/srv/td/fight/project"
@@ -11,6 +11,9 @@ SUMMARY = re.compile(
     r"((?:\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)(?:, )?)+) in \d+(?:\.\d+)?s"
     r"(?: \(\d+:\d\d:\d\d\))?"
 )
+FETCH_FAILED = re.compile(r"could not resolve|couldn't resolve|unable to (?:access|resolve)|failed to connect|"
+                          r"connection (?:refused|timed out|reset)|network is unreachable|name resolution", re.I)
+EXIT_CODE = re.compile(r"(?:Error: )?Exit code (\d{1,3})\b")
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -29,7 +32,6 @@ def json_object(line):
         return object_value(json.loads(line))
     except (ValueError, RecursionError):
         return {}
-
 
 
 def object_value(value):
@@ -54,10 +56,21 @@ def path_value(value, cwd):
     return project_paths(value, cwd) or "."
 
 
-def command_events(command, exit_code, output, completed, cwd, corner, time=None):
+def shows_attempt(output):
+    """Whether the command's own output says that it could not reach a blocked address."""
+    return isinstance(output, str) and any(
+        len(line) <= 2000 and FETCH_FAILED.search(line) and any(host in line for host in BLOCKED_HOSTS)
+        for line in output.splitlines())
+
+
+def command_events(command, exit_code, output, completed, cwd, corner, time=None, ran=None):
     original = unwrap(command)
     display = project_paths(original, cwd)
-    yield event("command", {"command": display, "exit_code": exit_code}, corner, time)
+    # "ran" is for the foul check only and is never published: True, False, or None when nothing says.
+    if exit_code is not None or shows_attempt(output):
+        ran = True
+    yield event("command", {"command": display, "exit_code": exit_code}, corner, time) | {
+        "ran": ran, "attempt_shown": shows_attempt(output)}
     if completed and runs_pytest(original) and isinstance(output, str):
         # Line by line, so odd output cannot make this slow.
         summary = next((match for line in output.splitlines()
@@ -99,8 +112,10 @@ def codex_step(raw, corner, cwd):
                  if (path := path_value(change.get("path"), cwd)) is not None]
         yield event("file_edit", {"paths": paths}, corner)
     elif kind == "command_execution" and isinstance(command, str):
-        yield from command_events(command, integer(item.get("exit_code")) if completed else None,
-                                  item.get("aggregated_output"), completed, cwd, corner)
+        declined = item.get("status") == "declined"
+        yield from command_events(command, integer(item.get("exit_code")) if completed and not declined else None,
+                                  item.get("aggregated_output"), completed, cwd, corner,
+                                  ran=False if declined else None)
 
 
 def claude_step(block, result, corner, cwd, time):
@@ -122,9 +137,14 @@ def claude_step(block, result, corner, cwd, time):
         if isinstance(contents, list):
             contents = "\n".join(part["text"] for part in objects(contents)
                                  if part.get("type") == "text" and isinstance(part.get("text"), str))
+        code = integer(details.get("exitCode", details.get("exit_code")))
+        failed = EXIT_CODE.match(contents) if isinstance(contents, str) and output.get("is_error") else None
+        if code is None and failed:
+            code = int(failed[1])
+        # A command that Claude Code refused comes back as an error without an exit code.
+        ran = None if result is None else code is not None or "stdout" in details
         yield from command_events(
-            args["command"], integer(details.get("exitCode", details.get("exit_code"))),
-            contents, result is not None, cwd, corner, time,
+            args["command"], code, contents, result is not None, cwd, corner, time, ran=ran,
         )
 
 
@@ -158,7 +178,7 @@ class ToolLog:
                     key = block.get("tool_use_id")
                     if block.get("type") == "tool_result" and isinstance(key, str):
                         self.results.setdefault(
-                            key, (raw.get("timestamp"), block, object_value(raw.get("toolUseResult"))),
+                            key, (raw.get("timestamp"), block, object_value(raw.get("tool_use_result", raw.get("toolUseResult")))),
                         )
             return
 

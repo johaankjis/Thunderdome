@@ -6,6 +6,6 @@ id tester >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin
 mkdir -p /opt/td/bin /opt/td/shims /etc/claude-code
 install -d -o fighter -g fighter -m 700 /srv/td/testbox
 install -d -m 755 /srv/td/testout
-install -m 755 td-fight td-testd td-bash-guard /opt/td/bin/
+install -m 755 td-fight td-clock td-testd td-bash-guard /opt/td/bin/
 install -m 755 pytest /opt/td/shims/
 install -m 644 claude-managed-settings.json /etc/claude-code/managed-settings.json

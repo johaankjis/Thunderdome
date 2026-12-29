@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Arena } from '../components/Arena';
 import { DecisionPanel } from '../components/DecisionPanel';
+import { ReviewPanel } from '../components/ReviewPanel';
 import { ErrorState, LoadingState, NotFoundState } from '../components/StatusViews';
 import {
   ApiError,
@@ -10,7 +11,7 @@ import {
   getFightReplay,
   subscribeFightStream,
 } from '../lib/api';
-import { formatOwnerError } from '../lib/format';
+import { formatOwnerError, isWaitingForReview } from '../lib/format';
 import { useOwnerToken } from '../lib/ownerAuth';
 import {
   advanceClock,
@@ -33,6 +34,8 @@ const STATUS_RANK: Record<Fight['status'], number> = {
   finished: 3,
   no_contest: 3,
 };
+
+const REFEREE_EVENTS = new Set<FightEvent['type']>(['grade', 'foul', 'review', 'ruling']);
 
 function isRecordedStatus(status: Fight['status']): boolean {
   return status === 'finished' || status === 'no_contest';
@@ -59,7 +62,7 @@ function wrapLiveEvents(events: FightEvent[]): ScheduledEvent[] {
         ? 'start'
         : event.type === 'decision' || event.type === 'no_contest'
           ? 'decision'
-          : event.type === 'grade'
+          : event.type === 'grade' || event.type === 'review' || event.type === 'ruling'
             ? 'grading'
             : 'fight',
   }));
@@ -67,7 +70,7 @@ function wrapLiveEvents(events: FightEvent[]): ScheduledEvent[] {
 
 function computeLiveTimeNotice(events: FightEvent[]): Record<CornerId, string | null> {
   // The referee writes grades and fouls after the action, so they never have a time.
-  const steps = events.filter((event) => event.type !== 'grade' && event.type !== 'foul');
+  const steps = events.filter((event) => !REFEREE_EVENTS.has(event.type));
   return {
     a: timeNotice(steps.filter((event) => event.corner === 'a')),
     b: timeNotice(steps.filter((event) => event.corner === 'b')),
@@ -249,6 +252,8 @@ export function FightPage({ fightId }: { fightId: string }) {
               stage: prev.stage === 'stopping' ? 'stopping' : 'grading',
             };
           });
+        } else if (event.type === 'review' || event.type === 'ruling') {
+          refreshActiveFightMetadata(activeFightId);
         } else if (event.type === 'decision' || event.type === 'no_contest') {
           setAnnouncement('Fight complete. Loading official decision.');
         }
@@ -498,7 +503,7 @@ export function FightPage({ fightId }: { fightId: string }) {
   }
 
   const ownerControls =
-    token !== null && activeFightId !== null ? (
+    token !== null && activeFightId !== null && !isWaitingForReview(fight) ? (
       <div className="owner-inline-bar" role="region" aria-label="Owner live controls">
         <div className="owner-inline-bar__head">
           <span className="owner-inline-bar__label">Owner controls</span>
@@ -570,7 +575,23 @@ export function FightPage({ fightId }: { fightId: string }) {
         ownerControls={ownerControls}
         announcement={announcement}
       />
-      <DecisionPanel fight={fight} mode="live" decisionRevealed={false} />
+      {isWaitingForReview(fight) ? (
+        <ReviewPanel
+          fight={fight}
+          token={token}
+          onUpdated={(updated) => {
+            if (isRecordedStatus(updated.status)) {
+              watchedLiveRef.current = updated.id;
+              setReloadNonce((n) => n + 1);
+            } else {
+              setFight(updated);
+            }
+          }}
+          onUnauthorized={forgetToken}
+        />
+      ) : (
+        <DecisionPanel fight={fight} mode="live" decisionRevealed={false} />
+      )}
     </div>
   );
 }

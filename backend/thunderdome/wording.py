@@ -1,6 +1,7 @@
 """The one line shown for each fight event, written from its data alone."""
 
 LONGEST = 280
+CALLED = {"foul": "Called a foul", "allowed": "Allowed"}
 NOT_COUNTED = {
     "patch_does_not_apply": "the patch does not apply",
     "no_source_change": "no source code changed",
@@ -61,6 +62,11 @@ def describe(kind, data):
         line = grade_line(data)
     elif kind == "foul":
         line = data["evidence"]
+    elif kind == "review":
+        line = f"Needs a manual review: {data['evidence']}"
+    elif kind == "ruling":
+        note = f" {data['note']}" if data["note"] else ""
+        line = f"{CALLED[data['ruling']]} after a manual review: {data['evidence']}{note}"
     elif kind in ("no_contest", "decision"):
         line = data["reason"]
     else:

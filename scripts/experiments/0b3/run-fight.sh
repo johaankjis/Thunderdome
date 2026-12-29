@@ -116,18 +116,20 @@ fight() {
   fi
   if [ $mode = standin ]; then cmd=(bash -c "$sa"); [ $1 = b ] && cmd=(bash -c "$sb"); fi
   cmd=("${cmd[@]//\$/\$\$}")  # systemd-run would otherwise replace ${...} itself
-  local t=$(date +%s%3N)
-  echo "{\"start_ms\":$t}" > "$out/.start-$1" && mv "$out/.start-$1" "$out/start-$1.json"
-  # Hard stop: a program that ignores the normal stop signal gets no extra time.
-  ( sleep $((limit + 1)); on $1 --no-stdin -- sudo pkill -KILL -u fighter ) >/dev/null 2>&1 & local w=$!
-  on $1 --stdin -- sudo /opt/td/bin/td-fight $limit "${cmd[@]}" < "$prompt" > "$out/events-$1.jsonl" 2> "$out/stderr-$1.txt"
-  local rc=$? ms=$(($(date +%s%3N) - t)) late=false; [ $rc -ne 0 ] && [ $ms -ge $((limit * 1000)) ] && late=true
+  # A backup only. The Sprite itself stops the fighter at the limit, and this must never do so earlier.
+  ( sleep $((limit + 30)); on $1 --no-stdin -- sudo pkill -KILL -u fighter ) >/dev/null 2>&1 & local w=$!
+  local secret; secret="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+  { echo "$secret"; cat "$prompt"; } | on $1 --stdin -- sudo /opt/td/bin/td-clock $limit "${cmd[@]}" 2> "$out/stderr-$1.txt" |
+    TD_CLOCK_SECRET="$secret" python3 read_clock.py "$out" "$1" > "$out/events-$1.jsonl"
+  local timed=${PIPESTATUS[2]}
   pkill -P $w 2>/dev/null; kill $w 2>/dev/null
   on $1 --no-stdin -- sudo systemctl stop td-testd td-test-run >/dev/null 2>&1
   local left; left=$(on $1 --no-stdin -- bash -c 'pgrep -cu fighter || true')
   # Codex names its model only in its session file. Read it as the fighter, and copy only the names.
   [ "$1" = b ] && on b --no-stdin -- sudo /opt/td/bin/td-fight 20 python3 -I -c "$(cat codex_models.py)" > "$out/models-b.json"
-  echo "{\"start_ms\":$t,\"exit\":$rc,\"ms\":$ms,\"timed_out\":$late,\"leftover_processes\":${left:-null}}" > "$out/time-$1.json"
+  [ "$timed" = 0 ] || return 1
+  python3 -c 'import json,sys; print(json.dumps({**json.load(open(sys.argv[1])), "leftover_processes": json.loads(sys.argv[2])}))' \
+    "$out/clock-$1.json" "${left:-null}" > "$out/.time-$1" && mv "$out/.time-$1" "$out/time-$1.json"
 }
 collect() {
   on $1 --no-stdin -- sudo /opt/td/bin/td-fight 30 bash -c 'cd /srv/td/fight && rm -rf d && mkdir -p d/a d/b && tar -xf /opt/td/fixture.tar -C d/a && cp -rP project/. d/b/ && find d/b \( -name __pycache__ -o -name .pytest_cache -o -name .git \) -prune -exec rm -rf {} + ; cd d && git diff --no-index --no-renames --no-prefix a b; [ $? -le 1 ]' > "$out/patch-$1.diff"
@@ -146,7 +148,9 @@ scan() {
 }
 grade() {
   policy $1 deny-all && restore $1 $grade_ck && on $1 --no-stdin -- sudo /opt/td/bin/td-check-clean >/dev/null || return 1
-  mkdir -p "$out/in-$1/hidden"; cp hidden/test_*.py "$out/in-$1/hidden/"; cp "$out/patch-$1.diff" "$out/in-$1/fix.patch"
+  mkdir -p "$out/in-$1/hidden"; cp hidden/test_*.py "$out/in-$1/hidden/"
+  # Grade only what the size score counts. Everything else is left out, so nothing useful can hide in it.
+  PYTHONPATH="$here/../../../backend" PYTHONDONTWRITEBYTECODE=1 python3 -m thunderdome.patches < "$out/patch-$1.diff" > "$out/in-$1/fix.patch" || return 1
   fly sprites file push -o personal -s td-fighter-$1 -r "$out/in-$1" /tmp/in >/dev/null || return 1
   local rc=0
   on $1 --no-stdin -- sudo /opt/td/bin/td-grade /tmp/in/fix.patch /tmp/in/hidden > "$out/grade-$1.json" 2> "$out/grade-$1.log" || rc=$?
@@ -164,7 +168,8 @@ stage preparing; both prepare || no_contest "setup failed"
 if [ "$mode" = real ]; then
   cmp -s "$out/fixture-a.sha256" "$out/fixture-b.sha256" || no_contest "starting fixtures differ"
 fi
-stage fighting; both fight; stage grading; scan
+stage fighting; both fight; fought=$?; stage grading; scan
+[ $fought = 0 ] || no_contest "lost the connection to a fighter"
 python3 read_result.py "$out"; case $? in 0) ;; 3) echo "Ungraded. Saved in $out"; exit 3 ;; *) no_contest "could not read the result" ;; esac
 both collect || no_contest "could not collect a patch"
 scan

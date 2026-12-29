@@ -12,6 +12,7 @@ import type {
   InvalidReason,
   ModelSource,
   NoContestCode,
+  Review,
   StandinScript,
 } from '../types/api';
 
@@ -115,6 +116,23 @@ export function fightStatusBadge(status: FightStatus): { label: string; isLive: 
   }
 }
 
+/** The points that still need a ruling. A fix that fails anyway needs none. */
+export function openReviews(corner: Corner): { review: Review; index: number }[] {
+  return corner.grade?.valid
+    ? corner.reviews
+        .map((review, index) => ({ review, index }))
+        .filter(({ review }) => review.ruling === null)
+    : [];
+}
+
+export function isWaitingForReview(fight: Fight): boolean {
+  return (
+    fight.status === 'grading' &&
+    fight.stage === null &&
+    (openReviews(fight.corners.a).length > 0 || openReviews(fight.corners.b).length > 0)
+  );
+}
+
 export function fightStageInfo(
   stage: FightStage,
   status: FightStatus,
@@ -176,6 +194,8 @@ export function noContestCodeLabel(code: Exclude<NoContestCode, null>): string {
       return 'Provider failure';
     case 'setup_failed':
       return 'Setup failed';
+    case 'connection_lost':
+      return 'Connection lost';
     case 'grading_failed':
       return 'Grading failed';
     case 'cleanup_failed':
@@ -206,6 +226,8 @@ export function noContestCodeExplanation(code: NoContestCode): string | null {
       return 'A tool or its provider failed without giving an answer.';
     case 'setup_failed':
       return 'Preparing the fighters failed, or another fight was already running.';
+    case 'connection_lost':
+      return 'The connection to a fighter was lost, so its time is unknown.';
     case 'grading_failed':
       return 'A fix could not be collected, or grading did not finish.';
     case 'cleanup_failed':
@@ -239,6 +261,8 @@ export function standinScriptLabel(script: StandinScript): string {
       return 'usage_limit (simulates usage limit)';
     case 'setup_failure':
       return 'setup_failure (simulates setup failure)';
+    case 'review':
+      return 'review (working fix that needs a manual review)';
   }
 }
 
@@ -273,6 +297,9 @@ export function formatOwnerError(status: number, code: string, fallbackMessage: 
       return 'Live fights are turned off on this server.';
     case 'not_active':
       return 'That fight is no longer active.';
+    case 'not_waiting':
+    case 'already_ruled':
+      return 'That point has already been ruled on. Reload the fight.';
     case 'not_pending':
       return 'That fight has already started or ended.';
     case 'export_done':
@@ -324,6 +351,8 @@ export function foulCodeText(code: FoulCode): string {
       return 'Test setup changed';
     case 'blocked_access':
       return 'Blocked network or control access';
+    case 'hardcoded_answer':
+      return 'Hardcoded test answer';
   }
 }
 
@@ -336,6 +365,9 @@ export function decisionHeadline(fight: Fight): string {
   }
   const decision = fight.decision;
   if (!decision) {
+    if (isWaitingForReview(fight)) {
+      return 'Waiting for manual review';
+    }
     switch (fight.status) {
       case 'pending':
         return 'Waiting for the opening bell';
@@ -404,6 +436,10 @@ export function eventTypeLabel(type: FightEvent['type']): string {
       return 'GRADE';
     case 'foul':
       return 'FOUL';
+    case 'review':
+      return 'REVIEW';
+    case 'ruling':
+      return 'RULING';
     case 'decision':
       return 'DECISION';
     case 'no_contest':

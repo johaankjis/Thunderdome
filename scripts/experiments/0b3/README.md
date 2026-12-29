@@ -71,9 +71,9 @@ To rebuild from nothing: run `build-setup.sh`, upload `.tools/experiment-0b3/set
 ## Time limit
 
 - 600 seconds for a real fight, set in `run-fight.sh`.
-- `td-fight` stops the tool at the limit. One second later the controller force-stops anything still running as the fighter.
+- `td-fight` stops the tool at the limit, and kills it one second later if it ignores that. Thirty seconds after the limit the controller force-stops anything still running as the fighter, in case the first stop failed.
 - Work saved before the limit is still collected and graded.
-- Times are measured at the controller and include about half a second of connection overhead.
+- `td-clock` measures the time on the fighter's own Sprite, as root, with a monotonic clock. The connection is not included. It marks its lines with a secret that the fighter cannot read, and `read_clock.py` takes them out of the event stream. If its last line never arrives, the fight is a no contest.
 
 ## No contest
 

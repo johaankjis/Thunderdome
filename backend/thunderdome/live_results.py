@@ -1,13 +1,14 @@
 from .log_events import object_value
 
 BUG_ID = "b_tabsplit"
-STANDINS = ("good", "wrong", "crash", "slow", "login", "usage_limit", "setup_failure")
+STANDINS = ("good", "wrong", "crash", "slow", "login", "usage_limit", "setup_failure", "review")
 
 REASONS = {
     "login": "A tool's login was rejected or expired.",
     "usage_limit": "A tool reached its usage limit.",
     "provider_failure": "A tool or its provider failed.",
     "setup_failed": "The fight could not be set up.",
+    "connection_lost": "The connection to a fighter was lost during the fight.",
     "grading_failed": "The fixes could not be collected or graded.",
     "cleanup_failed": "Cleanup failed. Check the fighters by hand.",
     "unsafe_output": "Token-like text appeared in the fight output.",
@@ -28,10 +29,12 @@ REASON_CODES = {
     "process cleanup or status check failed": "cleanup_failed",
     "token-like text in restricted run artifacts": "unsafe_output",
     "could not scan run artifacts": "unsafe_output",
+    "lost the connection to a fighter": "connection_lost",
     "controller interrupted": "cancelled",
     "login": "login",
     "usage limit": "usage_limit",
     "CLI, transport or provider failure": "provider_failure",
+    "a different model answered": "provider_failure",
 }
 
 
@@ -41,6 +44,6 @@ def no_contest_code(result):
         REASON_CODES.get(reason.removeprefix("claude: ").removeprefix("codex: "))
         for reason in reasons if isinstance(reason, str)
     } if isinstance(reasons, list) else set()
-    return next((code for code in ("cleanup_failed", "unsafe_output", "setup_failed", "grading_failed",
+    return next((code for code in ("cleanup_failed", "unsafe_output", "setup_failed", "connection_lost", "grading_failed",
                                     "login", "usage_limit", "provider_failure", "cancelled") if code in codes),
                 "other")

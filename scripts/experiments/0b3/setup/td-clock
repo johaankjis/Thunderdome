@@ -1,0 +1,27 @@
+#!/usr/bin/python3 -I
+"""td-clock LIMIT_SECONDS COMMAND...: run td-fight and time it here, on the Sprite, as root.
+
+The time leaves out the controller's connection. The first input line is a secret that marks this script's own
+output lines, so nothing a fighter prints can pass for the clock.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+secret = b""
+while (byte := os.read(0, 1)) not in (b"", b"\n"):  # Unbuffered, because the rest is the fighter's prompt.
+    secret += byte
+
+
+def mark(**fields):
+    os.write(1, b"\n" + json.dumps({"td_clock": secret.decode(), **fields}).encode() + b"\n")
+
+
+limit_ms = int(sys.argv[1]) * 1000
+mark(event="start")
+begun = time.monotonic_ns()
+code = subprocess.call(["/opt/td/bin/td-fight", *sys.argv[1:]])
+ms = (time.monotonic_ns() - begun) // 1_000_000
+mark(event="end", ms=min(ms, limit_ms), exit=code, timed_out=code != 0 and ms >= limit_ms)

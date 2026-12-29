@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .redaction import redact
+from .scoring import SCORING_VERSION, decide
 from .wording import describe
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,7 +41,7 @@ def empty_corner(key, tool, tool_name):
         "corner": key, "tool": tool, "tool_name": tool_name,
         "version": None, "model": None, "model_source": None, "time_ms": None,
         "timed_out": None, "exit_code": None, "lines_added": None, "lines_removed": None,
-        "lines_changed": None, "patch": None, "fouls": [], "grade": None, "score": None,
+        "lines_changed": None, "patch": None, "fouls": [], "reviews": [], "grade": None, "score": None,
     }
 
 
@@ -58,6 +59,17 @@ def start_event(limit_ms):
 
 def no_contest_event(reason):
     return event("no_contest", {"reason": reason})
+
+
+def open_reviews(corner):
+    """The questions about a fix that still count. A fix that fails anyway needs no ruling."""
+    if not (corner["grade"] or {}).get("valid"):
+        return []
+    return [review for review in corner["reviews"] if review["ruling"] is None]
+
+
+def needs_review(corners):
+    return any(open_reviews(corner) for corner in corners.values())
 
 
 class Database:
@@ -171,6 +183,7 @@ class Database:
         fight["corners"] = {}
         for corner in db.execute("SELECT corner, data FROM corners WHERE fight_id = ? ORDER BY corner", (row["id"],)):
             data = json.loads(corner["data"])
+            data.setdefault("reviews", [])  # Fights saved before reviews existed.
             if summary:
                 data["patch"] = None
             fight["corners"][corner["corner"]] = data
@@ -248,6 +261,45 @@ class Database:
             db.execute("UPDATE fights SET status = ? WHERE id = ?", (target, fight_id))
         self.append_events(db, fight_id, events or ())
 
+    def wait_for_review(self, db, fight_id, events):
+        """Free the ring, but leave the fight open until a person has ruled."""
+        self.append_events(db, fight_id, events)
+        db.execute(
+            """UPDATE fights SET stage = NULL, referee_pid = NULL, referee_start = NULL, controller_pid = NULL,
+               controller_start = NULL, stop_code = NULL, stopped_at = NULL WHERE id = ?""", (fight_id,))
+
+    def rule(self, db, fight_id, key, index, ruling, note):
+        """Record one ruling. The code decides the fight once nothing is left to judge."""
+        row = self.require_fight(db, fight_id)
+        fight = self.materialize(db, row)
+        corners = fight["corners"]
+        if row["status"] != "grading" or row["stage"] is not None or not needs_review(corners):
+            raise Problem(409, "not_waiting", "This fight is not waiting for a review")
+        corner = corners[key]
+        if index >= len(corner["reviews"]):
+            raise Problem(404, "not_found", "No review with that number")
+        review = corner["reviews"][index]
+        if review not in open_reviews(corner):
+            raise Problem(409, "already_ruled", "This review no longer needs a ruling")
+        review.update(ruling=ruling, note=redact(note))
+        foul = {name: review[name] for name in ("code", "evidence")}
+        events = [event("ruling", dict(review), key)]
+        if ruling == "foul":
+            corner["fouls"].append(foul)
+            corner["grade"]["valid"] = False
+            corner["grade"]["invalid_reasons"].append("foul")
+            events.append(event("foul", foul, key))
+        if needs_review(corners):
+            self.append_events(db, fight_id, events)
+        else:
+            decision, scores = decide(fight["kind"], corners)
+            for scored, score in scores.items():
+                corners[scored]["score"] = score
+            events.append(event("decision", {k: v for k, v in decision.items() if k != "reason_code"}))
+            self.transition(db, fight_id, "finished", decision=decision, scoring_version=SCORING_VERSION,
+                            events=events)
+        self.save_corners(db, fight_id, corners)
+
     def import_replay(self, fight, events):
         fight_id = fight["id"]
         with self.transaction(write=True) as db:
@@ -256,10 +308,12 @@ class Database:
             self.insert_bug(db, fight["bug"], existing_ok=True)
             self.insert_pending(db, fight)
             status = fight["status"]
-            if status == "finished" or fight["started_at"] is not None:
+            if status in ("finished", "grading") or fight["started_at"] is not None:
                 self.transition(db, fight_id, "running", at=fight["started_at"], events=[], recorded=True)
-            if status == "finished":
-                self.transition(db, fight_id, "grading")
+            if status in ("finished", "grading"):
+                self.transition(db, fight_id, "grading", events=events if status == "grading" else None)
+            if status == "grading":
+                return True
             self.transition(
                 db, fight_id, status, at=fight["ended_at"], reason=fight["no_contest_reason"],
                 decision=fight["decision"], scoring_version=fight["scoring_version"],

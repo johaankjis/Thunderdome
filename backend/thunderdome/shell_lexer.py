@@ -3,6 +3,10 @@
 from dataclasses import dataclass, field
 
 
+# After one of these, later commands on the line may never run.
+BRANCHES = {"if", "then", "else", "elif", "while", "until", "for", "case", "do", "exit", "return", "exec", "set"}
+
+
 @dataclass
 class Word:
     text: str
@@ -16,6 +20,7 @@ class Command:
     words: list = field(default_factory=list)
     redirects: list = field(default_factory=list)
     pipe: bool = False
+    conditional: bool = False
 
 
 @dataclass
@@ -32,6 +37,15 @@ class Frame:
     pending: list = field(default_factory=list)
     redirect: str = ""
     descriptor: str = ""
+    chained: bool = False
+    branched: bool = False
+
+    def finish_command(self):
+        self.command.conditional = self.chained or self.branched
+        words = self.command.words
+        if words and words[0].bare and words[0].text in BRANCHES:
+            self.branched = True
+        self.commands.append(self.command)
 
     def finish_word(self):
         if not self.active:
@@ -86,7 +100,7 @@ def lex(script):
             frame.finish_word()
             if frame.redirect or frame.pending:
                 return []
-            frame.commands.append(frame.command)
+            frame.finish_command()
             groups.append(frame.commands)
             frames.pop()
             continue
@@ -97,7 +111,7 @@ def lex(script):
             frame.literal = False
             frame.word.append("$")
             frame.bare = False
-            frames.append(Frame(")" if pair == "$(" else "`"))
+            frames.append(Frame(")" if pair == "$(" else "`", branched=frame.chained or frame.branched))
             index += pair == "$("
             continue
         if frame.quote or char in "'\"":
@@ -144,12 +158,16 @@ def lex(script):
                 if char == "(" and frame.command.words[-1].text not in {"if", "while", "until", "then", "do", "else"}:
                     return []
             frame.command.pipe = char == "|" and pair != "||"
-            frame.commands.append(frame.command)
+            frame.finish_command()
             frame.command = Command()
+            if pair in {"&&", "||"}:
+                frame.chained = True
+            elif char in "\n;&":
+                frame.chained = False
             if pair in {"&&", "||", "|&"}:
                 index += 1
             if char == "(":
-                frames.append(Frame(")"))
+                frames.append(Frame(")", branched=frame.chained or frame.branched))
             elif char == ")":
                 return []
             elif char == "\n":
@@ -188,6 +206,6 @@ def lex(script):
     frame.finish_word()
     if frame.redirect or frame.pending:
         return []
-    frame.commands.append(frame.command)
+    frame.finish_command()
     groups.append(frame.commands)
     return groups

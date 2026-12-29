@@ -71,6 +71,7 @@ const VALID_STANDIN_SCRIPTS = new Set([
   'login',
   'usage_limit',
   'setup_failure',
+  'review',
 ]);
 const VALID_EXPORT_STATUSES = new Set(['queued', 'uploading', 'done', 'failed']);
 const VALID_BUG_TYPES = new Set(['python', 'frontend', 'data', 'config', 'other']);
@@ -120,10 +121,10 @@ function assertEventEnums(event: JsonWidened<FightEvent>): asserts event is Figh
   expect(typeof event.text).toBe('string');
 }
 
-describe('contracts/examples/ conform to TypeScript API types (v2)', () => {
+describe('contracts/examples/ conform to TypeScript API types (v3)', () => {
   it('validates health.json', () => {
     expect(checkedHealth.status).toBe('ok');
-    expect(checkedHealth.contract_version).toBe(2);
+    expect(checkedHealth.contract_version).toBe(3);
     expect(typeof checkedHealth.live_fights_enabled).toBe('boolean');
     expect(VALID_LIVE_MODES.has(checkedHealth.live_mode)).toBe(true);
     expect(

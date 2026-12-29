@@ -30,6 +30,7 @@
         "lines_changed": null,
         "patch": null,
         "fouls": [],
+        "reviews": [],
         "grade": null,
         "score": null
       },
@@ -48,6 +49,7 @@
         "lines_changed": null,
         "patch": null,
         "fouls": [],
+        "reviews": [],
         "grade": null,
         "score": null
       }

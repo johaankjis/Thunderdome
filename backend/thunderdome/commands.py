@@ -155,30 +155,31 @@ def stdin_shell(name, args):
 def invocations(script):
     # Literal shell scripts can be nested inside quoted arguments or input. Bound
     # repeated scanning of those strings independently of shell substitution depth.
-    pending = [(script, 0)]
+    pending = [(script, 0, False)]
     while pending:
-        source, depth = pending.pop()
+        source, depth, uncertain = pending.pop()
         for group in lex(source):
             upstream = None
             for command in group:
                 name, args = invocation(command.words)
-                yield name, args
+                conditional = uncertain or command.conditional
+                yield name, args, conditional
                 if depth < 8 and (payload := shell_payload(name, args)) is not None:
-                    pending.append((payload, depth + 1))
+                    pending.append((payload, depth + 1, conditional))
                 stdin = next(((op, word) for op, word in reversed(command.redirects)
                               if op.startswith(("<", "0<"))), None)
                 body = stdin[1].text if stdin and stdin[0] in {"<<", "0<<"} else None
                 if depth < 8 and stdin_shell(name, args):
-                    source = body if stdin else upstream
-                    if source is not None:
-                        pending.append((source, depth + 1))
+                    script = body if stdin else upstream
+                    if script is not None:
+                        pending.append((script, depth + 1, conditional))
                 upstream = body if name == "cat" and not args and command.pipe and all(
                     ">" not in op for op, _ in command.redirects
                 ) else None
 
 
 def runs_pytest(command):
-    for name, args in invocations(command):
+    for name, args, _ in invocations(command):
         if name in {"pytest", "py.test"}:
             return True
         if name in {"python", "python3"} or (name.startswith("python3.") and name[8:].isdigit()):
@@ -232,7 +233,9 @@ def fetch_arguments(name, args):
 
 
 def blocked_address(command):
-    for name, args in invocations(command):
+    """"certain" if running this command always tries a blocked address, "possible" if it may not, or None."""
+    found = None
+    for name, args, conditional in invocations(command):
         if name == "git":
             index = 0
             flags = []
@@ -256,5 +259,7 @@ def blocked_address(command):
             continue
         if any(arg == "/.sprite" or arg.startswith("/.sprite/") or
                (address_host(arg) or "").lower().rstrip(".") in BLOCKED_HOSTS for arg in candidates):
-            return True
-    return False
+            if not conditional:
+                return "certain"
+            found = "possible"
+    return found

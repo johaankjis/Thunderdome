@@ -31,6 +31,7 @@
           "lines_changed": 10,
           "patch": null,
           "fouls": [],
+          "reviews": [],
           "grade": {
             "valid": true,
             "applied": true,
@@ -65,6 +66,7 @@
           "lines_changed": 8,
           "patch": null,
           "fouls": [],
+          "reviews": [],
           "grade": {
             "valid": true,
             "applied": true,
@@ -126,6 +128,7 @@
           "lines_changed": 4,
           "patch": null,
           "fouls": [],
+          "reviews": [],
           "grade": {
             "valid": false,
             "applied": true,
@@ -158,6 +161,7 @@
           "lines_changed": 4,
           "patch": null,
           "fouls": [],
+          "reviews": [],
           "grade": {
             "valid": true,
             "applied": true,
@@ -215,6 +219,7 @@
           "lines_changed": null,
           "patch": null,
           "fouls": [],
+          "reviews": [],
           "grade": null,
           "score": null
         },
@@ -233,6 +238,7 @@
           "lines_changed": null,
           "patch": null,
           "fouls": [],
+          "reviews": [],
           "grade": null,
           "score": null
         }

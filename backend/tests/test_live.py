@@ -135,6 +135,26 @@ def test_standin_results(live_env, contract, scripts, code, event):
         assert not list(live_env.glob(".*.work"))
 
 
+def test_a_waiting_review_frees_the_ring(live_env, contract):
+    with TestClient(create_app(live_directory=live_env)) as client:
+        url = create(client, scripts=("review", "good"))
+        start(client, url, contract)
+        deadline = time.monotonic() + 30
+        while client.get("/api/health").json()["active_fight_id"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        fight = contract("Fight", client.get(url).json())
+        assert (fight["status"], fight["stage"]) == ("grading", None)
+        assert [item["code"] for item in fight["corners"]["a"]["reviews"]] == ["test_weakened"]
+        assert client.get(url + "/replay").json()["error"]["code"] == "not_finished"
+        other = create(client, scripts=("wrong", "crash"))
+        start(client, other, contract)
+        replay(client, other, contract)
+        body = {"corner": "a", "review": 0, "ruling": "foul", "note": "The amounts are no longer checked"}
+        assert client.post(url + "/review", headers=AUTH, json=body).status_code == 200
+        assert replay(client, url, contract)["fight"]["decision"]["winner"] == "b"
+
+
 @pytest.mark.parametrize("when", ("preparing", "fighting", "grading"))
 def test_cancel_standin_in_each_stage(live_env, contract, when):
     app = create_app(live_directory=live_env, live_timing=LiveTiming(poll=0.02))
@@ -229,6 +249,7 @@ now = time.time_ns() // 1000000
     ("raise SystemExit(4)", "setup_failed"),
     ('save("result.json", {"no_contest_reasons": ["could not collect a patch"]})\nraise SystemExit(3)', "grading_failed"),
     ('(folder / "events-a.jsonl").write_bytes(b"x" * (2**20))\ntime.sleep(5)', "cleanup_failed"),
+    ('save("result.json", {"no_contest_reasons": ["lost the connection to a fighter"]})\nraise SystemExit(3)', "connection_lost"),
     ("raise SystemExit(9)", "cleanup_failed"),
     ('''with (folder / "events-b.jsonl").open("w", buffering=1) as log:
     log.write(json.dumps({"type": "item.completed", "item": {"type": "agent_message",

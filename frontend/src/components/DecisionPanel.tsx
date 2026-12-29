@@ -175,6 +175,27 @@ function CornerScorecard({
             ))}
           </ul>
         )}
+        {corner.reviews.length > 0 ? (
+          <>
+            <h4 className="fouls-box__title">Manual review</h4>
+            <ul className="foul-list">
+              {corner.reviews.map((review, index) => (
+                <li key={`${review.code}-${index}`} className="foul-item">
+                  <strong>
+                    {review.ruling === 'foul'
+                      ? 'RULED A FOUL'
+                      : review.ruling === 'allowed'
+                        ? 'ALLOWED'
+                        : 'NOT RULED ON'}
+                    : {foulCodeText(review.code)}
+                  </strong>
+                  <span className="foul-evidence mono">{review.evidence}</span>
+                  {review.note ? <span>{review.note}</span> : null}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
       </div>
     </article>
   );

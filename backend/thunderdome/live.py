@@ -14,7 +14,7 @@ from pathlib import Path
 from .live_events import LiveEvents, LogProblem
 from .live_results import BUG_ID, REASONS, STANDINS, no_contest_code
 from .runners import EXPERIMENT, TOOLS, RecordedRun, fixture_bug, read_json, timestamp
-from .storage import ROOT, Problem, no_contest_event, sample_corner
+from .storage import ROOT, Problem, needs_review, no_contest_event, sample_corner
 
 LOG = logging.getLogger(__name__)
 
@@ -140,8 +140,11 @@ class LiveController:
             if self.mode != "off":
                 self.database.insert_bug(db, fixture_bug(), existing_ok=True)
             # Version 1 had no controller process to recover.
-            for row in db.execute("SELECT id FROM fights WHERE stage IS NULL AND status IN ('running', 'grading')"):
-                self.end(db, row["id"], "referee_restarted")
+            for row in db.execute(
+                    "SELECT * FROM fights WHERE stage IS NULL AND status IN ('running', 'grading')").fetchall():
+                waiting = row["status"] == "grading" and needs_review(self.database.materialize(db, row)["corners"])
+                if not waiting:
+                    self.end(db, row["id"], "referee_restarted")
             recovering = self.recover(db)
         if self.mode != "off" or recovering:
             self.thread.start()
@@ -510,6 +513,9 @@ class LiveController:
         elif row["status"] == "running":
             self.database.transition(db, run.fight_id, "grading")
         self.database.save_corners(db, run.fight_id, fight["corners"])
+        if fight["status"] == "grading":
+            self.database.wait_for_review(db, run.fight_id, events)
+            return
         self.database.transition(
             db, run.fight_id, fight["status"], decision=fight["decision"],
             reason=REASONS[code] if code else None, no_contest_code=code,

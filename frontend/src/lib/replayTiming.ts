@@ -188,7 +188,7 @@ export function buildReplayTimeline(
       decisionEvents.push(event);
       continue;
     }
-    if (event.type === 'grade') {
+    if (event.type === 'grade' || event.type === 'review' || event.type === 'ruling') {
       if (event.corner !== null) {
         cornerEnded[event.corner] = true;
       }

@@ -23,7 +23,8 @@
     "slow",
     "login",
     "usage_limit",
-    "setup_failure"
+    "setup_failure",
+    "review"
   ],
   "limit_ms": {
     "min": 5000,

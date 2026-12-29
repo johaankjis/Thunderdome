@@ -14,6 +14,7 @@ import type {
   Health,
   OwnerOptions,
   Replay,
+  ReviewInput,
   Scoreboard,
   ScoreboardKind,
 } from '../types/api';
@@ -286,6 +287,27 @@ export async function markNoContest(
     method: 'POST',
     token,
     body: { reason },
+    signal,
+  });
+}
+
+export async function ruleOnReview(
+  token: string,
+  id: string,
+  input: ReviewInput,
+  signal?: AbortSignal,
+): Promise<Fight> {
+  if (isSampleModeEnabled()) {
+    throw new ApiError(
+      409,
+      'live_fights_disabled',
+      'Sample data mode cannot change fights on a server.',
+    );
+  }
+  return requestJson<Fight>(`/api/fights/${encodeURIComponent(id)}/review`, {
+    method: 'POST',
+    token,
+    body: input,
     signal,
   });
 }

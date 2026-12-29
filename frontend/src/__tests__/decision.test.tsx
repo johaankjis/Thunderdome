@@ -28,6 +28,7 @@ function makeAllNullCorner(corner: 'a' | 'b'): Corner {
     lines_changed: null,
     patch: null,
     fouls: [],
+    reviews: [],
     grade: null,
     score: null,
   };

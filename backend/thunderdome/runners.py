@@ -3,19 +3,20 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from .grades import grade_fix, inventory
+from .grades import grade_fix, inventory, report_counts
 from .log_events import (
     PROJECT, claude_events, codex_events, integer, json_lines, merge_corners, object_value,
 )
-from .live_results import BUG_ID, no_contest_code
-from .patches import applies_to_fixture, fouls_in, line_counts, parse_patch
+from .live_results import BUG_ID, REASONS, no_contest_code
+from .patches import applies_to_fixture, inspect_fix, line_counts, parse_patch
 from .redaction import redact, redact_patch
 from .scoring import SCORING_VERSION, decide
 from .storage import (
-    ROOT, empty_corner, event, no_contest_event, now, sample_corner, start_event,
+    ROOT, empty_corner, event, needs_review, no_contest_event, now, sample_corner, start_event,
 )
 
 EXPERIMENT = ROOT / "scripts" / "experiments" / "0b3"
+CANDIDATE_FAILURES = {"patch does not apply", "the fix stops the tests from reporting"}
 TOOLS = {"a": ("claude", "Claude Code"), "b": ("codex", "Codex")}
 
 
@@ -185,19 +186,27 @@ class RecordedRun:
         for key, corner in corners.items():
             for foul in corner["fouls"]:
                 events.append(event("foul", foul, key))
+            for review in corner["reviews"]:
+                events.append(event("review", {name: review[name] for name in ("code", "evidence")}, key))
 
-        reason = decision = version = None
+        reason = code = decision = version = None
         if outcome == "no contest":
             reasons = result.get("no_contest_reasons")
             if isinstance(reasons, list):
                 reason = "; ".join(redact(r, private) for r in reasons if isinstance(r, str) and r.strip())
             reason = reason or "The recording ended in a no contest."
+        elif any(corner["grade"] is None for corner in corners.values()):
+            reason, code = REASONS["grading_failed"], "grading_failed"
         elif kind != "experiment" and all(c["grade"]["valid"] for c in corners.values()) and any(
             c["time_ms"] is None for c in corners.values()
         ):
             reason = "The recording is missing the timing needed to score both fixes."
+        status = "finished"
         if reason:
+            status = "no_contest"
             events.append(no_contest_event(reason))
+        elif kind != "experiment" and needs_review(corners):
+            status = "grading"  # A person has to judge something before the code can decide.
         else:
             decision, scores = decide(kind, corners)
             version = None if kind == "experiment" else SCORING_VERSION
@@ -205,11 +214,11 @@ class RecordedRun:
                 corners[key]["score"] = score
             events.append(event("decision", {k: v for k, v in decision.items() if k != "reason_code"}))
         fight = {
-            "id": fight_id, "kind": kind, "status": "no_contest" if reason else "finished",
+            "id": fight_id, "kind": kind, "status": status,
             "bug": fixture_bug(), "limit_ms": limit, "created_at": created,
             "started_at": start, "ended_at": None, "scoring_version": version, "corners": corners,
             "decision": decision, "no_contest_reason": reason,
-            "no_contest_code": no_contest_code(result) if reason else None,
+            "no_contest_code": (code or no_contest_code(result)) if reason else None,
         }
         return fight, events
 
@@ -237,32 +246,46 @@ class RecordedRun:
                           else codex_events(log, key, cwd))
         else:
             stream = live_steps
-        commands = [entry["data"]["command"] for entry in stream if entry["type"] == "command"]
+        commands = [{**entry["data"], "ran": entry.get("ran"), "attempt_shown": entry.get("attempt_shown")}
+                    for entry in stream if entry["type"] == "command"]
         stream = [clean_step(entry, private) for entry in stream]
         delay = start - opening_ms if start is not None and opening_ms is not None and start >= opening_ms else None
         stream += terminal_event(key, corner, delay)
         patch = read_text(self.directory / f"patch-{key}.diff")
         report = read_json(self.directory / f"grade-{key}.json")
-        if patch is not None or report is not None or result["outcome"] != "no contest":
+        fouls = reviews = []
+        graded = result["outcome"] != "no contest"
+        if patch is not None or report is not None or graded:
+            readable = patch is not None
             try:
                 changes = parse_patch(patch or "")
-                applied = patch is not None and applies_to_fixture(changes, EXPERIMENT / "fixture")
+                applied = readable and applies_to_fixture(changes, EXPERIMENT / "fixture")
             except (ValueError, IndexError):
-                changes, applied = [], False
-            if object_value(report).get("reason") == "patch does not apply":
+                changes, applied, readable = [], False, False
+            refusal = object_value(report).get("reason") if object_value(report).get("grade") == "fail" else None
+            if refusal == "patch does not apply":
                 applied = False
+            (_, hidden_count), usable = report_counts(report, visible, hidden)
             added, removed = line_counts(changes)
-            fouls = fouls_in(changes, commands, baseline=EXPERIMENT / "fixture")
+            fouls, reviews = inspect_fix(
+                changes, commands, baseline=EXPERIMENT / "fixture",
+                hidden_failed=hidden_count["passed"] < hidden_count["total"] if usable else None)
             corner.update(
                 lines_added=added if patch is not None else None,
                 lines_removed=removed if patch is not None else None,
                 lines_changed=added + removed if patch is not None else None,
-                patch=redact_patch(patch, private), fouls=redact(fouls, private),
-                grade=grade_fix(report=report, visible=visible, hidden=hidden, applied=applied,
-                                lines=added + removed, fouls=fouls),
+                patch=redact_patch(patch, private),
             )
+            # A missing or impossible report is our failure, not the fighter's. The grader says so when
+            # a fix does not apply or when the fix itself keeps the tests from reporting.
+            if not graded or readable and (usable or refusal in CANDIDATE_FAILURES):
+                corner["grade"] = grade_fix(report=report, visible=visible, hidden=hidden, applied=applied,
+                                            lines=added + removed, fouls=fouls)
         elif commands:
-            corner["fouls"] = redact(fouls_in([], commands), private)
+            fouls, reviews = inspect_fix([], commands)
+        corner["fouls"] = redact(fouls, private)
+        corner["reviews"] = [] if fouls else [
+            {**redact(review, private), "ruling": None, "note": None} for review in reviews]
         return corner, stream
 
 

@@ -84,7 +84,7 @@ def test_early_no_contest(tmp_path, contract):
 
 
 @pytest.mark.parametrize("contents", (None, "{", '{"grade":"pass","tests":1,"not_passed":[],"missing":[]}'))
-def test_bad_grade_file_produces_failed_grade(tmp_path, contents, contract):
+def test_bad_grade_file_is_a_no_contest(tmp_path, contents, contract):
     folder = tmp_path / "bad_report"
     shutil.copytree(EXAMPLES / "run-standin", folder)
     report = folder / "grade-a.json"
@@ -94,8 +94,8 @@ def test_bad_grade_file_produces_failed_grade(tmp_path, contents, contract):
         report.write_text(contents)
     runner = RecordedRun(folder)
     fight, events = runner.run(runner.fight_id)
-    assert fight["decision"]["outcome"] == "no_winner"
-    assert fight["corners"]["a"]["grade"]["invalid_reasons"] == ["no_test_report"]
+    assert (fight["status"], fight["no_contest_code"], fight["decision"]) == ("no_contest", "grading_failed", None)
+    assert fight["corners"]["a"]["grade"] is None
     for i, entry in enumerate(events, 1):
         contract("Event", {**entry, "id": i, "fight_id": runner.fight_id})
 

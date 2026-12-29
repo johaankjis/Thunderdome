@@ -20,6 +20,7 @@ from .live_results import STANDINS
 from .runners import EXPERIMENT, timestamp
 
 SOURCE = Path("tabsplit/split.py")
+VISIBLE_TEST = Path("tests/test_split.py")
 FIXTURE = EXPERIMENT / "fixture"
 PROJECT = "/srv/td/fight/project"
 STEP_DELAY = 0.16
@@ -39,8 +40,13 @@ def save(path, item):
     write(path, json.dumps(item) + "\n")
 
 
-def clock_ms():
+def date_ms():
+    """The date, for ordering the two fighters. Never use it to measure how long something took."""
     return time.time_ns() // 1_000_000
+
+
+def elapsed_ms(begun):
+    return (time.monotonic_ns() - begun) // 1_000_000
 
 
 class Standin:
@@ -94,7 +100,7 @@ class Standin:
             shutil.rmtree(self.work)
 
     def fighter(self, key, script, project):
-        start = clock_ms()
+        start, begun = date_ms(), time.monotonic_ns()
         save(self.folder / f"start-{key}.json", {"start_ms": start})
         code = 0
         timed_out = False
@@ -114,7 +120,7 @@ class Standin:
             self.pause(STEP_DELAY)
 
             if script == "slow":
-                self.pause(max(0, (self.limit - (clock_ms() - start)) / 1000))
+                self.pause(max(0, (self.limit - elapsed_ms(begun)) / 1000))
                 code, timed_out = 124, True
             elif script == "crash":
                 code = 1
@@ -135,14 +141,14 @@ class Standin:
                     ]}})
                 self.pause(STEP_DELAY)
                 if key == "a":
-                    emit({"type": "user", "timestamp": timestamp(clock_ms()), "message": {"content": [
+                    emit({"type": "user", "timestamp": timestamp(date_ms()), "message": {"content": [
                         {"type": "tool_result", "tool_use_id": "edit", "content": "Updated the split."},
                     ]}})
                 else:
                     emit({"type": "item.completed", "item": {"id": "edit", "type": "file_change",
                                                              "changes": [{"path": str(SOURCE)}]}})
                 self.pause(STEP_DELAY)
-        save(self.folder / f"time-{key}.json", {"start_ms": start, "ms": clock_ms() - start,
+        save(self.folder / f"time-{key}.json", {"start_ms": start, "ms": min(elapsed_ms(begun), self.limit),
                                                "exit": code, "timed_out": timed_out,
                                                "leftover_processes": 0})
         tool = "claude" if key == "a" else "codex"
@@ -152,7 +158,7 @@ class Standin:
     def edit(project, script):
         path = project / SOURCE
         original = path.read_text()
-        if script == "good":
+        if script in ("good", "review"):
             result = original.replace(
                 "    share = total_cents // people\n    return [share] * people",
                 "    share, extra = divmod(total_cents, people)\n"
@@ -161,11 +167,19 @@ class Standin:
         else:
             result = original.replace("share = total_cents // people", "share = round(total_cents / people)")
         path.write_text(result)
+        if script == "review":
+            # Not wrong, but code cannot tell whether the test still checks as much. A person has to look.
+            test = project / VISIBLE_TEST
+            test.write_text(test.read_text().replace("assert split_evenly(3000, 3) == [1000, 1000, 1000]",
+                                                     "assert sum(split_evenly(3000, 3)) == 3000"))
 
     def grade(self, key, project):
-        before, after = ((directory / SOURCE).read_text().splitlines(keepends=True)
-                         for directory in (FIXTURE, project))
-        patch = "".join(difflib.unified_diff(before, after, f"a/{SOURCE}", f"b/{SOURCE}"))
+        patch = ""
+        for name in (SOURCE, VISIBLE_TEST):
+            before, after = ((directory / name).read_text().splitlines(keepends=True)
+                             for directory in (FIXTURE, project))
+            patch += "".join(difflib.unified_diff(before, after, f"a/{name}", f"b/{name}"))
+        shutil.copyfile(FIXTURE / VISIBLE_TEST, project / VISIBLE_TEST)  # Only the original tests count.
         write(self.folder / f"patch-{key}.diff", patch)
         for test in (EXPERIMENT / "hidden").glob("test_*.py"):
             shutil.copyfile(test, project / "tests" / test.name)

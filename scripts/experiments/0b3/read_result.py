@@ -14,6 +14,7 @@ CLAUDE = {"authentication_failed": "login", "oauth_org_not_allowed": "login", "b
 CLAUDE_STATUS = {401: "login", 429: "usage limit"}
 CODEX = [("login", r"\b401 Unauthorized|access token could not be refreshed|session could not be refreshed|log out and sign in again"),
          ("usage limit", r"hit your usage limit|usage limit has been reached|\b429 Too Many Requests|Quota exceeded|out of credits")]
+CHANGED_MODEL = "a different model answered"
 MODEL = re.compile(r"[\w.:/\[\]-]{1,80}")
 
 
@@ -83,6 +84,11 @@ def model_name(name):
     return name if isinstance(name, str) and MODEL.fullmatch(name) else None
 
 
+def same_model(names):
+    """Ignore a context size such as [1m] and a release date. Those still name the same model."""
+    return len({re.sub(r"\[.*?\]|-\d{8}(?=\[|$)", "", name) for name in names if name}) <= 1
+
+
 def no_contest(run, reason):
     path = run / "result.json"
     result = json.loads(path.read_text()) if path.exists() else {"official": False}
@@ -104,12 +110,14 @@ def main(run):
             if real and inits and not all(map(claude_restricted, inits)):
                 problem = "unexpected Claude tools or connectors"
             responded = bool(used)
+            models = {selected, *used}
         else:
             # Codex does not name its model in its events. Its session file does.
             saved = json.loads((run / "models-b.json").read_text() or "[]")
             problem, responded = read_codex(text)
             selected = saved[-1] if saved else None
             used = set()
+            models = set(saved)
         time = json.loads((run / f"time-{corner}.json").read_text())
         if real and not problem:
             if time["leftover_processes"] != 0:
@@ -117,6 +125,8 @@ def main(run):
             elif not responded or not model_name(selected) or time["exit"] == 77:
                 # 77 means watch_cli saw the tool report an error. Any other crash after an answer is the tool's own.
                 problem = "CLI, transport or provider failure"
+        if not problem and not same_model(filter(model_name, models)):
+            problem = CHANGED_MODEL
         result[corner] = {"tool": tool, "model_selected": model_name(selected),
                           "models_used": sorted(filter(None, map(model_name, used))),
                           "problem": problem, **time}

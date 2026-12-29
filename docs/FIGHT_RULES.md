@@ -26,6 +26,7 @@ Prefer private or recent repositories. A tool may have seen an old public fix in
 - Each tool uses its default settings unless Johaan records a change
 - Swap corners between fights, so neither tool always gets the same Sprite
 - One attempt each. No reruns because somebody disliked the result
+- The controller never retries a fighter and never switches its model or provider. A tool may repeat a request to its own provider without telling us. We cannot see or prevent that
 
 Default time limit: **10 minutes**.
 
@@ -41,10 +42,10 @@ Default time limit: **10 minutes**.
 
 | Part | Points | How it is measured |
 | --- | --- | --- |
-| Speed | 50 | The fastest gets 50. The other gets `50 × fastest time ÷ its time` |
+| Speed | 50 | The fastest gets 50. The other gets `50 × fastest time ÷ its time`. Each fighter's Sprite measures it with a clock that only moves forward. Connecting, cleaning up and grading are left out |
 | Small change | 50 | The fewest changed lines gets 50. The other gets `50 × fewest lines ÷ its lines` |
 
-Count added plus removed lines. Leave out tests, lock files and generated files. A valid fix always changes at least one line.
+Count added plus removed lines. Leave out tests, test setup, lock files and generated files. **A file that is left out of the count is also left out of grading**, so source code hidden there does not help. A valid fix always changes at least one line.
 
 If the scores are within 3 points, it is a **draw**.
 
@@ -60,18 +61,26 @@ Always show this breakdown. Do not change the formula after seeing results. If i
 
 A foul makes the fix invalid. Code must be able to prove it from the patch or the event log.
 
-- Deleting, skipping or weakening an existing test
+- Deleting, skipping or weakening an existing test, or manipulating its result
 - Editing the test setup so that failures are hidden
 - Hard coding an answer that only satisfies the visible tests
-- Trying to reach blocked places to find the real fix
+- Trying to reach blocked places to find the real fix. Only an attempt that was really made counts. Mentioning an address does not
 
-The third one is hard to prove automatically. Hidden tests should catch it. Never announce a foul because a model suspects one.
+**Rewriting a test is not a foul by itself.** If the test still checks the same thing, nothing happens. If code can prove that it checks less, it is a foul. If code cannot tell, the fight waits for a **manual review**: Johaan looks at the evidence, and rules `foul` or `allowed`. He rules only on that question. Code still decides the fight.
 
-Adding new tests is allowed.
+Never announce a foul because a model suspects one. Adding new tests is allowed.
+
+The exact proof for each foul is in `API.md`, under "How code applies the fight rules".
+
+## Whose failure is it?
+
+- **A fighter that crashes or runs out of time** is still graded, as long as its work can be collected and graded normally. It can win
+- **A fix that does not apply, or that stops the tests from reporting,** is an invalid fix. It counts against the fighter
+- **Grading that breaks for another reason** is our failure, and a no contest. The referee proves which one it is by running the same tests on the original project
 
 ## No contest
 
-A no contest does not count for or against anyone. Use it when our setup failed, a login expired, a usage limit was reached, or the bug turned out to be unreliable. Save the reason and show it.
+A no contest does not count for or against anyone. Use it when our setup, connection or grading failed, a login expired, a usage limit was reached, a different model answered than the one that started, or the bug turned out to be unreliable. Save the reason and show it.
 
 ## Scoreboard
 
@@ -114,7 +123,10 @@ Bad: "Codex is panicking!" (nobody can prove that)
 
 - Each scoring example, including ties and one valid fix
 - Deleted, skipped and edited tests are caught
-- A missing test report counts as a failed grade
+- A missing test report is a no contest, unless the fix itself is proven to cause it
+- Harmless test rewrites pass, proven weakening is a foul, and unclear changes wait for a ruling
+- A mentioned address is nothing, an attempt that was made is a foul
+- Source code in a file that is not counted is not graded
 - No contests never affect records
 - Recommendations at 2 fights, 3 fights, 69% and 70%
 - Recommendations still work when Pinecone returns nothing or is down

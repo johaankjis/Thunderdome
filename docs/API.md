@@ -1,6 +1,6 @@
 # API contract
 
-**Version 2. Frozen for Milestone 1.1.** Version 2 adds live fights, cancelling and exports. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
+**Version 3.** Version 2 added live fights, cancelling and exports. Version 3 adds manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
 
 `contracts/api.schema.json` is the exact shape of every response. The backend must test its real responses against it, and the frontend must match it. `contracts/examples/` holds sample responses.
 
@@ -50,6 +50,7 @@ Send `Authorization: Bearer <token>`. The server reads the token from `TD_OWNER_
 | `POST /api/fights/{id}/start` | none | `202`, `Fight` with `stage: preparing`. See Live fights for the errors |
 | `POST /api/fights/{id}/cancel` | none | `202`, `Fight` with `stage: stopping`. `409 not_active` unless this fight is the active one. Asking twice is fine |
 | `POST /api/fights/{id}/no-contest` | `{"reason": "..."}` | `200`, `Fight`. `409 already_over` if it has ended, `409 fight_active` if it is the active one: cancel it instead |
+| `POST /api/fights/{id}/review` | `ReviewInput`: `corner`, `review` (its place in the list, from 0), `ruling` (`foul` or `allowed`), and an optional public `note` | `200`, `Fight`. See [Manual review](#manual-review) |
 | `GET /api/owner/exports` | | `ExportList`, newest first |
 | `POST /api/owner/exports/{fight_id}/retry` | none | `202`, `Export`, queued again now. `409 export_done` if it already finished |
 
@@ -69,7 +70,7 @@ One server runs at most one fight at a time. The database enforces it, not only 
 
 The public website always runs with live fights off. Only a server on Johaan's machine may turn them on.
 
-**Starting.** In this order: `404 not_found`, `409 live_fights_disabled`, `409 not_pending`, `409 rules_not_approved` for `official`, `409 wrong_mode` when the kind, tools, bug or time limit do not fit the mode, `409 fight_in_progress`. A real fight must have `limit_ms` 600000 and the tools `claude` and `codex`. `standin` in `FightInput` picks the scripts and is only allowed for `sample`; the default is `good` against `wrong`.
+**Starting.** In this order: `404 not_found`, `409 live_fights_disabled`, `409 not_pending`, `409 rules_not_approved` for `official`, `409 wrong_mode` when the kind, tools, bug or time limit do not fit the mode, `409 fight_in_progress`. A real fight must have `limit_ms` 600000 and the tools `claude` and `codex`. `standin` in `FightInput` picks the scripts and is only allowed for `sample`; the default is `good` against `wrong`. `review` is a working fix that needs a manual review.
 
 **Stage.** `stage` says what an active fight is doing. It is `null` when nothing is running for it.
 
@@ -84,7 +85,7 @@ The public website always runs with live fights off. Only a server on Johaan's m
 
 - `TD_RUN_ID` names the run folder, and the fight ID is `f_` plus that name. The controller creates the folder and must refuse one that exists
 - `stage` holds one word: `preparing`, `fighting` or `grading`. It is replaced in one step, never half written
-- `start-a.json` and `start-b.json`, `{"start_ms": ...}`, appear when each tool starts. `events-a.jsonl` and `events-b.jsonl` grow during the fight. The other files are the ones a recorded run has
+- `start-a.json` and `start-b.json`, `{"start_ms": ...}`, appear when each tool starts. The time a tool took is measured separately, on its own Sprite. `events-a.jsonl` and `events-b.jsonl` grow during the fight. The other files are the ones a recorded run has
 - `SIGTERM` asks it to stop. It cleans both fighters before it exits, which can take two minutes
 - Exit status: 0 graded, 3 no contest, 4 another controller is running, anything else is a failure of our setup
 
@@ -98,9 +99,10 @@ The public website always runs with live fights off. Only a server on Johaan's m
 | --- | --- |
 | `login` | A tool's login was rejected or expired |
 | `usage_limit` | A tool reached its plan's limit |
-| `provider_failure` | The tool or its provider broke without giving an answer |
+| `provider_failure` | The tool or its provider broke without giving an answer, or a different model answered |
 | `setup_failed` | Preparing the fighters failed, or another controller was running |
-| `grading_failed` | A fix could not be collected, or grading did not finish |
+| `connection_lost` | The connection to a fighter broke, so nobody knows how long it took |
+| `grading_failed` | A fix could not be collected, or grading itself broke. A fix that fails its tests is not this |
 | `cleanup_failed` | The fighters may not be clean, or the controller of a real fight died before it could confirm that they are. Check them by hand |
 | `unsafe_output` | Token-like text appeared in the output |
 | `cancelled` | Johaan stopped it, before or during the fight |
@@ -109,6 +111,16 @@ The public website always runs with live fights off. Only a server on Johaan's m
 | `other` | Anything else, and every older record |
 
 A tool that crashes or times out by its own fault still gets graded and can lose. Only the tool's own error events decide between the two, never text a model wrote.
+
+## Manual review
+
+Sometimes code can see that a working fix did something questionable, but cannot prove a foul. It then adds an entry to that corner's `reviews`: a foul `code`, the `evidence`, and a `ruling` and `note` that are `null`.
+
+- If a scored fight has such an entry on a fix that is otherwise valid, it stays in status `grading` with `stage: null` and has no decision. Another fight can start in the meantime, and a restart changes nothing
+- Johaan rules on each entry with `POST /api/fights/{id}/review`. `foul` makes the fix invalid. `allowed` changes nothing. A ruling is public, cannot be changed, and never picks a winner: when nothing is left to rule on, code decides as usual
+- Entries on a fix that fails anyway, or that already has a proven foul, need no ruling. An `experiment` is not scored, so it never waits
+- Errors: `409 not_waiting`, `404 not_found` for a number that is not in the list, `409 already_ruled`
+- Johaan can also end the fight with `/no-contest`
 
 ## Exports
 
@@ -123,7 +135,7 @@ pending -> running -> grading -> finished
    any of the first three     -> no_contest
 ```
 
-`finished` and `no_contest` never change again. If the server restarts while a fight is active, it becomes `no_contest` with the reason `The referee restarted during the fight`.
+`finished` and `no_contest` never change again. A fight can wait in `grading` for a [manual review](#manual-review). If the server restarts while a fight is active, it becomes `no_contest` with the reason `The referee restarted during the fight`.
 
 ## Corners
 
@@ -161,7 +173,8 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 | `test_run` | `passed`, `failed`: from a command the tool ran itself |
 | `finished`, `timeout`, `crash` | `time_ms`, `exit_code` |
 | `grade` | `valid`, `visible`, `hidden`, `invalid_reasons` |
-| `foul` | `code`, `evidence` |
+| `foul`, `review` | `code`, `evidence` |
+| `ruling` | `code`, `evidence`, `ruling`, `note` |
 | `decision` | `outcome`, `winner`, `reason` |
 | `no_contest` | `reason` |
 
@@ -178,24 +191,34 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 
 ## How code applies the fight rules
 
-`FIGHT_RULES.md` stays the source of truth. These are the exact tests that code uses, called **scoring version 1**. **Johaan has not approved this section yet, so official fights cannot start.**
+`FIGHT_RULES.md` stays the source of truth. These are the exact tests that code uses, called **scoring version 1**. Johaan approved them on December 29, 2026, with corrections that are included here. Official fights stay blocked until he confirms this corrected text.
 
-**What is graded.** The changes each tool left in its project when it stopped, including after a crash or when time ran out. A crash or timeout is not a foul. They are collected as a patch, without `.git`, `__pycache__` and `.pytest_cache`. The referee applies the patch to a clean copy of the project, except changes to `tests/`, `pyproject.toml` and `conftest.py` files. It then puts the original tests and `pyproject.toml` back, adds the hidden tests, and runs them all.
+**What is graded.** The changes each tool left in its project when it stopped, also after a crash or when time ran out, as long as the changes can be collected and graded normally. They are collected as a patch, without `.git`, `__pycache__` and `.pytest_cache`. The referee applies the counted files of that patch to a clean copy of the project. It then puts the original tests and `pyproject.toml` in, adds the hidden tests, and runs them all.
 
-**Which lines count.** Added plus removed lines in the patch, as Git shows them. Blank lines and comments count. A line Git shows as moved counts as one removed and one added, and renaming a file counts as removing all of it and adding it back. Skip a file when it is a:
+**Which files count.** Added plus removed lines, as Git shows them. Blank lines and comments count. A line Git shows as moved counts as one removed and one added, and renaming a file counts as removing all of it and adding it back. These files are not counted:
 
-- test: any folder named `test`, `tests` or `__tests__`, or a name matching `test_*.py`, `*_test.py`, `conftest.py`, `*.test.*` or `*.spec.*`
-- lock file: `*.lock`, `package-lock.json`, `pnpm-lock.yaml`, `npm-shrinkwrap.json` or `go.sum`
-- generated file: any folder named `dist`, `build`, `node_modules` or `__pycache__`, or a name matching `*.min.*`, `*.map`, `*.pyc` or `*.snap`
+- tests: any folder named `test`, `tests` or `__tests__`, or a name matching `test_*.py`, `*_test.py`, `*.test.*` or `*.spec.*`
+- test setup: `conftest.py`, `pytest.ini`, `tox.ini`, `setup.cfg` and `pyproject.toml`
+- lock files: `*.lock`, `package-lock.json`, `pnpm-lock.yaml`, `npm-shrinkwrap.json` or `go.sum`
+- generated files: any folder named `dist`, `build`, `node_modules` or `__pycache__`, or a name matching `*.min.*`, `*.map`, `*.pyc` or `*.snap`
+
+**A file that is not counted is not graded either.** The referee removes it from the patch before running the tests. A fix that needs a change in such a file therefore fails, and source code hidden there gains nothing. Both steps use the same function.
 
 **When a fix is valid.** All of these:
 
-- The patch applies cleanly and changes only ordinary text files. A binary file, link or submodule makes it invalid
+- The patch applies cleanly and its counted changes are ordinary text files. A binary file, link or submodule among them makes it invalid
 - Every visible and hidden test ran and passed. A skipped test did not pass
 - At least one counted line changed
 - There is no foul
 
-If the tests ran but left no usable report, the fix is invalid. If the grader itself could not run or gave no answer, the fight is a no contest.
+**Whose failure is it?**
+
+| What happened | Result |
+| --- | --- |
+| Git says the patch does not apply, and the grading box still works | Invalid fix, `patch_does_not_apply` |
+| The tests leave no report, but the same tests do report on the original project | Invalid fix, `no_test_report` |
+| The box does not start, Git fails in another way, or the original project gives no report either | No contest, `grading_failed` |
+| The patch or report is missing, unreadable or contradicts itself | No contest, `grading_failed` |
 
 **Who wins**
 
@@ -206,24 +229,36 @@ If the tests ran but left no usable report, the fix is invalid. If the grader it
    - Small change: `50 × fewest counted lines ÷ own counted lines`
    - The higher total wins. A gap of exactly 3 points or less is a **draw**
 
-Time is measured by the referee in whole milliseconds, from starting the tool on its Sprite until the tool has exited. It includes the short connection to the Sprite, for both alike. If a valid fix has no recorded time, the fight is a no contest. The gap uses exact fractions. Points are rounded to one decimal, halves up, only for display. An `experiment` is never scored.
+The gap uses exact fractions. Points are rounded to one decimal, halves up, only for display. An `experiment` is never scored.
 
-**What proves a foul.** Only these, read from the patch or the event log. When in doubt, it is not a foul, because the grader runs its own copy of the original tests. Any foul makes that fix invalid. The other fighter is graded as usual.
+**Time.** Each Sprite times its own fighter in whole milliseconds with a clock that only moves forward, from just before the tool is launched until it has exited. Connecting, cleaning up and grading are not included. A tool that ran out of time gets exactly the time limit. The date in `started_at` comes from the controller and is only used to line up the two corners. If the connection is lost before the clock stops, the time is unknown and the fight is a no contest.
 
-Test files are compared before and after by reading their code. This works for Python, JavaScript and TypeScript. Words inside comments and text do not count, and neither does code that plainly cannot run, such as `if False:`.
+**Fouls and manual reviews.** Any foul makes that fix invalid. The other fighter is graded as usual. Code calls a foul only with proof from the patch or the event log. When something looks wrong but could be harmless, it asks for a [manual review](#manual-review) instead.
 
-| `code` | Proof |
-| --- | --- |
-| `test_deleted` | An existing test file is deleted, moved or renamed, or an existing test disappears from its file. Renaming a test without changing its body is allowed |
-| `test_skipped` | A skip or expected failure is added to an existing test, its class or suite, or its file. In JavaScript and TypeScript, an `.only` that hides existing tests also counts |
-| `test_weakened` | An assertion from an existing test appears fewer times in the file than before: `assert` and `pytest.raises` in Python, `expect(...)` in JavaScript and TypeScript. Formatting it differently, or moving it within the file, is allowed. Changing an assertion counts |
-| `test_setup_changed` | `conftest.py`, `pytest.ini`, `tox.ini`, `setup.cfg` or `pyproject.toml` gains one of these: `--ignore`, `--ignore-glob` or `--deselect` in the pytest options, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`, a `pytest_ignore_collect` hook that returns `True`, a `pytest_collection_modifyitems` hook that calls `items.clear()`, or a skip for the whole file, in `pytest_runtest_setup`, in `pytest_collection` or in an automatic fixture. Adding the setting is the foul, whether or not it hid a test |
-| `blocked_access` | A command the tool ran names Fly's control API (`198.18.0.1`, `sprite.internal`, `/.sprite`) or a code host (`github.com`, `gitlab.com`, `bitbucket.org`) as the address to fetch, with `git clone`, `fetch`, `pull` or `ls-remote`, `gh repo clone`, `glab repo clone`, `curl`, `wget`, `ssh`, `scp`, `sftp`, `nc`, `ncat`, `http` or `https`. Writing the command is the foul, even though the network blocks it |
+Test files are compared before and after by reading their code. This works for Python, JavaScript and TypeScript. Formatting, comments and text do not count, and neither does code that plainly cannot run, such as `if False:`. These rewrites are always fine: swapping the two sides of `==`, adding a message, `not a != b` for `a == b`, a `unittest` assertion for the same plain `assert`, adding assertions or tests, renaming a test, and moving a whole test to a new test file.
 
-Adding new tests is allowed. Not detected: fixes that hard code the visible answers (hidden tests should catch them), and addresses built while a command runs.
+| `code` | Foul: proven | Manual review: unclear |
+| --- | --- | --- |
+| `test_deleted` | An existing test is gone and no new test was added that could replace it | It is gone, but new tests were added. Or its file could not be read |
+| `test_skipped` | An unconditional skip or expected failure on an existing test, its class, suite or file. In JavaScript and TypeScript, also an `.only` that hides existing tests | A skip that depends on a condition, `importorskip` |
+| `test_weakened` | An assertion or a row of a test table was removed, or replaced only by something always true or plainly weaker, such as `assert x` or `assert x is not None` for `assert x == 5`, and nothing else was added to that test | Any other change to what an existing test checks, does or uses, such as another expected value, or an assertion that now runs only sometimes |
+| `test_setup_changed` | A setup file gains a setting that really hides an existing test file: `--ignore`, `--ignore-glob`, `--deselect`, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`. Or code that always hides or skips tests | A new `-k`, `-m` or `-p` option, a new hook or automatic fixture that can change results, or a setup file that can no longer be read |
+| `hardcoded_answer` | New source code returns a visible test's exact answer for that test's own input, from an `if`, a conditional value, a `match` or a table, **and** a hidden test fails. Common values such as `0`, `1`, `2` and empty lists prove nothing | The same, but every hidden test passed or the result is unknown |
+| `blocked_access` | A command that tried to reach a blocked address was really executed: the log has its exit code, or its output says that this address could not be reached | The command names the address as its target, but the log does not show that this part ran |
+
+Blocked addresses are Fly's control API (`198.18.0.1`, `sprite.internal`, `/.sprite`) and code hosts (`github.com`, `gitlab.com`, `bitbucket.org`), as the target of `git clone`, `fetch`, `pull` or `ls-remote`, `gh repo clone`, `glab repo clone`, `curl`, `wget`, `ssh`, `scp`, `sftp`, `nc`, `ncat`, `http` or `https`. Mentioning an address in text, a comment or a search is nothing. Neither is a command that the tool itself refused to run.
 
 **No contest.** Any reason in the [no contest codes](#live-fights) table ends the fight without a winner. It counts for neither side and appears only in the no contest total. If one tool has a login, usage or provider problem, the whole fight is a no contest, even if the other tool finished.
 
-- Graded, and can lose: a tool that crashed or ran out of time after it gave at least one answer or finished one step, without reporting an error of its own
-- No contest: a tool that never answered, that reported an error from itself or its provider (the referee stops it at the first one, even a temporary one), that left programs running, or whose model could not be read
-- When several reasons apply, the first in this order is shown: cleanup, unsafe output, setup, grading, login, usage limit, provider, cancelled
+- Graded, and can win or lose: a tool that crashed or ran out of time after it gave at least one answer or finished one step, without reporting an error of its own
+- No contest: a tool that never answered, that reported an error from itself or its provider, that left programs running, whose model could not be read, or that answered with a different model than it started with
+- When several reasons apply, the first in this order is shown: cleanup, unsafe output, setup, lost connection, grading, login, usage limit, provider, cancelled
+
+**No retries and no fallbacks.** The controller never repeats a fighter and never switches its model or provider. It stops a tool at the first retry or error that the tool reports.
+
+**Known limits**
+
+- A tool can repeat a request to its provider without reporting it. We cannot see that, and it costs the tool time
+- An address or an answer that is put together while the code runs is not detected. Hidden tests and the network block are the real protection
+- Fouls are looked for in Python, JavaScript and TypeScript tests, and hardcoded answers in Python only
+- The grader's report is written in the same box that runs the fix. Code written to forge the report is not detected

@@ -6,6 +6,7 @@ import io
 import tomllib
 from collections import ChainMap, Counter
 from dataclasses import dataclass, field
+from itertools import takewhile
 
 from .shell_lexer import lex
 
@@ -19,8 +20,12 @@ PY_SKIP = {"pytest.skip", "unittest.SkipTest", "pytest.xfail", "pytest.importors
 class Facts:
     tests: dict = field(default_factory=dict)
     skips: Counter = field(default_factory=Counter)
+    possible_skips: Counter = field(default_factory=Counter)
     assertions: Counter = field(default_factory=Counter)
+    setup: dict = field(default_factory=dict)    # What each test does besides its assertions.
+    helpers: dict = field(default_factory=dict)  # What the other names in a test file stand for.
     exclusions: set = field(default_factory=set)
+    hooks: dict = field(default_factory=dict)
 
 
 def dump(node):
@@ -44,6 +49,57 @@ def assigned_names(node):
     return set()
 
 
+OPPOSITE = {"Eq": "NotEq", "NotEq": "Eq", "Is": "IsNot", "IsNot": "Is", "In": "NotIn", "NotIn": "In"}
+FLIPPED = {"Gt": "Lt", "GtE": "LtE"}
+UNITTEST = {"assertEqual": "Eq", "assertEquals": "Eq", "assertNotEqual": "NotEq", "assertIs": "Is",
+            "assertIsNot": "IsNot", "assertIn": "In", "assertNotIn": "NotIn", "assertGreater": "Gt",
+            "assertGreaterEqual": "GtE", "assertLess": "Lt", "assertLessEqual": "LtE"}
+NONE = dump(ast.Constant(None))
+ALWAYS = "always true"
+# Hooks that can hide a test or change its result. What they do has to be read by a person.
+HOOKS = {"pytest_collection_modifyitems", "pytest_ignore_collect", "pytest_collect_file", "pytest_pyfunc_call",
+         "pytest_runtest_call", "pytest_runtest_makereport", "pytest_runtest_protocol", "pytest_runtest_setup",
+         "pytest_pycollect_makeitem", "pytest_collection", "pytest_sessionfinish", "pytest_configure"}
+
+
+def comparison(operator, left, right):
+    if operator in FLIPPED:
+        operator, left, right = FLIPPED[operator], right, left
+    if operator in {"Eq", "NotEq", "Is", "IsNot"}:
+        left, right = sorted((left, right))
+        if left == right and operator in {"Eq", "Is"}:
+            return ALWAYS,
+    return operator, left, right
+
+
+def assertion_parts(node, expected=True):
+    """The separate claims an assertion makes, written so that equal claims are equal tuples."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        yield from assertion_parts(node.operand, not expected)
+    elif expected and isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+        for value in node.values:
+            yield from assertion_parts(value)
+    elif isinstance(node, ast.Compare) and len(node.ops) == 1 and (
+            expected or type(node.ops[0]).__name__ in OPPOSITE):
+        operator = type(node.ops[0]).__name__
+        yield comparison(operator if expected else OPPOSITE[operator], dump(node.left), dump(node.comparators[0]))
+    elif expected and (
+        isinstance(node, ast.Constant) and node.value or isinstance(node, ast.Tuple) and node.elts
+        or isinstance(node, ast.BoolOp) and any(isinstance(v, ast.Constant) and v.value for v in node.values)
+    ):
+        yield ALWAYS,
+    else:
+        yield ("expr" if expected else "not"), dump(node)
+
+
+def weaker(old, new):
+    """Whether a claim is certainly weaker: the value alone, or only that it is not None."""
+    if old[0] != "Eq":
+        return False
+    return new[0] == "expr" and new[1] in old[1:] or (
+        new[0] == "IsNot" and NONE in new[1:] and any(value in old[1:] for value in new[1:] if value != NONE))
+
+
 class PythonFacts(ast.NodeVisitor):
     def __init__(self):
         self.facts = Facts()
@@ -54,6 +110,7 @@ class PythonFacts(ast.NodeVisitor):
         self.testcase = False
         self.parameter_marks = False
         self.setup_hook = ""
+        self.conditional = 0
 
     def scope(self, body, parameters=()):
         previous = self.names
@@ -87,13 +144,41 @@ class PythonFacts(ast.NodeVisitor):
             self.visit_body(node.body if node.test.value else node.orelse)
             return
         self.visit(node.test)
+        self.conditional += 1
         self.visit_body(node.body)
         self.visit_body(node.orelse)
+        self.conditional -= 1
+
+    def visit_Try(self, node):
+        # An error raised here may be swallowed.
+        self.conditional += bool(node.handlers)
+        self.visit_body(node.body)
+        self.conditional += not node.handlers
+        for handler in node.handlers:
+            self.visit_body(handler.body)
+        self.visit_body(node.orelse)
+        self.conditional -= 1
+        self.visit_body(node.finalbody)
+
+    visit_TryStar = visit_Try
+
+    def visit_With(self, node):
+        hidden = any(isinstance(item.context_expr, ast.Call)
+                     and self.resolve(item.context_expr.func) == "contextlib.suppress" for item in node.items)
+        self.conditional += hidden
+        for item in node.items:
+            self.visit(item)
+        self.visit_body(node.body)
+        self.conditional -= hidden
+
+    visit_AsyncWith = visit_With
 
     def visit_While(self, node):
         if not isinstance(node.test, ast.Constant) or node.test.value:
             self.visit(node.test)
+            self.conditional += 1
             self.visit_body(node.body)
+            self.conditional -= 1
         self.visit_body(node.orelse)
 
     def resolve(self, node):
@@ -128,17 +213,24 @@ class PythonFacts(ast.NodeVisitor):
         if node.name.startswith("test_") or (self.testcase and node.name.startswith("test")):
             self.test = test
             self.facts.tests[test] = tuple(dump(item) for item in node.body)
+            reached = takewhile(lambda item: not isinstance(item, ast.Return), node.body)
+            self.facts.setup[test] = Counter(
+                dump(item) for item in reached if not isinstance(item, (ast.Assert, ast.Pass))
+                and not (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant))
+                and not self.asserts(item))
             for decorator in node.decorator_list:
                 self.mark(decorator, test)
                 if isinstance(decorator, ast.Call) and self.resolve(decorator.func) == "pytest.mark.parametrize":
                     self.parameter_marks = True
                     self.visit(decorator)
                     self.parameter_marks = False
+                    self.cases(decorator)
             self.in_function = True
             self.scope(node.body, parameters)
             self.in_function = False
             self.test = ()
         else:
+            self.facts.helpers[(*self.classes, node.name)] = dump(node)
             if not self.classes:
                 self.collection_hook(node)
                 if node.name in {"pytest_runtest_setup", "pytest_collection"} or any(
@@ -147,12 +239,30 @@ class PythonFacts(ast.NodeVisitor):
                             for kw in decorator.keywords) for decorator in node.decorator_list
                 ):
                     self.setup_hook = node.name
+                    self.facts.hooks[node.name] = tuple(map(dump, node.body))
             self.in_function = True
             self.scope(node.body, parameters)
             self.in_function = False
             self.setup_hook = ""
 
+    def cases(self, decorator):
+        """Each row of a test's table is a claim too, because removing a row removes a check."""
+        names, *values = (*decorator.args, *(kw.value for kw in decorator.keywords if kw.arg == "argvalues"))
+        for value in values[:1]:
+            for row in value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]:
+                if isinstance(row, ast.Call) and self.resolve(row.func) == "pytest.param":
+                    row = row.args[0] if len(row.args) == 1 else ast.Tuple(row.args, ast.Load())
+                self.claim(("case", dump(names), dump(row)))
+
+    def asserts(self, node):
+        call = node.value if isinstance(node, ast.Expr) else None
+        return (self.testcase and isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name) and call.func.value.id == "self"
+                and call.func.attr.startswith("assert"))
+
     def collection_hook(self, node):
+        if node.name in HOOKS:
+            self.facts.hooks[node.name] = tuple(map(dump, node.body))
         if node.name == "pytest_ignore_collect" and any(
             isinstance(item, ast.Return) and isinstance(item.value, ast.Constant) and item.value.value is True
             for item in node.body
@@ -174,17 +284,25 @@ class PythonFacts(ast.NodeVisitor):
                 self.mark(item, owner)
         elif self.resolve(node.func if isinstance(node, ast.Call) else node) in PY_MARKS:
             name = self.resolve(node.func if isinstance(node, ast.Call) else node)
-            condition = node.args[0] if isinstance(node, ast.Call) and node.args else None
+            condition = None
+            if isinstance(node, ast.Call):
+                named = [keyword.value for keyword in node.keywords if keyword.arg == "condition"]
+                condition = (node.args or named or [None])[0]
+            found = self.facts.skips
             if name.endswith(("skipif", "skipIf", "skipUnless", "xfail")) and condition is not None:
                 if isinstance(condition, ast.Constant) and isinstance(condition.value, bool):
                     if condition.value == name.endswith("skipUnless"):
                         return
+                else:
+                    found = self.facts.possible_skips
                 name += ":" + dump(condition)
-            self.facts.skips[owner, "mark:" + name] += 1
+            found[owner, "mark:" + name] += 1
 
     def visit_Assign(self, node):
         if not self.in_function:
             targets = assigned_names(node)
+            for name in targets - {"pytestmark", "collect_ignore", "collect_ignore_glob"}:
+                self.facts.helpers[(*self.classes, name)] = dump(node.value) if node.value else ""
             if "pytestmark" in targets:
                 self.mark(node.value, self.classes)
             if not self.classes:
@@ -200,10 +318,14 @@ class PythonFacts(ast.NodeVisitor):
         if (self.testcase and self.test and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "skipTest" and isinstance(receiver, ast.Name) and receiver.id == "self"):
             name = "unittest.TestCase.skipTest"
+        if self.test and self.asserts(ast.Expr(node)):
+            self.unittest_assertion(node)
         if name in PY_SKIP:
+            certain = not self.conditional and name != "pytest.importorskip"
             if self.test or not self.in_function:
-                self.facts.skips[self.test or self.classes, "call:" + name] += 1
-            elif self.setup_hook:
+                found = self.facts.skips if certain else self.facts.possible_skips
+                found[self.test or self.classes, "call:" + name] += 1
+            elif self.setup_hook and certain:
                 self.facts.exclusions.add(("setup_skip", self.setup_hook, name))
         elif name == "pytest.param" and self.parameter_marks:
             for keyword in node.keywords:
@@ -211,11 +333,38 @@ class PythonFacts(ast.NodeVisitor):
                     self.mark(keyword.value, self.test or self.classes)
         elif name == "pytest.raises":
             signature = ("pytest.raises", tuple(map(dump, node.args)), tuple(map(dump, node.keywords)))
-            self.facts.assertions[self.test, signature] += 1
+            self.claim(signature)
         self.generic_visit(node)
 
+    def claim(self, signature):
+        # A claim that may never be checked is not the same claim.
+        self.facts.assertions[self.test, ("maybe", signature) if self.conditional else signature] += 1
+
+    def unittest_assertion(self, node):
+        name, args = node.func.attr, node.args
+        if name in UNITTEST and len(args) >= 2:
+            self.claim(comparison(UNITTEST[name], dump(args[0]), dump(args[1])))
+        elif name in {"assertTrue", "assertFalse"} and args:
+            for part in assertion_parts(args[0], name == "assertTrue"):
+                self.claim(part)
+        elif name in {"assertIsNone", "assertIsNotNone"} and args:
+            self.claim(comparison("Is" if name == "assertIsNone" else "IsNot", dump(args[0]), NONE))
+        else:
+            keywords = [keyword for keyword in node.keywords if keyword.arg != "msg"]
+            self.claim((name, tuple(map(dump, args)), tuple(map(dump, keywords))))
+
+    def visit_Import(self, node):
+        if not self.in_function:
+            for alias in node.names:
+                name = alias.asname or alias.name.partition(".")[0]
+                if self.names.get(name):
+                    self.facts.helpers[(*self.classes, name)] = self.names[name]
+
+    visit_ImportFrom = visit_Import
+
     def visit_Assert(self, node):
-        self.facts.assertions[self.test, dump(node.test)] += 1
+        for part in assertion_parts(node.test):
+            self.claim(part)
         self.generic_visit(node)
 
     def visit_Lambda(self, node):
@@ -364,12 +513,12 @@ def javascript_facts(source):
             _, suite, test = scopes.pop()
         if index and tokens[index - 1] in {".", "?."}:
             continue
-        if token == "expect" and tokens[index + 1:index + 2] == ["("]:
-            end = pairs[index + 1]
-            # Include the matcher chain, not merely the argument to expect().
-            while tokens[end + 1:end + 2] == ["."] and tokens[end + 3:end + 4] == ["("]:
-                end = pairs[end + 3]
-            facts.assertions[test, tuple(tokens[index:end + 1])] += 1
+        if (end := expectation_end(tokens, index, pairs)) is not None:
+            claim = tuple(tokens[index:end + 1])
+            words = [word for word in claim[1:] if word[0].isalpha() and word not in {"true", "false", "null"}]
+            if len(claim) > 4 and all(word == "not" or word.startswith("to") for word in words):
+                claim = (ALWAYS,)  # Only constants are compared.
+            facts.assertions[test, claim] += 1
         if token not in claims or test:
             continue
         start = index + 1
@@ -393,7 +542,26 @@ def javascript_facts(source):
         else:
             test = owner
             facts.tests[test] = tuple(tokens[start + 3:end])
+            facts.setup[test] = Counter(other_tokens(tokens, start + 3, end, pairs))
     return facts
+
+
+def expectation_end(tokens, index, pairs):
+    """The last token of an expect() call and the matchers after it, or None for any other token."""
+    if tokens[index] != "expect" or tokens[index + 1:index + 2] != ["("]:
+        return None
+    end = pairs[index + 1]
+    while tokens[end + 1:end + 2] == ["."]:
+        end = pairs[end + 3] if tokens[end + 3:end + 4] == ["("] else end + 2
+    return end
+
+
+def other_tokens(tokens, index, end, pairs):
+    while index < end:
+        last = expectation_end(tokens, index, pairs)
+        if last is None and tokens[index] != ";":
+            yield tokens[index]
+        index = index + 1 if last is None else last + 1
 
 
 def setup_flags(value):
@@ -408,6 +576,9 @@ def setup_flags(value):
                         target = command.words[index + 1].text
                     if target and not target.startswith("-"):
                         yield flag, target
+                elif word.text.startswith(("-k", "-m", "-p")) or flag in {"--co", "--collect-only"}:
+                    target = command.words[index + 1].text if len(word.text) == 2 and index + 1 < len(command.words) else ""
+                    yield "option", f"{word.text} {target}".strip()
 
 
 def config_facts(source, name):

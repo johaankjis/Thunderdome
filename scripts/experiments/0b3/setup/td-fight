@@ -12,6 +12,6 @@ fi
 tty=--pipe; [ -t 0 ] && tty=--pty
 exec systemd-run --quiet $tty --wait --collect --uid=fighter "${env[@]}" \
   -E HOME=/home/fighter -E PATH=/opt/td/shims:/opt/td/venv/bin:/opt/s2-default/bin:/usr/bin:/bin -E TERM="${TERM:-dumb}" \
-  -p RuntimeMaxSec="$secs" -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectSystem=strict \
+  -p RuntimeMaxSec="$secs" -p TimeoutStopSec=1 -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectSystem=strict \
   -p "ReadWritePaths=/home/fighter /srv/td/fight -/srv/td/testbox" -p "InaccessiblePaths=/.sprite /home/sprite" \
   -p IPAddressDeny=198.18.0.1 --working-directory=/srv/td/fight/project /usr/bin/env "$@"

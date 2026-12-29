@@ -23,7 +23,7 @@ Kind = Literal["official", "experiment", "sample"]
 Status = Literal["pending", "running", "grading", "finished", "no_contest"]
 BugType = Literal["python", "frontend", "data", "config", "other"]
 Cursor = Annotated[int, Query(ge=0)]
-StandinScript = Literal["good", "wrong", "crash", "slow", "login", "usage_limit", "setup_failure"]
+StandinScript = Literal["good", "wrong", "crash", "slow", "login", "usage_limit", "setup_failure", "review"]
 
 
 class Input(BaseModel):
@@ -53,6 +53,13 @@ class FightInput(Input):
     a: FighterInput
     b: FighterInput
     standin: StandinInput | None = None
+
+
+class ReviewInput(Input):
+    corner: Literal["a", "b"]
+    review: int = Field(ge=0, le=100)
+    ruling: Literal["foul", "allowed"]
+    note: str | None = Field(default=None, max_length=500)
 
 
 class NoContestInput(Input):
@@ -148,7 +155,7 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 2,
+        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 3,
                 "live_mode": live.mode, "active_fight_id": live.active_id()}
 
     @app.get("/api/owner/options")
@@ -243,6 +250,12 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
             if database.require_fight(db, fight_id)["stage"] is not None:
                 raise Problem(409, "fight_active", "Cancel this fight before marking it a no contest")
             database.transition(db, fight_id, "no_contest", reason=body.reason)
+            return database.fight(db, fight_id)
+
+    @app.post("/api/fights/{fight_id}/review")
+    def review(fight_id: str, body: ReviewInput):
+        with database.transaction(write=True) as db:
+            database.rule(db, fight_id, body.corner, body.review, body.ruling, body.note)
             return database.fight(db, fight_id)
 
     @app.get("/{path:path}", include_in_schema=False)

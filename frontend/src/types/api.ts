@@ -12,6 +12,7 @@ export type NoContestCode =
   | 'usage_limit'
   | 'setup_failed'
   | 'provider_failure'
+  | 'connection_lost'
   | 'grading_failed'
   | 'cleanup_failed'
   | 'cancelled'
@@ -28,7 +29,8 @@ export type StandinScript =
   | 'slow'
   | 'login'
   | 'usage_limit'
-  | 'setup_failure';
+  | 'setup_failure'
+  | 'review';
 
 export interface StandinScripts {
   a: StandinScript;
@@ -40,7 +42,10 @@ export type FoulCode =
   | 'test_skipped'
   | 'test_weakened'
   | 'test_setup_changed'
-  | 'blocked_access';
+  | 'blocked_access'
+  | 'hardcoded_answer';
+
+export type Ruling = 'foul' | 'allowed';
 
 export type InvalidReason =
   | 'patch_does_not_apply'
@@ -61,7 +66,7 @@ export type DecisionReasonCode =
 export interface Health {
   status: 'ok';
   live_fights_enabled: boolean;
-  contract_version: 2;
+  contract_version: 3;
   live_mode: LiveMode;
   active_fight_id: string | null;
 }
@@ -149,6 +154,19 @@ export interface Foul {
   evidence: string;
 }
 
+/** Something code could not judge. `ruling` stays null until the owner rules. */
+export interface Review extends Foul {
+  ruling: Ruling | null;
+  note: string | null;
+}
+
+export interface ReviewInput {
+  corner: CornerId;
+  review: number;
+  ruling: Ruling;
+  note?: string | null;
+}
+
 export interface Grade {
   valid: boolean;
   applied: boolean;
@@ -178,6 +196,7 @@ export interface Corner {
   lines_changed: number | null;
   patch: string | null;
   fouls: Foul[];
+  reviews: Review[];
   grade: Grade | null;
   score: Score | null;
 }
@@ -308,6 +327,19 @@ export interface FoulEvent extends EventBase {
   };
 }
 
+export interface ReviewEvent extends EventBase {
+  type: 'review';
+  data: Foul;
+}
+
+export interface RulingEvent extends EventBase {
+  type: 'ruling';
+  data: Foul & {
+    ruling: Ruling;
+    note: string | null;
+  };
+}
+
 export interface DecisionEvent extends EventBase {
   type: 'decision';
   data: {
@@ -336,6 +368,8 @@ export type FightEvent =
   | CrashEvent
   | GradeEvent
   | FoulEvent
+  | ReviewEvent
+  | RulingEvent
   | DecisionEvent
   | NoContestEvent;
 

@@ -48,6 +48,13 @@ class ReadResult(unittest.TestCase):
         self.assertEqual(r["b"]["models_requested"], ["gpt-x"])
         self.assertEqual(r["b"]["models_used"], [])
 
+    def test_a_different_model_is_a_no_contest(self):
+        other = CLAUDE_OK.replace('"message": {"model": "claude-x"', '"message": {"model": "claude-y"')
+        self.assertEqual(self.run_it(a=other)[1]["no_contest_reasons"], ["claude: a different model answered"])
+        self.assertEqual(self.run_it(models=("gpt-x", "gpt-y"))[1]["no_contest_reasons"], ["codex: a different model answered"])
+        dated = CLAUDE_OK.replace('"message": {"model": "claude-x"', '"message": {"model": "claude-x-20260101"')
+        self.assertEqual(self.run_it(a=dated.replace('"init", "model": "claude-x"', '"init", "model": "claude-x[1m]"'))[0], 0)
+
     def test_real_failures_are_no_contests(self):
         for name, reason in (("claude-login", "login"), ("claude-limit", "usage limit"), ("codex-login", "login"), ("codex-limit", "usage limit")):
             with self.subTest(name):
