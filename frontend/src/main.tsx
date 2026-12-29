@@ -8,8 +8,11 @@ if (!rootEl) {
   throw new Error('Root element #root not found');
 }
 
+// The offline preview is one file with no server, so its address cannot follow the pages.
+const initialPath = window.location.protocol === 'file:' ? '/' : undefined;
+
 createRoot(rootEl).render(
   <React.StrictMode>
-    <App />
+    <App initialPath={initialPath} />
   </React.StrictMode>,
 );
