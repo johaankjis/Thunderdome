@@ -1,0 +1,470 @@
+import { useMemo, useState } from 'react';
+import {
+  bugTypeLabel,
+  eventTypeLabel,
+  formatClockMs,
+  formatDurationMs,
+  formatLimitMs,
+  formatUtcDate,
+  foulCodeText,
+  modelSourceLabel,
+} from '../lib/format';
+import {
+  ESTIMATED_TIME_NOTICE,
+  type ReplaySpeed,
+  type ScheduledEvent,
+} from '../lib/replayTiming';
+import type { Corner, CornerId, Fight, FightEvent } from '../types/api';
+import { KindBanner, StatusBadge } from './KindBanner';
+import { CornerStarIcon, RingRopes, RingsideBellIcon } from './RingsideArt';
+
+export interface ReplayControlsProps {
+  isPlaying: boolean;
+  speed: ReplaySpeed;
+  currentMs: number;
+  durationMs: number;
+  decisionAtMs: number;
+  decisionRevealed: boolean;
+  onPlayPause: () => void;
+  onRestart: () => void;
+  onScrub: (ms: number) => void;
+  onSpeedChange: (speed: ReplaySpeed) => void;
+  onSkipToDecision: () => void;
+}
+
+export interface ArenaProps {
+  fight: Fight;
+  mode: 'live' | 'replay';
+  visibleEvents: ScheduledEvent[];
+  fightClockMs: number;
+  cornerClockMs: Record<CornerId, number>;
+  cornerHasEstimatedTimes: Record<CornerId, boolean>;
+  decisionRevealed: boolean;
+  liveConnectionState?: 'connecting' | 'connected' | 'reconnecting' | 'closed';
+  onReconnect?: () => void;
+  replayControls?: ReplayControlsProps;
+  announcement?: string;
+}
+
+function renderEventDetail(event: FightEvent): string | null {
+  switch (event.type) {
+    case 'file_read':
+      return event.data.path ? `${event.data.action}: ${event.data.path}` : event.data.action;
+    case 'file_edit':
+      return event.data.paths.length > 0 ? event.data.paths.join(', ') : null;
+    case 'command':
+      return event.data.exit_code !== null
+        ? `exit ${event.data.exit_code}`
+        : 'exit code not recorded';
+    case 'test_run':
+      return `${event.data.passed} passed, ${event.data.failed} failed`;
+    case 'finished':
+    case 'timeout':
+    case 'crash':
+      return event.data.exit_code !== null ? `exit ${event.data.exit_code}` : null;
+    case 'foul':
+      return `${foulCodeText(event.data.code)}: ${event.data.evidence}`;
+    case 'grade':
+      return `visible ${event.data.visible.passed}/${event.data.visible.total}, hidden ${event.data.hidden.passed}/${event.data.hidden.total}`;
+    default:
+      return null;
+  }
+}
+
+function CornerTapeColumn({
+  corner,
+  elapsedMs,
+  showFinalMetadata,
+}: {
+  corner: Corner;
+  elapsedMs: number;
+  showFinalMetadata: boolean;
+}) {
+  const isA = corner.corner === 'a';
+  return (
+    <div className={`tape-corner tape-corner--${corner.corner}`}>
+      <div className="tape-corner__head">
+        <CornerStarIcon corner={corner.corner} />
+        <span className={`corner-chip corner-chip--${corner.corner}`}>
+          {isA ? 'RED CORNER A' : 'BLUE CORNER B'}
+        </span>
+      </div>
+      <p className="tape-corner__name">{corner.tool_name}</p>
+      <dl className="tape-dl">
+        <div className="tape-dl__row">
+          <dt>Tool ID</dt>
+          <dd className="mono">{corner.tool}</dd>
+        </div>
+        <div className="tape-dl__row">
+          <dt>Version</dt>
+          <dd className="mono">{corner.version ?? 'Not reported'}</dd>
+        </div>
+        <div className="tape-dl__row">
+          <dt>Model</dt>
+          <dd className="mono">{corner.model ?? 'Not reported'}</dd>
+        </div>
+        <div className="tape-dl__row">
+          <dt>Model source</dt>
+          <dd>
+            <span
+              className={`source-tag source-tag--${corner.model_source ?? 'none'}`}
+            >
+              {modelSourceLabel(corner.model_source)}
+            </span>
+          </dd>
+        </div>
+        <div className="tape-dl__row">
+          <dt>Clock</dt>
+          <dd className="tabular mono">
+            {showFinalMetadata
+              ? formatDurationMs(corner.time_ms)
+              : formatClockMs(elapsedMs)}
+            {showFinalMetadata && corner.timed_out ? ' (Timed out)' : ''}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+const SPEEDS: readonly ReplaySpeed[] = [1, 4, 16];
+
+export function Arena({
+  fight,
+  mode,
+  visibleEvents,
+  fightClockMs,
+  cornerClockMs,
+  cornerHasEstimatedTimes,
+  decisionRevealed,
+  liveConnectionState,
+  onReconnect,
+  replayControls,
+  announcement,
+}: ArenaProps) {
+  const [mobileCornerFilter, setMobileCornerFilter] = useState<'both' | 'a' | 'b'>('both');
+
+  const safeEvents = useMemo(
+    () =>
+      visibleEvents.filter((item) => {
+        if (!decisionRevealed && (item.event.type === 'decision' || item.event.type === 'no_contest')) {
+          return false;
+        }
+        return true;
+      }),
+    [visibleEvents, decisionRevealed],
+  );
+
+  const ringEvents = useMemo(
+    () => safeEvents.filter((item) => item.event.corner === null),
+    [safeEvents],
+  );
+  const cornerAEvents = useMemo(
+    () => safeEvents.filter((item) => item.event.corner === 'a'),
+    [safeEvents],
+  );
+  const cornerBEvents = useMemo(
+    () => safeEvents.filter((item) => item.event.corner === 'b'),
+    [safeEvents],
+  );
+
+  const progressPct =
+    fight.limit_ms > 0 ? Math.min(100, Math.round((fightClockMs / fight.limit_ms) * 100)) : 0;
+
+  return (
+    <section className="arena" aria-label="Fight arena">
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {announcement ?? ''}
+      </div>
+
+      <KindBanner kind={fight.kind} />
+
+      <header className="bout-poster">
+        <div className="bout-poster__meta">
+          <StatusBadge status={fight.status} />
+          <span className="badge badge--type">{bugTypeLabel(fight.bug.type)}</span>
+          {fight.status === 'no_contest' ? (
+            <span className="badge badge--no-contest">NO CONTEST</span>
+          ) : null}
+          <span className="bout-id mono">{fight.id}</span>
+          <span className="bout-date tabular">{formatUtcDate(fight.started_at ?? fight.created_at)}</span>
+        </div>
+
+        <h1 className="poster-title">{fight.bug.title}</h1>
+
+        <p className="bout-matchup">
+          <span className="bout-matchup__a">{fight.corners.a.tool_name}</span>
+          <span className="bout-matchup__vs">VS</span>
+          <span className="bout-matchup__b">{fight.corners.b.tool_name}</span>
+        </p>
+
+        <div className="bug-brief">
+          <h2 className="bug-brief__label">Bug report given to both corners</h2>
+          {fight.bug.report !== null ? (
+            <p className="bug-brief__text">{fight.bug.report}</p>
+          ) : (
+            <p className="bug-brief__text bug-brief__text--muted">
+              Bug report text was not included in this payload.
+            </p>
+          )}
+        </div>
+      </header>
+
+      <section className="clock-bar" aria-label="Fight timer and controls">
+        <div className="clock-display">
+          <RingsideBellIcon className="clock-bell" />
+          <div className="clock-readout">
+            <span className="clock-readout__label">
+              {mode === 'live'
+                ? fight.status === 'running'
+                  ? 'RINGSIDE CLOCK'
+                  : fight.status === 'grading'
+                    ? 'GRADING IN PROGRESS'
+                    : 'WAITING FOR BELL'
+                : 'FIGHT CLOCK'}
+            </span>
+            <div className="clock-readout__digits tabular">
+              <span>{formatClockMs(fightClockMs)}</span>
+              <span className="clock-readout__limit"> / {formatLimitMs(fight.limit_ms)} limit</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="clock-progress" aria-hidden="true">
+          <div className="clock-progress__fill" style={{ width: `${progressPct}%` }} />
+        </div>
+
+        {mode === 'live' && liveConnectionState ? (
+          <div className="live-stream-bar">
+            <span className={`stream-pill stream-pill--${liveConnectionState}`}>
+              {liveConnectionState === 'connected'
+                ? 'Stream connected'
+                : liveConnectionState === 'connecting'
+                  ? 'Connecting to ringside stream...'
+                  : liveConnectionState === 'reconnecting'
+                    ? 'Connection lost. Reconnecting to ringside stream...'
+                    : 'Stream closed'}
+            </span>
+            {liveConnectionState === 'reconnecting' && onReconnect ? (
+              <button type="button" className="btn btn--small btn--secondary" onClick={onReconnect}>
+                Reconnect now
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {mode === 'replay' && replayControls ? (
+          <div className="replay-controls" role="group" aria-label="Replay playback controls">
+            <div className="replay-controls__buttons">
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={replayControls.onPlayPause}
+              >
+                {replayControls.isPlaying ? 'Pause' : replayControls.currentMs >= replayControls.durationMs ? 'Play again' : 'Play'}
+              </button>
+              <button
+                type="button"
+                className="btn btn--secondary"
+                onClick={replayControls.onRestart}
+              >
+                Restart
+              </button>
+
+              <div className="speed-group" role="group" aria-label="Playback speed">
+                {SPEEDS.map((speedValue) => (
+                  <button
+                    key={speedValue}
+                    type="button"
+                    className={`btn btn--small${
+                      replayControls.speed === speedValue ? ' btn--speed-active' : ' btn--secondary'
+                    }`}
+                    aria-pressed={replayControls.speed === speedValue}
+                    onClick={() => replayControls.onSpeedChange(speedValue)}
+                  >
+                    {speedValue}x
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                className="btn btn--gold"
+                onClick={replayControls.onSkipToDecision}
+                disabled={replayControls.decisionRevealed}
+              >
+                {replayControls.decisionRevealed ? 'At the decision' : 'Skip to the decision'}
+              </button>
+            </div>
+
+            <div className="replay-scrubber">
+              <label htmlFor="replay-scrub-range" className="sr-only">
+                Replay timeline position
+              </label>
+              <input
+                id="replay-scrub-range"
+                type="range"
+                min={0}
+                max={Math.max(1, replayControls.durationMs)}
+                value={Math.min(replayControls.currentMs, Math.max(1, replayControls.durationMs))}
+                onChange={(event) => replayControls.onScrub(Number(event.target.value))}
+                className="replay-scrubber__input"
+              />
+              <div className="replay-scrubber__times tabular mono">
+                <span>{formatClockMs(replayControls.currentMs)}</span>
+                <span>
+                  {replayControls.decisionRevealed
+                    ? 'Decision reached'
+                    : `Decision at ${formatClockMs(replayControls.decisionAtMs)}`}
+                </span>
+                <span>{formatClockMs(replayControls.durationMs)}</span>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      <RingRopes />
+
+      <section className="tape-section" aria-labelledby="tale-of-the-tape-heading">
+        <h2 id="tale-of-the-tape-heading" className="section-heading">
+          Tale of the Tape
+        </h2>
+        <div className="tape-grid">
+          <CornerTapeColumn
+            corner={fight.corners.a}
+            elapsedMs={cornerClockMs.a}
+            showFinalMetadata={decisionRevealed}
+          />
+          <div className="tape-vs-pillar" aria-hidden="true">
+            <span>VS</span>
+          </div>
+          <CornerTapeColumn
+            corner={fight.corners.b}
+            elapsedMs={cornerClockMs.b}
+            showFinalMetadata={decisionRevealed}
+          />
+        </div>
+      </section>
+
+      {ringEvents.length > 0 ? (
+        <section className="ring-bell-feed" aria-labelledby="ring-announcements-heading">
+          <h2 id="ring-announcements-heading" className="section-heading section-heading--sub">
+            Ringside Bell and Official Calls
+          </h2>
+          <ol className="event-list event-list--ring">
+            {ringEvents.map((item) => (
+              <li key={item.event.id} className={`event-item event-item--${item.event.type}`}>
+                <span className="event-time tabular mono">
+                  {item.event.t_ms !== null ? formatDurationMs(item.event.t_ms) : 'Official'}
+                </span>
+                <span className="event-tag">{eventTypeLabel(item.event.type)}</span>
+                <span className="event-text">{item.event.text}</span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+
+      <section className="corners-arena" aria-labelledby="corner-streams-heading">
+        <div className="corners-arena__header">
+          <h2 id="corner-streams-heading" className="section-heading">
+            Corner Event Streams
+          </h2>
+          <div className="mobile-corner-tabs" role="group" aria-label="Filter corners on narrow screens">
+            <button
+              type="button"
+              className={`btn btn--small${mobileCornerFilter === 'both' ? ' btn--primary' : ' btn--secondary'}`}
+              aria-pressed={mobileCornerFilter === 'both'}
+              onClick={() => setMobileCornerFilter('both')}
+            >
+              Both
+            </button>
+            <button
+              type="button"
+              className={`btn btn--small${mobileCornerFilter === 'a' ? ' btn--corner-a' : ' btn--secondary'}`}
+              aria-pressed={mobileCornerFilter === 'a'}
+              onClick={() => setMobileCornerFilter('a')}
+            >
+              Corner A
+            </button>
+            <button
+              type="button"
+              className={`btn btn--small${mobileCornerFilter === 'b' ? ' btn--corner-b' : ' btn--secondary'}`}
+              aria-pressed={mobileCornerFilter === 'b'}
+              onClick={() => setMobileCornerFilter('b')}
+            >
+              Corner B
+            </button>
+          </div>
+        </div>
+
+        <div className={`corners-grid corners-grid--show-${mobileCornerFilter}`}>
+          {(['a', 'b'] as const).map((cornerKey) => {
+            const corner = fight.corners[cornerKey];
+            const items = cornerKey === 'a' ? cornerAEvents : cornerBEvents;
+            const hasEstimated = cornerHasEstimatedTimes[cornerKey];
+
+            return (
+              <section
+                key={cornerKey}
+                className={`corner-panel corner-panel--${cornerKey}`}
+                aria-label={`${cornerKey === 'a' ? 'Red Corner A' : 'Blue Corner B'}: ${corner.tool_name}`}
+              >
+                <header className="corner-panel__header">
+                  <div>
+                    <span className={`corner-chip corner-chip--${cornerKey}`}>
+                      {cornerKey === 'a' ? 'RED CORNER A' : 'BLUE CORNER B'}
+                    </span>
+                    <h3 className="corner-panel__title">{corner.tool_name}</h3>
+                  </div>
+                  <span className="corner-panel__clock tabular mono">
+                    {formatClockMs(cornerClockMs[cornerKey])}
+                  </span>
+                </header>
+
+                {hasEstimated ? (
+                  <p className="estimated-notice" role="note">
+                    {ESTIMATED_TIME_NOTICE}
+                  </p>
+                ) : null}
+
+                {items.length === 0 ? (
+                  <p className="corner-empty">
+                    {fight.status === 'pending'
+                      ? 'Waiting for the opening bell.'
+                      : 'No events recorded yet at this point in the fight.'}
+                  </p>
+                ) : (
+                  <ol className="event-list">
+                    {items.map((item) => {
+                      const detail = renderEventDetail(item.event);
+                      return (
+                        <li
+                          key={item.event.id}
+                          className={`event-item event-item--${item.event.type}`}
+                        >
+                          <div className="event-item__top">
+                            <span className="event-time tabular mono">
+                              {item.event.t_ms !== null
+                                ? formatDurationMs(item.event.t_ms)
+                                : 'Order only'}
+                            </span>
+                            <span className="event-tag">{eventTypeLabel(item.event.type)}</span>
+                            <span className="event-seq mono">#{item.event.id}</span>
+                          </div>
+                          <p className="event-text">{item.event.text}</p>
+                          {detail ? <p className="event-detail mono">{detail}</p> : null}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      </section>
+    </section>
+  );
+}
