@@ -5,7 +5,8 @@ import replayKnockoutJson from '../../../contracts/examples/replay-f_sample_knoc
 import replayNoContestJson from '../../../contracts/examples/replay-f_sample_no_contest.json';
 import replayPointsJson from '../../../contracts/examples/replay-f_sample_points.json';
 import { DecisionPanel } from '../components/DecisionPanel';
-import type { Corner, Fight, Replay } from '../types/api';
+import { noContestCodeExplanation, noContestCodeLabel } from '../lib/format';
+import type { Corner, Fight, NoContestCode, Replay } from '../types/api';
 
 const pointsFight = (replayPointsJson as unknown as Replay).fight;
 const knockoutFight = (replayKnockoutJson as unknown as Replay).fight;
@@ -174,12 +175,42 @@ describe('DecisionPanel outcomes and honesty rules', () => {
     expect(screen.queryByText('90.0 / 100.0')).not.toBeInTheDocument();
   });
 
-  it('renders no contest with its plain reason', () => {
+  it('renders no contest with plain no_contest_code explanation next to the saved reason and never looks like a loss', () => {
     render(<DecisionPanel fight={noContestFight} mode="replay" decisionRevealed={true} />);
 
     expect(screen.getByRole('heading', { name: 'No contest' })).toBeInTheDocument();
+    expect(screen.getByText('Usage limit')).toBeInTheDocument();
+    expect(screen.getByText('A tool reached its plan usage limit.')).toBeInTheDocument();
     expect(screen.getByText('Sample Tool A reached its usage limit')).toBeInTheDocument();
+    expect(
+      screen.getByText('A no contest does not count as a win, loss, or draw for either tool.'),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('No contest (not scored)')).toHaveLength(2);
     expect(screen.queryByText('WINNER')).not.toBeInTheDocument();
+    expect(screen.queryByText(/FAIL: INVALID FIX/i)).not.toBeInTheDocument();
+  });
+
+  it('provides plain labels and explanations for every no_contest_code', () => {
+    const codes: Array<Exclude<NoContestCode, null>> = [
+      'login',
+      'usage_limit',
+      'setup_failed',
+      'provider_failure',
+      'grading_failed',
+      'cleanup_failed',
+      'cancelled',
+      'timed_out',
+      'referee_restarted',
+      'unsafe_output',
+      'other',
+    ];
+    for (const code of codes) {
+      expect(noContestCodeLabel(code).length).toBeGreaterThan(0);
+      const explanation = noContestCodeExplanation(code);
+      expect(explanation).not.toBeNull();
+      expect(explanation!.length).toBeGreaterThan(10);
+    }
+    expect(noContestCodeExplanation(null)).toBeNull();
   });
 
   it('handles every nullable field set to null without crashing', () => {
@@ -187,6 +218,7 @@ describe('DecisionPanel outcomes and honesty rules', () => {
       id: 'f_null_case',
       kind: 'official',
       status: 'finished',
+      stage: null,
       bug: {
         id: 'b_null_bug',
         title: 'Null field stress test',
@@ -204,6 +236,7 @@ describe('DecisionPanel outcomes and honesty rules', () => {
       },
       decision: null,
       no_contest_reason: null,
+      no_contest_code: null,
     };
 
     render(<DecisionPanel fight={allNullFight} mode="replay" decisionRevealed={true} />);

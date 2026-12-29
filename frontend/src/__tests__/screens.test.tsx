@@ -149,6 +149,7 @@ describe('Thunderdome screens, honesty rules, and states', () => {
       id: 'f_live_1',
       kind: 'official',
       status: 'running',
+      stage: 'fighting',
       ended_at: null,
       decision: null,
       corners: {
@@ -231,15 +232,32 @@ describe('Thunderdome screens, honesty rules, and states', () => {
     expect(screen.queryByText('LIVE')).not.toBeInTheDocument();
   });
 
-  it('never shows sample records under the official banner', async () => {
-    globalThis.fetch = vi.fn(async () => jsonResponse(sampleScoreboard)) as unknown as typeof fetch;
-    render(<App initialPath="/scoreboard" />);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+  it('never shows sample records under the official banner and shows ErrorState with Retry on wrong-kind response', async () => {
+    let calls = 0;
+    const emptyOfficial: Scoreboard = {
+      kind: 'official',
+      scoring_version: 1,
+      min_fights: 3,
+      total_fights: 0,
+      no_contests: 0,
+      tools: [],
+    };
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      return jsonResponse(calls === 1 ? sampleScoreboard : emptyOfficial);
     });
-    expect(globalThis.fetch).toHaveBeenCalled();
-    expect(sampleScoreboard.kind).toBe('sample');
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App initialPath="/scoreboard" />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/could not load scoreboard/i);
+    expect(alert).toHaveTextContent(/returned sample scoreboard data instead of official/i);
     expect(screen.queryByText('Sample Tool A')).not.toBeInTheDocument();
+    expect(screen.queryByText(/calculating fight records/i)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('No official fights scored yet')).toBeInTheDocument();
   });
 
   it('renders Scoreboard empty official state, switches to sample with Not enough fights and no %, and shows fights beside % when enough is true', async () => {
@@ -367,6 +385,7 @@ describe('Thunderdome screens, honesty rules, and states', () => {
     render(<App initialPath="/replays" />);
 
     expect(await screen.findByText('Sample Tool A reached its usage limit')).toBeInTheDocument();
+    expect(screen.getByText(/A tool reached its plan usage limit\./)).toBeInTheDocument();
     expect(screen.getAllByText('SAMPLE DATA').length).toBeGreaterThan(0);
     expect(screen.getByText('SETUP TEST, NOT SCORED')).toBeInTheDocument();
 
@@ -423,6 +442,7 @@ describe('Thunderdome screens, honesty rules, and states', () => {
       id: 'f_grading_1',
       kind: 'official',
       status: 'grading',
+      stage: 'grading',
       ended_at: null,
       decision: null,
     };

@@ -73,6 +73,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
             Code decides every outcome from visible tests, hidden tests, time, and lines changed.
             Records show which tool is best on these fights, never best overall.
           </p>
+          <p className="poster-footer__links">
+            <Link to="/owner" className="poster-footer__link">
+              Promoter's Office
+            </Link>
+          </p>
         </div>
       </footer>
     </div>

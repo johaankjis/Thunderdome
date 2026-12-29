@@ -2,7 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { KindBadge, StatusBadge } from '../components/KindBanner';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusViews';
 import { ApiError, getFights } from '../lib/api';
-import { bugTypeLabel, decisionHeadline, formatUtcDate } from '../lib/format';
+import {
+  bugTypeLabel,
+  decisionHeadline,
+  formatFightDate,
+  noContestCodeExplanation,
+  noContestCodeLabel,
+} from '../lib/format';
 import { Link, useRouter } from '../router';
 import type { Fight, FightKind } from '../types/api';
 
@@ -123,70 +129,79 @@ export function ReplaysPage() {
         />
       ) : (
         <div className="fight-cards">
-          {fights.map((fight) => (
-            <article key={fight.id} className="fight-row-card">
-              <div className="fight-row-card__top">
-                <KindBadge kind={fight.kind} />
-                <StatusBadge status={fight.status} />
-                <span className="badge badge--type">{bugTypeLabel(fight.bug.type)}</span>
+          {fights.map((fight) => {
+            const noContestExplanation = noContestCodeExplanation(fight.no_contest_code);
+            return (
+              <article key={fight.id} className="fight-row-card">
+                <div className="fight-row-card__top">
+                  <KindBadge kind={fight.kind} />
+                  <StatusBadge status={fight.status} />
+                  <span className="badge badge--type">{bugTypeLabel(fight.bug.type)}</span>
+                  {fight.status === 'no_contest' ? (
+                    <span className="badge badge--no-contest">NO CONTEST</span>
+                  ) : null}
+                  <span className="bout-id mono">{fight.id}</span>
+                  <span className="bout-date tabular">{formatFightDate(fight)}</span>
+                </div>
+
+                <h2 className="fight-row-card__title">
+                  <Link to={`/fights/${encodeURIComponent(fight.id)}`}>{fight.bug.title}</Link>
+                </h2>
+
+                <div className="fight-row-card__corners">
+                  <span className="bout-matchup__a">
+                    Corner A: {fight.corners.a.tool_name}
+                    {fight.corners.a.version ? ` (${fight.corners.a.version})` : ''}
+                  </span>
+                  <span className="bout-matchup__b">
+                    Corner B: {fight.corners.b.tool_name}
+                    {fight.corners.b.version ? ` (${fight.corners.b.version})` : ''}
+                  </span>
+                </div>
+
+                <p className="fight-row-card__result">
+                  <strong>Result:</strong> {decisionHeadline(fight)}
+                </p>
+
                 {fight.status === 'no_contest' ? (
-                  <span className="badge badge--no-contest">NO CONTEST</span>
+                  <div className="fight-row-card__reason">
+                    {fight.no_contest_code !== null && noContestExplanation ? (
+                      <p className="fight-row-card__code">
+                        <strong>{noContestCodeLabel(fight.no_contest_code)}:</strong>{' '}
+                        {noContestExplanation}
+                      </p>
+                    ) : null}
+                    <p className="fight-row-card__reason-text">
+                      <strong>No contest reason:</strong>{' '}
+                      {fight.no_contest_reason ?? 'No reason recorded.'}
+                    </p>
+                  </div>
+                ) : fight.kind === 'experiment' ? (
+                  <p className="fight-row-card__reason">
+                    Setup test, not scored. Excluded from official scoreboard records.
+                  </p>
+                ) : fight.decision ? (
+                  <p className="fight-row-card__reason">{fight.decision.reason}</p>
                 ) : null}
-                <span className="bout-id mono">{fight.id}</span>
-                <span className="bout-date tabular">
-                  {formatUtcDate(fight.started_at ?? fight.created_at)}
-                </span>
-              </div>
 
-              <h2 className="fight-row-card__title">
-                <Link to={`/fights/${encodeURIComponent(fight.id)}`}>{fight.bug.title}</Link>
-              </h2>
-
-              <div className="fight-row-card__corners">
-                <span className="bout-matchup__a">
-                  Corner A: {fight.corners.a.tool_name}
-                  {fight.corners.a.version ? ` (${fight.corners.a.version})` : ''}
-                </span>
-                <span className="bout-matchup__b">
-                  Corner B: {fight.corners.b.tool_name}
-                  {fight.corners.b.version ? ` (${fight.corners.b.version})` : ''}
-                </span>
-              </div>
-
-              <p className="fight-row-card__result">
-                <strong>Result:</strong> {decisionHeadline(fight)}
-              </p>
-
-              {fight.status === 'no_contest' ? (
-                <p className="fight-row-card__reason">
-                  <strong>No contest reason:</strong>{' '}
-                  {fight.no_contest_reason ?? 'No reason recorded.'}
-                </p>
-              ) : fight.kind === 'experiment' ? (
-                <p className="fight-row-card__reason">
-                  Setup test, not scored. Excluded from official scoreboard records.
-                </p>
-              ) : fight.decision ? (
-                <p className="fight-row-card__reason">{fight.decision.reason}</p>
-              ) : null}
-
-              <div className="fight-row-card__footer">
-                <span className="mono tabular">
-                  Limit: {Math.round(fight.limit_ms / 1000)}s
-                </span>
-                <Link
-                  to={`/fights/${encodeURIComponent(fight.id)}`}
-                  className="btn btn--small btn--primary"
-                >
-                  {fight.status === 'running'
-                    ? 'Open live arena'
-                    : fight.status === 'finished' || fight.status === 'no_contest'
-                      ? 'Watch replay'
-                      : 'Open fight'}
-                </Link>
-              </div>
-            </article>
-          ))}
+                <div className="fight-row-card__footer">
+                  <span className="mono tabular">
+                    Limit: {Math.round(fight.limit_ms / 1000)}s
+                  </span>
+                  <Link
+                    to={`/fights/${encodeURIComponent(fight.id)}`}
+                    className="btn btn--small btn--primary"
+                  >
+                    {fight.status === 'running'
+                      ? 'Open live arena'
+                      : fight.status === 'finished' || fight.status === 'no_contest'
+                        ? 'Watch replay'
+                        : 'Open fight'}
+                  </Link>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
     </div>

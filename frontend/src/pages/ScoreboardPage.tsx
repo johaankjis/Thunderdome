@@ -178,9 +178,17 @@ export function ScoreboardPage() {
 
     getScoreboard(kind, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) {
-          setScoreboard(res);
+        if (controller.signal.aborted) {
+          return;
         }
+        if (res.kind !== kind) {
+          setScoreboard(null);
+          setError(
+            `The server returned ${res.kind} scoreboard data instead of ${kind}. Try again.`,
+          );
+          return;
+        }
+        setScoreboard(res);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) {

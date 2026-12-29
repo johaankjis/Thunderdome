@@ -2,13 +2,17 @@ import type {
   BugType,
   Corner,
   Decision,
+  ExportStatus,
   Fight,
   FightEvent,
   FightKind,
+  FightStage,
   FightStatus,
   FoulCode,
   InvalidReason,
   ModelSource,
+  NoContestCode,
+  StandinScript,
 } from '../types/api';
 
 export function formatDurationMs(ms: number | null): string {
@@ -63,6 +67,13 @@ export function formatUtcDate(iso: string | null): string {
   return parsed.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace('Z', ' UTC');
 }
 
+export function formatFightDate(fight: Pick<Fight, 'started_at' | 'created_at'>): string {
+  if (fight.started_at !== null) {
+    return formatUtcDate(fight.started_at);
+  }
+  return `Created ${formatUtcDate(fight.created_at)}`;
+}
+
 export function bugTypeLabel(type: BugType): string {
   switch (type) {
     case 'python':
@@ -101,6 +112,175 @@ export function fightStatusBadge(status: FightStatus): { label: string; isLive: 
       return { label: 'REPLAY', isLive: false };
     case 'no_contest':
       return { label: 'REPLAY', isLive: false };
+  }
+}
+
+export function fightStageInfo(
+  stage: FightStage,
+  status: FightStatus,
+): { code: Exclude<FightStage, null>; label: string; description: string } | null {
+  if (status === 'finished' || status === 'no_contest') {
+    return null;
+  }
+
+  const effective: Exclude<FightStage, null> | null =
+    stage !== null
+      ? stage
+      : status === 'pending'
+        ? 'preparing'
+        : status === 'running'
+          ? 'fighting'
+          : status === 'grading'
+            ? 'grading'
+            : null;
+
+  if (effective === null) {
+    return null;
+  }
+
+  switch (effective) {
+    case 'preparing':
+      return {
+        code: 'preparing',
+        label: 'Preparing',
+        description: 'Restoring the fighters, the bell has not rung',
+      };
+    case 'fighting':
+      return {
+        code: 'fighting',
+        label: 'Fighting',
+        description: 'The bell has rung. Both coding tools are working on the bug.',
+      };
+    case 'grading':
+      return {
+        code: 'grading',
+        label: 'Grading',
+        description: 'Collecting fixes, running tests, and cleaning up both fighters.',
+      };
+    case 'stopping':
+      return {
+        code: 'stopping',
+        label: 'Stopping',
+        description: 'Cancel requested. Cleaning up both fighters before the fight ends.',
+      };
+  }
+}
+
+export function noContestCodeLabel(code: Exclude<NoContestCode, null>): string {
+  switch (code) {
+    case 'login':
+      return 'Login problem';
+    case 'usage_limit':
+      return 'Usage limit';
+    case 'provider_failure':
+      return 'Provider failure';
+    case 'setup_failed':
+      return 'Setup failed';
+    case 'grading_failed':
+      return 'Grading failed';
+    case 'cleanup_failed':
+      return 'Cleanup failed';
+    case 'unsafe_output':
+      return 'Unsafe output';
+    case 'cancelled':
+      return 'Cancelled';
+    case 'timed_out':
+      return 'Controller timed out';
+    case 'referee_restarted':
+      return 'Referee restarted';
+    case 'other':
+      return 'Other';
+  }
+}
+
+export function noContestCodeExplanation(code: NoContestCode): string | null {
+  if (code === null) {
+    return null;
+  }
+  switch (code) {
+    case 'login':
+      return 'A tool login was rejected or expired.';
+    case 'usage_limit':
+      return 'A tool reached its plan usage limit.';
+    case 'provider_failure':
+      return 'A tool or its provider failed without giving an answer.';
+    case 'setup_failed':
+      return 'Preparing the fighters failed, or another fight was already running.';
+    case 'grading_failed':
+      return 'A fix could not be collected, or grading did not finish.';
+    case 'cleanup_failed':
+      return 'The fighters may not be clean and should be checked by hand.';
+    case 'unsafe_output':
+      return 'Token-like text appeared in the output, so the run was stopped.';
+    case 'cancelled':
+      return 'The owner stopped the fight before it finished.';
+    case 'timed_out':
+      return 'The fight controller took far too long and was stopped.';
+    case 'referee_restarted':
+      return 'The server restarted while the fight was running.';
+    case 'other':
+      return 'The fight stopped without a scored result.';
+  }
+}
+
+export function standinScriptLabel(script: StandinScript): string {
+  switch (script) {
+    case 'good':
+      return 'good (working fix)';
+    case 'wrong':
+      return 'wrong (fails hidden tests)';
+    case 'crash':
+      return 'crash (exits with error)';
+    case 'slow':
+      return 'slow (runs slowly)';
+    case 'login':
+      return 'login (simulates login error)';
+    case 'usage_limit':
+      return 'usage_limit (simulates usage limit)';
+    case 'setup_failure':
+      return 'setup_failure (simulates setup failure)';
+  }
+}
+
+export function exportStatusLabel(status: ExportStatus): string {
+  switch (status) {
+    case 'queued':
+      return 'Queued';
+    case 'uploading':
+      return 'Uploading';
+    case 'done':
+      return 'Done';
+    case 'failed':
+      return 'Failed';
+  }
+}
+
+export function formatOwnerError(status: number, code: string, fallbackMessage: string): string {
+  if (status === 401 || code === 'unauthorized') {
+    return 'Owner token was rejected. Enter a valid owner token to continue.';
+  }
+  if (status === 503 || code === 'owner_access_disabled') {
+    return 'Owner access is turned off on this server. Set TD_OWNER_TOKEN (at least 32 characters) on the server to enable it.';
+  }
+  switch (code) {
+    case 'fight_in_progress':
+      return 'Another fight is already running on this server. Wait for it to finish or cancel it before starting a new one.';
+    case 'wrong_mode':
+      return 'These fight settings do not match the server mode. Check the fight kind, tools, bug, and time limit.';
+    case 'rules_not_approved':
+      return 'Official fights cannot start yet because the fight rules have not been approved.';
+    case 'live_fights_disabled':
+      return 'Live fights are turned off on this server.';
+    case 'not_active':
+      return 'That fight is no longer active.';
+    case 'not_pending':
+      return 'That fight has already started or ended.';
+    case 'export_done':
+      return 'That export already finished.';
+    case 'network_error':
+      return 'Could not reach the Thunderdome API. Check that the server is running and try again.';
+    default:
+      return fallbackMessage;
   }
 }
 

@@ -1,12 +1,18 @@
 import type {
   ApiErrorBody,
+  Bug,
+  BugInput,
   EventList,
+  Export,
+  ExportList,
   Fight,
   FightEvent,
+  FightInput,
   FightKind,
   FightList,
   FightStatus,
   Health,
+  OwnerOptions,
   Replay,
   Scoreboard,
   ScoreboardKind,
@@ -28,12 +34,33 @@ export function isSampleModeEnabled(): boolean {
   return import.meta.env.VITE_USE_SAMPLES === '1';
 }
 
-async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+interface RequestOptions {
+  method?: 'GET' | 'POST';
+  token?: string;
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+async function requestJson<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = 'GET', token, body, signal } = options;
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  let serializedBody: string | undefined;
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    serializedBody = JSON.stringify(body);
+  }
+
   let response: Response;
   try {
     response = await fetch(path, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+      method,
+      headers,
+      body: serializedBody,
       signal,
     });
   } catch (err) {
@@ -47,15 +74,15 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     );
   }
 
-  let body: unknown = null;
+  let parsedBody: unknown = null;
   try {
-    body = await response.json();
+    parsedBody = await response.json();
   } catch {
-    body = null;
+    parsedBody = null;
   }
 
   if (!response.ok) {
-    const parsed = body as Partial<ApiErrorBody> | null;
+    const parsed = parsedBody as Partial<ApiErrorBody> | null;
     const code = parsed?.error?.code ?? `http_${response.status}`;
     const message =
       parsed?.error?.message ??
@@ -65,7 +92,7 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     throw new ApiError(response.status, code, message);
   }
 
-  return body as T;
+  return parsedBody as T;
 }
 
 export async function getHealth(signal?: AbortSignal): Promise<Health> {
@@ -73,7 +100,7 @@ export async function getHealth(signal?: AbortSignal): Promise<Health> {
     const samples = await import('./samples');
     return samples.getSampleHealth();
   }
-  return fetchJson<Health>('/api/health', signal);
+  return requestJson<Health>('/api/health', { signal });
 }
 
 export interface ListFightsParams {
@@ -102,7 +129,7 @@ export async function getFights(
     query.set('limit', String(params.limit));
   }
   const suffix = query.toString() ? `?${query.toString()}` : '';
-  return fetchJson<FightList>(`/api/fights${suffix}`, signal);
+  return requestJson<FightList>(`/api/fights${suffix}`, { signal });
 }
 
 export async function getFight(id: string, signal?: AbortSignal): Promise<Fight> {
@@ -114,7 +141,7 @@ export async function getFight(id: string, signal?: AbortSignal): Promise<Fight>
     }
     return fight;
   }
-  return fetchJson<Fight>(`/api/fights/${encodeURIComponent(id)}`, signal);
+  return requestJson<Fight>(`/api/fights/${encodeURIComponent(id)}`, { signal });
 }
 
 export async function getFightEvents(
@@ -130,9 +157,9 @@ export async function getFightEvents(
     }
     return { events: replay.events.filter((event) => event.id > after) };
   }
-  return fetchJson<EventList>(
+  return requestJson<EventList>(
     `/api/fights/${encodeURIComponent(id)}/events?after=${encodeURIComponent(String(after))}`,
-    signal,
+    { signal },
   );
 }
 
@@ -145,7 +172,7 @@ export async function getFightReplay(id: string, signal?: AbortSignal): Promise<
     }
     return replay;
   }
-  return fetchJson<Replay>(`/api/fights/${encodeURIComponent(id)}/replay`, signal);
+  return requestJson<Replay>(`/api/fights/${encodeURIComponent(id)}/replay`, { signal });
 }
 
 export async function getScoreboard(
@@ -156,16 +183,148 @@ export async function getScoreboard(
     const samples = await import('./samples');
     return samples.getSampleScoreboard(kind);
   }
-  return fetchJson<Scoreboard>(
+  return requestJson<Scoreboard>(
     `/api/scoreboard?kind=${encodeURIComponent(kind)}`,
-    signal,
+    { signal },
   );
+}
+
+// Owner-only endpoints. Token is sent only in the Authorization header.
+export async function getOwnerOptions(
+  token: string,
+  signal?: AbortSignal,
+): Promise<OwnerOptions> {
+  if (isSampleModeEnabled()) {
+    const samples = await import('./samples');
+    return samples.getSampleOwnerOptions();
+  }
+  return requestJson<OwnerOptions>('/api/owner/options', { token, signal });
+}
+
+export async function createBug(
+  token: string,
+  input: BugInput,
+  signal?: AbortSignal,
+): Promise<Bug> {
+  if (isSampleModeEnabled()) {
+    throw new ApiError(
+      409,
+      'live_fights_disabled',
+      'Sample data mode cannot create bugs on a server.',
+    );
+  }
+  return requestJson<Bug>('/api/bugs', { method: 'POST', token, body: input, signal });
+}
+
+export async function createFight(
+  token: string,
+  input: FightInput,
+  signal?: AbortSignal,
+): Promise<Fight> {
+  if (isSampleModeEnabled()) {
+    throw new ApiError(
+      409,
+      'live_fights_disabled',
+      'Sample data mode cannot create fights on a server.',
+    );
+  }
+  return requestJson<Fight>('/api/fights', { method: 'POST', token, body: input, signal });
+}
+
+export async function startFight(
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<Fight> {
+  if (isSampleModeEnabled()) {
+    throw new ApiError(
+      409,
+      'live_fights_disabled',
+      'Sample data mode cannot start fights on a server.',
+    );
+  }
+  return requestJson<Fight>(`/api/fights/${encodeURIComponent(id)}/start`, {
+    method: 'POST',
+    token,
+    signal,
+  });
+}
+
+export async function cancelFight(
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<Fight> {
+  if (isSampleModeEnabled()) {
+    throw new ApiError(
+      409,
+      'live_fights_disabled',
+      'Sample data mode cannot cancel fights on a server.',
+    );
+  }
+  return requestJson<Fight>(`/api/fights/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    token,
+    signal,
+  });
+}
+
+export async function markNoContest(
+  token: string,
+  id: string,
+  reason: string,
+  signal?: AbortSignal,
+): Promise<Fight> {
+  if (isSampleModeEnabled()) {
+    throw new ApiError(
+      409,
+      'live_fights_disabled',
+      'Sample data mode cannot change fights on a server.',
+    );
+  }
+  return requestJson<Fight>(`/api/fights/${encodeURIComponent(id)}/no-contest`, {
+    method: 'POST',
+    token,
+    body: { reason },
+    signal,
+  });
+}
+
+export async function getOwnerExports(
+  token: string,
+  signal?: AbortSignal,
+): Promise<ExportList> {
+  if (isSampleModeEnabled()) {
+    const samples = await import('./samples');
+    return samples.getSampleOwnerExports();
+  }
+  return requestJson<ExportList>('/api/owner/exports', { token, signal });
+}
+
+export async function retryOwnerExport(
+  token: string,
+  fightId: string,
+  signal?: AbortSignal,
+): Promise<Export> {
+  if (isSampleModeEnabled()) {
+    throw new ApiError(
+      409,
+      'live_fights_disabled',
+      'Sample data mode cannot retry exports on a server.',
+    );
+  }
+  return requestJson<Export>(`/api/owner/exports/${encodeURIComponent(fightId)}/retry`, {
+    method: 'POST',
+    token,
+    signal,
+  });
 }
 
 export interface FightStreamCallbacks {
   onEvent: (event: FightEvent) => void;
   onEnd: () => void;
   onStatusChange: (state: 'connecting' | 'connected' | 'reconnecting' | 'closed') => void;
+  onReconnectOpen?: () => void;
 }
 
 export function subscribeFightStream(
@@ -176,6 +335,7 @@ export function subscribeFightStream(
   let closed = false;
   let lastEventId = initialAfterId;
   let reconnectAttempt = 0;
+  let hasOpenedOnce = false;
   let source: EventSource | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -201,8 +361,13 @@ export function subscribeFightStream(
       if (closed) {
         return;
       }
+      const isReconnect = hasOpenedOnce || reconnectAttempt > 0;
+      hasOpenedOnce = true;
       reconnectAttempt = 0;
       callbacks.onStatusChange('connected');
+      if (isReconnect) {
+        callbacks.onReconnectOpen?.();
+      }
     };
 
     es.addEventListener('fight_event', (raw) => {
@@ -212,8 +377,16 @@ export function subscribeFightStream(
       const message = raw as MessageEvent<string>;
       try {
         const parsed = JSON.parse(message.data) as FightEvent;
-        if (typeof parsed.id === 'number' && parsed.id > lastEventId) {
+        if (typeof parsed.id === 'number') {
+          if (parsed.id <= lastEventId) {
+            return;
+          }
           lastEventId = parsed.id;
+        } else if (message.lastEventId) {
+          const parsedLastId = Number(message.lastEventId);
+          if (Number.isFinite(parsedLastId) && parsedLastId > lastEventId) {
+            lastEventId = parsedLastId;
+          }
         }
         callbacks.onEvent(parsed);
       } catch {

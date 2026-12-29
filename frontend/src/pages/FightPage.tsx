@@ -4,11 +4,14 @@ import { DecisionPanel } from '../components/DecisionPanel';
 import { ErrorState, LoadingState, NotFoundState } from '../components/StatusViews';
 import {
   ApiError,
+  cancelFight,
   getFight,
   getFightEvents,
   getFightReplay,
   subscribeFightStream,
 } from '../lib/api';
+import { formatOwnerError } from '../lib/format';
+import { useOwnerToken } from '../lib/ownerAuth';
 import {
   advanceClock,
   buildReplayTimeline,
@@ -22,6 +25,14 @@ import {
   type ScheduledEvent,
 } from '../lib/replayTiming';
 import type { CornerId, Fight, FightEvent, Replay } from '../types/api';
+
+const STATUS_RANK: Record<Fight['status'], number> = {
+  pending: 0,
+  running: 1,
+  grading: 2,
+  finished: 3,
+  no_contest: 3,
+};
 
 function isRecordedStatus(status: Fight['status']): boolean {
   return status === 'finished' || status === 'no_contest';
@@ -64,6 +75,8 @@ function computeLiveTimeNotice(events: FightEvent[]): Record<CornerId, string | 
 }
 
 export function FightPage({ fightId }: { fightId: string }) {
+  const { token, forgetToken } = useOwnerToken();
+
   const [fight, setFight] = useState<Fight | null>(null);
   const [replay, setReplay] = useState<Replay | null>(null);
   const [liveEvents, setLiveEvents] = useState<FightEvent[]>([]);
@@ -78,6 +91,12 @@ export function FightPage({ fightId }: { fightId: string }) {
   const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
   const [announcement, setAnnouncement] = useState('');
 
+  // Owner cancel controls state (only used when owner token is in memory)
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const cancelInFlightRef = useRef(false);
+
   // Replay clock state
   const [currentMs, setCurrentMs] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -85,6 +104,7 @@ export function FightPage({ fightId }: { fightId: string }) {
   const lastFrameRef = useRef<number | null>(null);
   // Someone who watched the fight live has already seen it, so open its replay at the decision.
   const watchedLiveRef = useRef<string | null>(null);
+  const latestEventIdRef = useRef(0);
 
   const retry = useCallback(() => {
     setReloadNonce((n) => n + 1);
@@ -103,9 +123,12 @@ export function FightPage({ fightId }: { fightId: string }) {
     setFight(null);
     setReplay(null);
     setLiveEvents([]);
+    latestEventIdRef.current = 0;
     setCurrentMs(0);
     setIsPlaying(false);
     setAnnouncement('');
+    setConfirmCancelOpen(false);
+    setCancelError(null);
 
     async function load() {
       const loadedFight = await getFight(fightId, controller.signal);
@@ -132,8 +155,10 @@ export function FightPage({ fightId }: { fightId: string }) {
       if (controller.signal.aborted) {
         return;
       }
+      const merged = mergeEvents([], initialEvents.events);
+      latestEventIdRef.current = merged.length > 0 ? (merged[merged.length - 1]?.id ?? 0) : 0;
       setFight(loadedFight);
-      setLiveEvents(mergeEvents([], initialEvents.events));
+      setLiveEvents(merged);
       setLoading(false);
     }
 
@@ -160,46 +185,101 @@ export function FightPage({ fightId }: { fightId: string }) {
 
   const isReplayMode = replay !== null;
   const fightStatus = fight?.status ?? null;
+  const activeFightId = fight && !isRecordedStatus(fight.status) ? fight.id : null;
 
-  // Subscribe to live EventSource when fight is pending, running, or grading.
-  const latestEventIdRef = useRef(0);
-  useEffect(() => {
-    latestEventIdRef.current =
-      liveEvents.length > 0 ? (liveEvents[liveEvents.length - 1]?.id ?? 0) : 0;
-  }, [liveEvents]);
+  const refreshActiveFightMetadata = useCallback(
+    (id: string) => {
+      getFight(id)
+        .then((refreshed) => {
+          if (isRecordedStatus(refreshed.status)) {
+            watchedLiveRef.current = id;
+            setReloadNonce((n) => n + 1);
+            return;
+          }
+          setFight((prev) => {
+            if (!prev || prev.id !== id) {
+              return prev;
+            }
+            if (STATUS_RANK[refreshed.status] < STATUS_RANK[prev.status]) {
+              return refreshed.stage === 'stopping' ? { ...prev, stage: 'stopping' } : prev;
+            }
+            return refreshed;
+          });
+        })
+        .catch(() => {
+          // Ignore transient metadata poll failures while SSE is active.
+        });
+    },
+    [],
+  );
 
+  // Subscribe to live EventSource while fight is pending, running, or grading.
+  // Keeping activeFightId stable across pending -> running -> grading avoids tearing down SSE.
   useEffect(() => {
-    if (!fight || isRecordedStatus(fight.status)) {
+    if (!activeFightId) {
       return;
     }
 
-    const unsubscribe = subscribeFightStream(fight.id, latestEventIdRef.current, {
+    const unsubscribe = subscribeFightStream(activeFightId, latestEventIdRef.current, {
       onEvent: (event) => {
+        if (event.id > latestEventIdRef.current) {
+          latestEventIdRef.current = event.id;
+        }
         setLiveEvents((prev) => mergeEvents(prev, [event]));
         if (event.type === 'fight_start') {
-          setFight((prev) => (prev && prev.status === 'pending' ? { ...prev, status: 'running' } : prev));
+          setFight((prev) => {
+            if (!prev) {
+              return prev;
+            }
+            return {
+              ...prev,
+              status: prev.status === 'pending' ? 'running' : prev.status,
+              stage: prev.stage === 'stopping' ? 'stopping' : 'fighting',
+            };
+          });
           setAnnouncement('The opening bell rang. Fight is underway.');
         } else if (event.type === 'grade') {
-          setFight((prev) =>
-            prev && (prev.status === 'running' || prev.status === 'pending')
-              ? { ...prev, status: 'grading' }
-              : prev,
-          );
+          setFight((prev) => {
+            if (!prev) {
+              return prev;
+            }
+            return {
+              ...prev,
+              status: prev.status === 'running' || prev.status === 'pending' ? 'grading' : prev.status,
+              stage: prev.stage === 'stopping' ? 'stopping' : 'grading',
+            };
+          });
         } else if (event.type === 'decision' || event.type === 'no_contest') {
           setAnnouncement('Fight complete. Loading official decision.');
         }
       },
       onEnd: () => {
-        watchedLiveRef.current = fight.id;
+        watchedLiveRef.current = activeFightId;
         setReloadNonce((n) => n + 1);
       },
       onStatusChange: (status) => {
         setStreamStatus(status);
       },
+      onReconnectOpen: () => {
+        refreshActiveFightMetadata(activeFightId);
+      },
     });
 
     return unsubscribe;
-  }, [fight?.id, fightStatus, streamNonce]);
+  }, [activeFightId, streamNonce, refreshActiveFightMetadata]);
+
+  // Periodically sync stage changes (preparing -> fighting -> grading -> stopping) while active.
+  useEffect(() => {
+    if (!activeFightId) {
+      return;
+    }
+    const timer = setInterval(() => {
+      refreshActiveFightMetadata(activeFightId);
+    }, 5000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [activeFightId, refreshActiveFightMetadata]);
 
   // Tick the live clock while status is running.
   useEffect(() => {
@@ -294,6 +374,33 @@ export function FightPage({ fightId }: { fightId: string }) {
     setAnnouncement('Skipped to the official decision.');
   }, [timeline]);
 
+  const handleConfirmCancel = useCallback(async () => {
+    if (!token || !activeFightId || cancelInFlightRef.current) {
+      return;
+    }
+    cancelInFlightRef.current = true;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const updated = await cancelFight(token, activeFightId);
+      setFight(updated);
+      setConfirmCancelOpen(false);
+      setAnnouncement('Cancel requested. Cleaning up both fighters.');
+    } catch (err: unknown) {
+      if (err instanceof ApiError) {
+        if (err.status === 401) {
+          forgetToken();
+        }
+        setCancelError(formatOwnerError(err.status, err.code, err.message));
+      } else {
+        setCancelError('Could not cancel the fight. Try again.');
+      }
+    } finally {
+      cancelInFlightRef.current = false;
+      setCancelling(false);
+    }
+  }, [token, activeFightId, forgetToken]);
+
   if (notFound) {
     return <NotFoundState title="Fight not found" message={notFound} />;
   }
@@ -310,7 +417,7 @@ export function FightPage({ fightId }: { fightId: string }) {
     const visibleEvents = getVisibleEvents(timeline, currentMs);
     const revealed = isDecisionRevealed(timeline, currentMs);
     const fightClockMs = getFightClockMs(timeline, currentMs);
-    const cornerClockMs: Record<CornerId, number> = {
+    const cornerClockMs: Record<CornerId, number | null> = {
       a: getCornerClockMs(timeline, fight, 'a', currentMs),
       b: getCornerClockMs(timeline, fight, 'b', currentMs),
     };
@@ -333,6 +440,7 @@ export function FightPage({ fightId }: { fightId: string }) {
             durationMs: timeline.durationMs,
             decisionAtMs: timeline.decisionAtMs,
             decisionRevealed: revealed,
+            hasAnyRecordedTime: timeline.hasAnyRecordedTime,
             onPlayPause: handlePlayPause,
             onRestart: handleRestart,
             onScrub: handleScrub,
@@ -352,31 +460,100 @@ export function FightPage({ fightId }: { fightId: string }) {
 
   // Live mode calculations using the exact same Arena component.
   const wrappedLive = wrapLiveEvents(liveEvents);
-  const maxEventMs = liveEvents.reduce(
-    (max, event) => (event.t_ms !== null ? Math.max(max, event.t_ms) : max),
-    0,
+  const maxEventMs = liveEvents.reduce<number | null>(
+    (max, event) =>
+      event.t_ms !== null ? (max === null ? event.t_ms : Math.max(max, event.t_ms)) : max,
+    null,
   );
-  let liveClockMs = maxEventMs;
-  if (fight.status === 'running' && fight.started_at) {
+
+  let liveClockMs: number | null = maxEventMs;
+  if (fight.status === 'pending' && fight.started_at === null && maxEventMs === null) {
+    liveClockMs = null;
+  } else if (fight.status === 'running' && fight.started_at) {
     const startedMs = Date.parse(fight.started_at);
     if (!Number.isNaN(startedMs)) {
-      liveClockMs = Math.min(fight.limit_ms, Math.max(maxEventMs, liveNowMs - startedMs));
+      liveClockMs = Math.min(fight.limit_ms, Math.max(maxEventMs ?? 0, liveNowMs - startedMs));
     }
   }
 
-  const cornerClockMs: Record<CornerId, number> = { a: liveClockMs, b: liveClockMs };
+  const cornerClockMs: Record<CornerId, number | null> = { a: null, b: null };
   for (const cornerKey of ['a', 'b'] as const) {
     const terminal = liveEvents.find(
       (event) =>
         event.corner === cornerKey &&
         (event.type === 'finished' || event.type === 'timeout' || event.type === 'crash'),
     );
-    if (terminal && (terminal.type === 'finished' || terminal.type === 'timeout' || terminal.type === 'crash')) {
+    if (
+      terminal &&
+      (terminal.type === 'finished' || terminal.type === 'timeout' || terminal.type === 'crash')
+    ) {
       cornerClockMs[cornerKey] = terminal.data.time_ms;
     } else if (fight.corners[cornerKey].time_ms !== null) {
       cornerClockMs[cornerKey] = fight.corners[cornerKey].time_ms;
+    } else if (fight.status === 'running') {
+      cornerClockMs[cornerKey] = liveClockMs;
+    } else {
+      cornerClockMs[cornerKey] = null;
     }
   }
+
+  const ownerControls =
+    token !== null && activeFightId !== null ? (
+      <div className="owner-inline-bar" role="region" aria-label="Owner live controls">
+        <div className="owner-inline-bar__head">
+          <span className="owner-inline-bar__label">Owner controls</span>
+          {fight.stage === 'stopping' ? (
+            <span className="owner-inline-bar__status">
+              Cancel requested. Waiting for both fighters to clean up.
+            </span>
+          ) : !confirmCancelOpen ? (
+            <button
+              type="button"
+              className="btn btn--small btn--danger"
+              onClick={() => {
+                setCancelError(null);
+                setConfirmCancelOpen(true);
+              }}
+              disabled={cancelling}
+            >
+              Cancel fight
+            </button>
+          ) : null}
+        </div>
+
+        {confirmCancelOpen && fight.stage !== 'stopping' ? (
+          <div className="owner-confirm-inline">
+            <p className="owner-confirm-inline__text">
+              Stop this fight now? Both fighters will be cleaned up before it ends as a no contest.
+            </p>
+            <div className="owner-confirm-inline__actions">
+              <button
+                type="button"
+                className="btn btn--small btn--danger"
+                onClick={handleConfirmCancel}
+                disabled={cancelling}
+              >
+                {cancelling ? 'Stopping...' : 'Confirm cancel'}
+              </button>
+              <button
+                type="button"
+                className="btn btn--small btn--secondary"
+                onClick={() => setConfirmCancelOpen(false)}
+                disabled={cancelling}
+              >
+                Keep running
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {cancelError ? (
+          <p className="owner-inline-bar__error" role="alert">
+            {cancelError}
+          </p>
+        ) : null}
+      </div>
+    ) : null;
 
   return (
     <div className="fight-page">
@@ -390,6 +567,7 @@ export function FightPage({ fightId }: { fightId: string }) {
         decisionRevealed={false}
         liveConnectionState={streamStatus}
         onReconnect={reconnectStream}
+        ownerControls={ownerControls}
         announcement={announcement}
       />
       <DecisionPanel fight={fight} mode="live" decisionRevealed={false} />

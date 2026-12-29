@@ -16,9 +16,11 @@ export interface ReplayTimeline {
   actionEndMs: number;
   decisionAtMs: number;
   durationMs: number;
+  cornerStartMs: Record<CornerId, number>;
   cornerEndMs: Record<CornerId, number>;
   cornerTimeNotice: Record<CornerId, string | null>;
   hasDecisionEvent: boolean;
+  hasAnyRecordedTime: boolean;
 }
 
 export const ESTIMATED_TIME_NOTICE = 'Order recorded, exact times not recorded';
@@ -49,16 +51,37 @@ function isCornerTerminalEvent(
   return event.type === 'finished' || event.type === 'timeout' || event.type === 'crash';
 }
 
+function computeCornerStartMs(
+  items: readonly FightEvent[],
+  cornerTimeMs: number | null,
+): number {
+  const terminal = items.find(isCornerTerminalEvent);
+  if (!terminal || terminal.t_ms === null) {
+    return 0;
+  }
+  const durationMs =
+    cornerTimeMs !== null && Number.isFinite(cornerTimeMs)
+      ? cornerTimeMs
+      : Number.isFinite(terminal.data.time_ms)
+        ? terminal.data.time_ms
+        : null;
+  if (durationMs === null) {
+    return 0;
+  }
+  return Math.max(0, terminal.t_ms - durationMs);
+}
+
 function resolveCornerFightEvents(
   items: FightEvent[],
   cornerTimeMs: number | null,
   otherCornerTimeMs: number | null,
   limitMs: number,
+  startMs: number,
 ): { scheduled: ScheduledEvent[]; endMs: number } {
   if (items.length === 0) {
     return {
       scheduled: [],
-      endMs: cornerTimeMs !== null ? Math.max(0, cornerTimeMs) : 0,
+      endMs: cornerTimeMs !== null ? Math.max(0, startMs + cornerTimeMs) : 0,
     };
   }
 
@@ -67,13 +90,13 @@ function resolveCornerFightEvents(
       return Math.max(0, event.t_ms);
     }
     if (isCornerTerminalEvent(event) && Number.isFinite(event.data.time_ms)) {
-      return Math.max(0, event.data.time_ms);
+      return Math.max(0, startMs + event.data.time_ms);
     }
     return null;
   });
 
   // Enforce non-decreasing known anchors so event order never inverts.
-  let maxKnown = 0;
+  let maxKnown = startMs;
   let hasAnyKnown = false;
   const anchors: Array<number | null> = rawAnchors.map((val) => {
     if (val === null) {
@@ -87,7 +110,7 @@ function resolveCornerFightEvents(
 
   let upperBoundMs: number;
   if (cornerTimeMs !== null && Number.isFinite(cornerTimeMs)) {
-    upperBoundMs = Math.max(0, cornerTimeMs, maxKnown);
+    upperBoundMs = Math.max(0, startMs + cornerTimeMs, maxKnown);
   } else if (hasAnyKnown) {
     upperBoundMs = maxKnown;
   } else if (otherCornerTimeMs !== null && Number.isFinite(otherCornerTimeMs) && otherCornerTimeMs > 0) {
@@ -114,7 +137,7 @@ function resolveCornerFightEvents(
     }
     const runEnd = i - 1;
     const count = runEnd - runStart + 1;
-    const prevMs = runStart === 0 ? 0 : (resolvedTimes[runStart - 1] ?? 0);
+    const prevMs = runStart === 0 ? startMs : (resolvedTimes[runStart - 1] ?? startMs);
     const nextAnchor = i < items.length ? anchors[i] : null;
     const nextMs = nextAnchor !== null && nextAnchor !== undefined ? nextAnchor : upperBoundMs;
     const gap = Math.max(0, nextMs - prevMs);
@@ -134,7 +157,7 @@ function resolveCornerFightEvents(
   const maxScheduled = scheduled.reduce((acc, item) => Math.max(acc, item.displayMs), 0);
   const endMs =
     cornerTimeMs !== null && Number.isFinite(cornerTimeMs)
-      ? Math.max(0, cornerTimeMs, maxScheduled)
+      ? Math.max(0, startMs + cornerTimeMs, maxScheduled)
       : maxScheduled;
 
   return {
@@ -196,11 +219,15 @@ export function buildReplayTimeline(
     phase: 'start',
   }));
 
+  const cornerStartA = computeCornerStartMs(cornerFightEvents.a, fight.corners.a.time_ms);
+  const cornerStartB = computeCornerStartMs(cornerFightEvents.b, fight.corners.b.time_ms);
+
   const cornerAResolved = resolveCornerFightEvents(
     cornerFightEvents.a,
     fight.corners.a.time_ms,
     fight.corners.b.time_ms,
     fight.limit_ms,
+    cornerStartA,
   );
 
   const cornerBResolved = resolveCornerFightEvents(
@@ -208,6 +235,7 @@ export function buildReplayTimeline(
     fight.corners.b.time_ms,
     fight.corners.a.time_ms,
     fight.limit_ms,
+    cornerStartB,
   );
 
   const maxFightEventMs = Math.max(
@@ -299,11 +327,20 @@ export function buildReplayTimeline(
   const maxAllMs = allScheduled.reduce((acc, item) => Math.max(acc, item.displayMs), 0);
   const durationMs = Math.max(decisionAtMs, maxAllMs);
 
+  const hasAnyRecordedTime =
+    fight.corners.a.time_ms !== null ||
+    fight.corners.b.time_ms !== null ||
+    sortedEvents.some((event) => event.type !== 'fight_start' && event.t_ms !== null);
+
   return {
     scheduled: allScheduled,
     actionEndMs,
     decisionAtMs,
     durationMs,
+    cornerStartMs: {
+      a: cornerStartA,
+      b: cornerStartB,
+    },
     cornerEndMs: {
       a: cornerAResolved.endMs,
       b: cornerBResolved.endMs,
@@ -313,6 +350,7 @@ export function buildReplayTimeline(
       b: timeNotice(cornerFightEvents.b),
     },
     hasDecisionEvent: decisionEvents.length > 0,
+    hasAnyRecordedTime,
   };
 }
 
@@ -357,7 +395,10 @@ export function isDecisionRevealed(
 export function getFightClockMs(
   timeline: ReplayTimeline,
   currentMs: number,
-): number {
+): number | null {
+  if (!timeline.hasAnyRecordedTime) {
+    return null;
+  }
   return Math.min(Math.max(0, currentMs), timeline.actionEndMs);
 }
 
@@ -366,8 +407,12 @@ export function getCornerClockMs(
   fight: Fight,
   corner: CornerId,
   currentMs: number,
-): number {
+): number | null {
   const recordedTime = fight.corners[corner].time_ms;
-  const cap = recordedTime !== null ? Math.max(0, recordedTime) : timeline.cornerEndMs[corner];
-  return Math.min(Math.max(0, currentMs), cap);
+  if (recordedTime === null) {
+    return null;
+  }
+  const startMs = timeline.cornerStartMs[corner];
+  const elapsed = Math.max(0, currentMs - startMs);
+  return Math.min(elapsed, Math.max(0, recordedTime));
 }

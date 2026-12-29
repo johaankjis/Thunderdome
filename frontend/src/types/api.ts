@@ -1,9 +1,39 @@
 export type BugType = 'python' | 'frontend' | 'data' | 'config' | 'other';
 export type FightKind = 'official' | 'experiment' | 'sample';
 export type FightStatus = 'pending' | 'running' | 'grading' | 'finished' | 'no_contest';
+export type FightStage = 'preparing' | 'fighting' | 'grading' | 'stopping' | null;
+export type LiveMode = 'off' | 'standin' | 'real';
 export type CornerId = 'a' | 'b';
 export type ModelSource = 'confirmed' | 'requested' | null;
 export type ScoreboardKind = 'official' | 'sample';
+
+export type NoContestCode =
+  | 'login'
+  | 'usage_limit'
+  | 'setup_failed'
+  | 'provider_failure'
+  | 'grading_failed'
+  | 'cleanup_failed'
+  | 'cancelled'
+  | 'timed_out'
+  | 'referee_restarted'
+  | 'unsafe_output'
+  | 'other'
+  | null;
+
+export type StandinScript =
+  | 'good'
+  | 'wrong'
+  | 'crash'
+  | 'slow'
+  | 'login'
+  | 'usage_limit'
+  | 'setup_failure';
+
+export interface StandinScripts {
+  a: StandinScript;
+  b: StandinScript;
+}
 
 export type FoulCode =
   | 'test_deleted'
@@ -31,7 +61,9 @@ export type DecisionReasonCode =
 export interface Health {
   status: 'ok';
   live_fights_enabled: boolean;
-  contract_version: 1;
+  contract_version: 2;
+  live_mode: LiveMode;
+  active_fight_id: string | null;
 }
 
 export interface ApiErrorBody {
@@ -46,6 +78,65 @@ export interface Bug {
   title: string;
   type: BugType;
   report: string | null;
+}
+
+export interface BugRef {
+  id: string;
+  title: string;
+  type: BugType;
+}
+
+export interface BugInput {
+  title: string;
+  type: BugType;
+  report: string;
+}
+
+export interface FighterInput {
+  tool: string;
+  tool_name: string;
+}
+
+export interface FightInput {
+  bug_id: string;
+  kind: FightKind;
+  limit_ms: number;
+  a: FighterInput;
+  b: FighterInput;
+  standin?: StandinScripts;
+}
+
+export interface OwnerOptions {
+  live_mode: LiveMode;
+  kind: 'experiment' | 'sample' | null;
+  bugs: BugRef[];
+  a: FighterInput | null;
+  b: FighterInput | null;
+  standin_scripts: StandinScript[];
+  limit_ms: {
+    min: number;
+    max: number;
+    default: number;
+  };
+  active_fight_id: string | null;
+}
+
+export type ExportStatus = 'queued' | 'uploading' | 'done' | 'failed';
+
+export interface Export {
+  fight_id: string;
+  status: ExportStatus;
+  attempts: number;
+  next_attempt_at: string | null;
+  last_error: string | null;
+  files_done: number;
+  files_total: number;
+  finished_at: string | null;
+}
+
+export interface ExportList {
+  connected: boolean;
+  exports: Export[];
 }
 
 export interface TestCount {
@@ -102,6 +193,7 @@ export interface Fight {
   id: string;
   kind: FightKind;
   status: FightStatus;
+  stage: FightStage;
   bug: Bug;
   limit_ms: number;
   created_at: string;
@@ -114,6 +206,7 @@ export interface Fight {
   };
   decision: Decision | null;
   no_contest_reason: string | null;
+  no_contest_code: NoContestCode;
 }
 
 export interface FightList {
