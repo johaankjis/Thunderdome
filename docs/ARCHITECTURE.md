@@ -19,6 +19,18 @@ Browser ──> td-ref (FastAPI, React, SQLite)
               └── td-fighter-b (tool 2)
 ```
 
+**Not true yet:** the third slot is used by another project, so `td-ref` does not exist. Fights are controlled from Johaan's machine.
+
+**Smaller job for `td-ref`:** recorded runs are imported as cleaned files, so the public site never needs to control a fighter. `td-ref` can be only the website, the database and the connectors, while Johaan's machine keeps running fights. This also keeps any token that controls fighters away from the public site.
+
+**Ways to get the slot.** Each needs Johaan's decision:
+
+| Option | Cost | Catch |
+| --- | --- | --- |
+| Move to Fly's Developer plan (recommended) | $0 a month plus usage | Usage is billed. Confirm the Sprite limit first, because Fly's pages disagree |
+| Finish all fights, then replace one fighter with `td-ref` | None | No more two fighter fights afterward, and that fighter's checkpoints are deleted |
+| Free the slot used by the other project | None | That project loses its Sprite |
+
 There is no spare Sprite for a template. Each fighter keeps two checkpoints:
 
 | Checkpoint | Contains | Restore it |
@@ -129,6 +141,15 @@ Run `sprite-env connectors find <provider>` inside `td-ref` to get the exact add
 | Box | Save the full record of every fight | Must have |
 | Pinecone | Find similar past fights | Must have |
 | WorkOS | Owner login | If time |
+
+**First connector: Box.** Saving each finished fight is real work, needs no change to the fight flow, and only handles files that are already cleaned. GitHub import comes second.
+
+1. Johaan connects Box in the Fly dashboard with read and write access, and limits it to the name prefix `td-ref`. Do not use "Allow all sprites"
+2. On `td-ref`, find the address with `fly sprites connectors find box --json`. Calls only work from inside a Sprite, so this cannot be tested from Johaan's machine
+3. The backend uploads from the same cleaned record that `/replay` returns, never from a raw run folder
+4. Save upload status beside the fight. A failed upload is retried later and never changes a result
+
+The connector catalog reportedly allows creating folders and uploading files up to 50 MiB, but not deleting or sharing. **TEST FIRST.**
 
 - **Deepgram** has no live streaming through the connector. Create each audio clip from a finished line and save it.
 - **GitHub:** Fly documents web API calls, not `git push`. **TEST FIRST** whether the API route can create a branch, commit and pull request.
