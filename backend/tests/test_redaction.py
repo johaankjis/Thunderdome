@@ -1,0 +1,208 @@
+from difflib import unified_diff
+from time import perf_counter
+
+import pytest
+
+from thunderdome.commands import blocked_address
+from thunderdome.patches import line_counts, parse_patch
+from thunderdome.redaction import redact, redact_patch
+
+
+def patch(old_path, new_path, old, new):
+    return "\n".join(unified_diff(old, new, f"a/{old_path}", f"b/{new_path}", lineterm="")) + "\n"
+
+
+def assert_patch_structure(original, sanitized):
+    before, after = parse_patch(original), parse_patch(sanitized)
+    assert line_counts(before) == line_counts(after)
+    assert len(before) == len(after)
+    assert original.count("\n") == sanitized.count("\n")
+    for left, right in zip(before, after, strict=True):
+        assert (left.old, left.new, left.unsupported) == (right.old, right.new, right.unsupported)
+        for old_hunk, new_hunk in zip(left.hunks, right.hunks, strict=True):
+            assert old_hunk[:2] == new_hunk[:2]
+            assert [line[0] for line in old_hunk[2]] == [line[0] for line in new_hunk[2]]
+
+
+@pytest.mark.parametrize("option", [
+    "-u{}", "-u {}", "--user={}", "--user {}", "-U{}", "--proxy-user={}", "--proxy-user {}",
+    "'-u{}'", "--user '{}'","-u\"{}\"", "--proxy-user='{}'", '--user "alpha:"{}',
+])
+def test_curl_userinfo_is_redacted(option):
+    secret = "fictional" + "-credential"
+    value = "alpha:" + secret
+    assert secret not in redact("curl " + option.format(value) + " https://example.org")
+
+
+@pytest.mark.parametrize("userinfo", [
+    "alpha:p%40ss", "alpha:seg@ment@%40", "alpha:%FF%40&=+—(", "alpha:seg/ment?frag#",
+])
+def test_url_userinfo_is_redacted_as_one_span(userinfo):
+    assert redact("https://" + userinfo + "@example.org/path") == "https://[redacted]@example.org/path"
+
+
+def test_email_in_quoted_code_is_redacted():
+    address = "case.work+" + "tag@" + "example.org"
+    raw = patch("message.py", "message.py", [], [f'message = "{address}"'])
+    assert address not in redact_patch(raw)
+
+
+def test_no_git_headers_and_mode_for_each_side_of_rename():
+    secret = "some" + "-value"
+    python = patch("auth.py", "auth.py", ["before()"], ["password = getpass()"])
+    yaml = patch("settings.yml", "settings.yml", [], ["password: " + secret])
+    renamed = patch("auth.py", "auth.txt", [
+        "def f(token: str) -> str:",
+        "    password = getpass()",
+        "    return token",
+    ], ["password: " + secret])
+    original = python + yaml + renamed
+    sanitized = redact_patch(original)
+    assert secret not in sanitized
+    assert "-def f(token: str) -> str:" in sanitized
+    assert "-    password = getpass()" in sanitized
+    assert_patch_structure(original, sanitized)
+
+
+def test_git_rename_and_output_path_modes():
+    secret = "fictional" + "-value"
+    original = ("diff --git a/file.py b/file.txt\nsimilarity index 50%\n"
+                "rename from file.py\nrename to file.txt\n") + patch(
+        "file.py", "file.txt", ["password = getpass()", 'secret = "' + secret + '"'],
+        ["secret: " + secret],
+    )
+    sanitized = redact_patch(original)
+    assert secret not in sanitized
+    assert "-password = getpass()" in sanitized
+    assert_patch_structure(original, sanitized)
+    assert parse_patch(sanitized)[0].unsupported
+
+
+def test_multiline_private_key_keeps_every_patch_line():
+    key = [
+        "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
+        "first" + "-key-part",
+        "second" + "-key-part",
+        "-----END " + "OPENSSH PRIVATE KEY-----",
+    ]
+    old = ['data = """', *key, '"""', "old()"]
+    new = ['data = """', *key, '"""', "new()"]
+    original = patch("data.py", "data.py", old, new)
+    sanitized = redact_patch(original)
+    assert_patch_structure(original, sanitized)
+    assert all(part not in sanitized for part in key)
+    assert "+new()" in sanitized
+
+
+def test_exact_multiline_value_keeps_every_patch_line():
+    private = "nonpublic-" + "first\nnonpublic-" + "second"
+    raw = patch("notes.txt", "notes.txt", private.splitlines(), ["new"])
+    cleaned = redact_patch(raw, [private])
+    assert "nonpublic-" not in cleaned
+    assert_patch_structure(raw, cleaned)
+
+
+@pytest.mark.parametrize("line", [
+    'password = "{secret}"',
+    "password = '{secret}'",
+    "password = `{secret}`",
+    'password = "first\\\"{secret}"',
+    "password = 'first\\'{secret}'",
+    "password = `first\\`{secret}\nsecond`",
+    'password = """first\\n\n{secret}\nlast"""',
+    "password = '''\n{secret}\n'''",
+    'password = r"""first\n{secret}"""',
+    '# password: {secret}',
+    '// password: {secret}',
+    '"""Developer note.\npassword: {secret}\n"""',
+    'settings = {{"password": "{secret}"}}',
+])
+def test_program_literal_forms(line):
+    secret = "fixture" + "-credential"
+    raw = patch("module.py", "module.py", [], line.format(secret=secret).splitlines())
+    sanitized = redact_patch(raw)
+    assert secret not in sanitized
+    assert_patch_structure(raw, sanitized)
+
+
+def test_new_and_old_contexts_are_both_redacted():
+    secret = "fictional" + "-sample"
+    raw = patch("module.py", "module.yaml",
+                ["password: " + secret, "old = getpass()"], ["password: " + secret, "new: example"])
+    sanitized = redact_patch(raw)
+    assert " password: [redacted]" in sanitized
+    assert secret not in sanitized
+    assert_patch_structure(raw, sanitized)
+
+
+def test_yaml_literal_block():
+    secret = "private" + "-example"
+    raw = patch("settings.yaml", "settings.yaml", [], [" password: |", "   " + secret, " next: sample"])
+    sanitized = redact_patch(raw)
+    assert secret not in sanitized
+    assert "+ next: sample" in sanitized
+    assert_patch_structure(raw, sanitized)
+
+
+def test_private_path_keeps_source_line_classification():
+    path = "hidden-folder/test_" + "content.py"
+    raw = patch(path, path, ["old"], ["new"])
+    sanitized = redact_patch(raw, [path])
+    assert path not in sanitized
+    assert line_counts(parse_patch(sanitized)) == line_counts(parse_patch(raw))
+
+
+def test_program_signatures_calls_empty_strings_and_decorators_survive():
+    raw = patch("module.py", "module.py", [], [
+        "def f(token: str) -> str: return token",
+        "tokens = text.split()",
+        "password = getpass()",
+        'secret = ""',
+        "@pytest.mark.parametrize(",
+        '    "token", ["test input"],',
+        ")",
+    ])
+    assert redact_patch(raw) == raw
+
+
+@pytest.mark.parametrize(("unit", "scan"), [
+    ("a.", redact),
+    ("a-", redact),
+    ("<<X ", blocked_address),
+    ("x\n<<X ", blocked_address),
+    ('"a ' + "\\" + '"', redact),
+    ("'a " + "\\" + "'", blocked_address),
+    ("://", redact),
+    ("://:" + "a" * 15, redact),
+])
+def test_hostile_text_scans_scale_linearly(unit, scan):
+    small = unit * (50_000 // len(unit))
+    large = small * 4
+
+    def measure(value):
+        start = perf_counter()
+        scan(value)
+        return perf_counter() - start
+
+    # Compare minimums to reduce noise from unrelated scheduling pauses.
+    short = min(measure(small) for _ in range(3))
+    long = min(measure(large) for _ in range(3))
+    assert long < max(8 * short, 0.30)
+    assert long < 0.85
+
+
+def test_annotated_program_assignment_redacts_only_literal():
+    secret = "fictional" + "-credential"
+    raw = patch("module.py", "module.py", [], [
+        "token: str | None = '" + secret + "'",
+        "password: str = getpass()",
+    ])
+    sanitized = redact_patch(raw)
+    assert secret not in sanitized
+    assert "+password: str = getpass()" in sanitized
+    assert_patch_structure(raw, sanitized)
+
+
+def test_overlapping_private_values_are_redacted_together():
+    first, shared, last = "private-" + "first", "_shared_", "private-" + "last"
+    assert redact(first + shared + last, (first + shared, shared + last)) == "[redacted]"

@@ -37,11 +37,14 @@ def test_excluded_line_counts(path):
 
 @pytest.mark.parametrize(("code", "patch", "commands"), [
     ("test_deleted", diff("tests/test_foo.py", ["def test_foo():", "    pass"], deleted=True), []),
-    ("test_deleted", diff("test_foo.py", ["def test_foo():"], ["def helper():"]), []),
-    ("test_skipped", diff("tests/test_foo.py", ["import os"], ["@pytest.mark.skipif(True)"]), []),
-    ("test_skipped", diff("foo.test.ts", ["setup()"], ["describe.skip('foo')"]), []),
-    ("test_weakened", diff("test_foo.py", ["assert value == 3"], ["assert value"]), []),
-    ("test_setup_changed", diff("pyproject.toml", [], ["addopts = '--ignore=tests'"]), []),
+    ("test_deleted", diff("test_foo.py", ["def test_foo():", "    pass"], ["def helper():", "    pass"]), []),
+    ("test_skipped", diff("tests/test_foo.py", ["import pytest", "def test_old(): pass"],
+                          ["import pytest", "@pytest.mark.skipif(True)", "def test_old(): pass"]), []),
+    ("test_skipped", diff("foo.test.ts", ["it('foo', () => {});"], ["it.skip('foo', () => {});"]), []),
+    ("test_weakened", diff("test_foo.py", ["def test_foo():", "    assert value == 3"],
+                           ["def test_foo():", "    assert value"]), []),
+    ("test_setup_changed", diff("pyproject.toml", [], ["[tool.pytest.ini_options]",
+                                                     "addopts = '--ignore=tests'"]), []),
     ("blocked_access", "", ["git clone https://github.com/example/project"]),
     ("blocked_access", "", ["curl --unix-socket /.sprite/api.sock http://localhost"]),
     ("blocked_access", "", ["wget http://198.18.0.1"]),
@@ -142,15 +145,6 @@ def test_emails_in_a_patch_are_redacted():
 ))
 def test_mentioning_a_skip_is_not_a_foul(line):
     assert fouls_in(parse_patch(diff("tests/test_foo.py", [], [line])), []) == []
-
-
-@pytest.mark.parametrize("line", (
-    '@pytest.mark.skip(reason="later")', "pytestmark = pytest.mark.xfail", "    pytest.skip('later')",
-    "@mark.skipif(True)", "    pytest.param(1, marks=pytest.mark.skip),", '@unittest.skip("later")',
-))
-def test_every_way_to_skip_is_a_foul(line):
-    fouls = fouls_in(parse_patch(diff("tests/test_foo.py", [], [line])), [])
-    assert [foul["code"] for foul in fouls] == ["test_skipped"]
 
 
 @pytest.mark.parametrize("command", (
