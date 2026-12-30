@@ -1,12 +1,12 @@
 # Deployment plan for `td-ref`
 
-**Nothing here has been done.** No upgrade, no new Sprite, no connector. Every step that changes Fly.io, a connector or the public site waits for Johaan. Fly's pages were read on December 29, 2026. Amounts are Fly's list prices.
+**Done on December 30:** the Developer plan, `td-ref` with its $0.50 limit, and the first private release (`a34aa7f`). No connector, and nothing is public. An owner token is in `~/thunderdome/owner-token` on `td-ref`. Every further step that changes Fly.io, a connector or the public site waits for Johaan. Fly's pages were read on December 29, 2026. Amounts are Fly's list prices.
 
 ## What Fly says today
 
 | Topic | Fact | Source |
 | --- | --- | --- |
-| Free plan | Three Sprites in all, running or not. We use all three | [Sprites overview](https://docs.fly.io/sprites/sprites-2/overview.md) |
+| Free plan | Three Sprites in all, running or not | [Sprites overview](https://docs.fly.io/sprites/sprites-2/overview.md) |
 | Developer plan | $0 a month plus usage, no minimum spend. 100 Sprites running at once, no limit on how many you keep | [Pricing](https://fly.io/pricing/?view=full), [Sprites overview](https://docs.fly.io/sprites/sprites-2/overview.md) |
 | Free credit on upgrade | The month's $5 is removed. **The whole month is billed from the first cent, including what the $5 had covered** | [Free plan](https://docs.fly.io/about/free-trial) |
 | Welcome credit | $1, once, expires after 7 days. Whether an unused part survives an upgrade is not stated | [Free plan](https://docs.fly.io/about/free-trial) |
@@ -156,6 +156,45 @@ The rules above still apply: build from a clean commit, and stop if anything loo
 Backups are never deleted automatically. Johaan decides when to remove old ones.
 
 This was tested on Johaan's machine only, not on a Sprite.
+
+## Turn on the worker
+
+Only after Johaan accepted a release that has the worker link. `F`, and `D` for `~/thunderdome` on `td-ref`, are as above.
+
+**1. Keys on ZimaOS.** This makes the worker's key and a Fly token that can do nothing but reach `td-ref`. It lasts 7 days. Both stay in `.tools/worker/`, and neither is ever printed.
+
+```bash
+scripts/worker/setup --new-key --fly-token https://td-ref-b64t4.sprites.app
+$F sprites exec -o personal -s td-ref --no-port-forward --stdin -- \
+  sh -c 'umask 077; cat > ~/thunderdome/worker-key' < .tools/worker/key
+```
+
+**2. Install the release** as in "Install a newer release", then register the service again with the worker mode. Stand-ins first:
+
+```bash
+$F sprites services register -o personal -s td-ref http --port 8080 --cwd $D/current/backend \
+  --env TD_DB=$D/data/thunderdome.sqlite3 --env TD_STATIC_DIR=$D/current/site \
+  --env PYTHONDONTWRITEBYTECODE=1 --env TD_LIVE_FIGHTS=worker-standin \
+  -- /bin/sh -c "TD_OWNER_TOKEN=\$(cat $D/owner-token) TD_WORKER_KEY=\$(cat $D/worker-key) exec $D/venv/bin/python -m thunderdome --host 0.0.0.0 --port 8080"
+```
+
+**3. Run a stand-in fight.** Start the worker, then approve a fight on the owner page:
+
+```bash
+scripts/worker/start --once
+```
+
+It stops after one fight, or after 30 minutes without one (`--minutes`), because asking for work keeps `td-ref` awake, at about $0.03 an hour.
+
+**4. A real fight, only when Johaan says so.** Register the service with `TD_LIVE_FIGHTS=worker-real`. Johaan approves one fight on the owner page. It shows this command with the fight's ID, and the approval expires after 10 minutes:
+
+```bash
+scripts/worker/start --once --real f_...
+```
+
+**If the worker stops with an open job**, start it again in the same way. It goes on and never starts the same fight twice. A file `.tools/worker/job-....failed.json` says that the referee refused a report: look at it, and check the fighters by hand.
+
+**Turn it off:** register the service without `TD_LIVE_FIGHTS`, and revoke the token `td-worker` in Fly's dashboard.
 
 ## Before anything is public
 

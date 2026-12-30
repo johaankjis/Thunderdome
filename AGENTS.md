@@ -7,6 +7,7 @@ Rules for every AI agent that works in this repository. Read this file first, ev
 | `docs/PRODUCT.md` | You need to know what Thunderdome is, who it is for, or what is in scope |
 | `docs/ARCHITECTURE.md` | You touch Sprites, connectors, the API, storage or the UI |
 | `docs/API.md` | You touch the backend, the frontend or `contracts/` |
+| `docs/WORKER.md` | You touch the link between `td-ref` and the ZimaOS worker |
 | `docs/FIGHT_RULES.md` | You touch matchmaking, grading, scoring, cheating checks or the announcer |
 | `docs/DEPLOYMENT.md` | You touch the public site, Fly billing, `td-ref` or connectors |
 | `docs/PLAN.md` | You are picking the next task, or preparing the demo and submission |

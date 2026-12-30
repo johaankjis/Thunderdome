@@ -4,36 +4,24 @@ Facts about Fly.io here were checked on December 28, 2026. Items marked **TEST F
 
 ## The three Sprites
 
-Fly's Free plan allows three Sprites in total, running or not. We use all three.
+The organization is on Fly's Developer plan since December 30. We use three Sprites of our own.
 
 | Sprite | Job | Connectors | Outbound network |
 | --- | --- | --- | --- |
-| `td-ref` | Referee: API, website, database, scoring | Yes | Connector gateway and Fly API |
+| `td-ref` | Referee: API, website, database, job queue, scoring, rulings, replays | Yes, none connected yet | Connector gateway |
 | `td-fighter-a` | Runs one coding tool, then grades its fix | **None** | Only what that tool needs to reach its model |
 | `td-fighter-b` | Same as above | **None** | Same as above |
 
 ```
-Browser ──> td-ref (FastAPI, React, SQLite)
-              ├── connector gateway ──> GitHub, Deepgram, others
-              ├── td-fighter-a (tool 1)
-              └── td-fighter-b (tool 2)
+Browser ──> td-ref (FastAPI, React, SQLite) ──> connector gateway ──> Box, others
+              ^
+              | outgoing HTTPS only: collect a job, report progress, upload evidence
+            ZimaOS worker ──> run-fight.sh ──> td-fighter-a, td-fighter-b
 ```
 
-**Not true yet:** the third slot is used by another project, so `td-ref` does not exist. Fights are controlled from Johaan's machine.
+**`td-ref` decides, ZimaOS does.** `td-ref` owns the approvals, the fight lifecycle, scoring, rulings, records and replays, and starts no program. ZimaOS holds every key that controls a fighter, collects one approved job at a time and sends back raw evidence. `td-ref` never gets a fighter key or an AI login. The full rules are in [WORKER.md](WORKER.md).
 
-**Smaller job for `td-ref`:** recorded runs are imported as cleaned files, so the public site never needs to control a fighter. `td-ref` can be only the website, the database and the connectors, while Johaan's machine keeps running fights. This also keeps any token that controls fighters away from the public site.
-
-**Ways to get the slot.** Each needs Johaan's decision:
-
-| Option | Cost | Catch |
-| --- | --- | --- |
-| Move to Fly's Developer plan (recommended) | $0 a month plus usage | Usage is billed. Confirm the Sprite limit first, because Fly's pages disagree |
-| Finish all fights, then replace one fighter with `td-ref` | None | No more two fighter fights afterward, and that fighter's checkpoints are deleted |
-| Free the slot used by the other project | None | That project loses its Sprite |
-
-Prices, limits, risks and the order of steps are in `docs/DEPLOYMENT.md`.
-
-**Where live fights run.** The same server program runs in two places. On Johaan's machine it can start fights, because the Fly login is there. On `td-ref` live fights are off, and it only shows cleaned replays. The server starts the controller script as a separate process and shares only a run folder with it. The rules for that are in `docs/API.md`.
+The same server can also run on Johaan's machine and start a controller itself. That is for development. The rules for that are in `docs/API.md`.
 
 There is no spare Sprite for a template. Each fighter keeps two checkpoints:
 
@@ -177,6 +165,7 @@ SQLite, in one database that stays when a new release is installed. On `td-ref` 
 | `export_holds` | Fights that stop all exports until Johaan has checked them |
 | `fight_patches` | The SHA-256 of each patch that was graded. It cannot be changed |
 | `rulings` | Every ruling: when, on what, about which patch. They cannot be changed |
+| `jobs` | Every approval of a fight for the worker: its fixed content, state and file report. They cannot be deleted |
 | `calls` | Announcer line, the event it describes, audio file |
 
 Calculate records from finished fights. Never store a win count that could drift from the fights behind it.
@@ -186,7 +175,7 @@ Calculate records from finished fights. Never store a win count that could drift
 | | Private evidence | Public record |
 | --- | --- | --- |
 | **What** | Raw logs, messages, commands, error output, original patches, reports | Listed fields per event, exact patches that passed the check, grades, scores |
-| **Where** | The run folder on Johaan's machine | SQLite, the website, Box |
+| **Where** | The run folder: on `td-ref` in `data/runs/`, and on ZimaOS | SQLite, the website, Box |
 | **Used for** | Grading, fouls, manual review | Everything that visitors see |
 
 - `publication.py` is the only place that decides what is public, and `storage.py` refuses an event in any other form
@@ -244,7 +233,8 @@ scripts/          project-only tool setup, and the 0B.3 experiment
 | A login expires | No contest. Tell Johaan which tool |
 | Usage limit reached | No contest. Never count it as a loss |
 | Restore fails | Stop the fight. Never start from a dirty Sprite |
-| Referee restarts mid fight | Mark the fight as no contest, then clean both fighters |
+| Referee restarts mid fight | A worker's fight goes on from what is on disk. A local fight becomes a no contest |
+| ZimaOS loses its connection | The fight goes on, and the worker sends the rest later. After 10 minutes of silence the referee gives up |
 | Deepgram is down | Show captions without audio |
 
 ## Decisions
@@ -261,4 +251,6 @@ scripts/          project-only tool setup, and the 0B.3 experiment
 | Dec 29 | Freeze the API contract before building both sides | Two workers build at the same time |
 | Dec 29 | Fights are started from Johaan's machine, never from the public site | The public site holds no way to control a fighter |
 | Dec 29 | Both tools run the visible tests through one shared runner | Codex could run tests and Claude could not, which was unfair |
+| Dec 30 | `td-ref` is the referee and ZimaOS only a worker that calls out | No key that controls a fighter ever leaves ZimaOS, and nothing listens there |
+| Dec 30 | A real fight needs an approval on `td-ref` and its ID on ZimaOS | Someone who breaks into `td-ref` still cannot spend an AI subscription |
 | Dec 29 | Label every fight `official`, `experiment` or `sample` | Setup tests and made up data must never look like real results |

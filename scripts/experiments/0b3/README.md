@@ -43,8 +43,8 @@ Both tools are installed on both Sprites, with automatic updates off for Claude 
 
 | Name | Contains |
 | --- | --- |
-| `grade-m11` | **Not made yet.** Tools, pytest, the shared test runner and the buggy fixture. No login, hidden tests or reference fix |
-| `fight-m11` | **Not made yet.** The same, plus one tool's login. Private: never fork or share them, and delete them when the experiments end |
+| `grade-m11` | Made December 30. Tools, pytest, the shared test runner and the buggy fixture. No login, hidden tests or reference fix |
+| `fight-m11` | Made December 30. The same, plus one tool's login. Private: never fork or share them, and delete them when the experiments end |
 | `grade-0b3-v2`, `fight-0b3-v2` on A, `fight-0b3` on B | The versions before the shared test runner |
 | `fight-0b3` on A | Holds a rejected Claude login. Never use it |
 
