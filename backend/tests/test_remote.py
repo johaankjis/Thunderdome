@@ -539,9 +539,10 @@ def test_unsafe_output_never_hides_a_failed_cleanup(worker_env, contract, cleane
         assert fight_id in client.get("/api/owner/exports", headers=OWNER_AUTH).json()["held_by"]
 
 
+@pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize("off", [False, True])
-def test_restart_mismatch_or_nonworker_mode_ends_job(worker_env, contract, monkeypatch, off):
-    root, _ = worker_env
+def test_restart_mismatch_or_nonworker_mode_ends_job(worker_env, contract, monkeypatch, off, late):
+    root, clock = worker_env
     with server() as client:
         url, _ = queue(client, contract)
         runner = worker(client)
@@ -549,6 +550,11 @@ def test_restart_mismatch_or_nonworker_mode_ends_job(worker_env, contract, monke
         runner.send(live_files(recording()))
         prefix = published(client, url)
         job = runner.job
+        if late:
+            for _ in range(3):
+                clock[0] += 350
+                action = runner.heartbeat().json()["action"]
+            assert action == "stop"
     if off:
         monkeypatch.delenv("TD_LIVE_FIGHTS")
     else:
@@ -556,7 +562,7 @@ def test_restart_mismatch_or_nonworker_mode_ends_job(worker_env, contract, monke
     with server() as client:
         data = replay(client, url, contract)
         assert data["events"][:-1] == prefix
-        assert data["fight"]["no_contest_code"] == "cleanup_failed"
+        assert data["fight"]["no_contest_code"] == ("timed_out" if late else "cleanup_failed")
         if not off:
             fail(Worker(client, job).heartbeat(), 410, "job_over")
 

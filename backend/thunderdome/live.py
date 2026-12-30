@@ -365,7 +365,9 @@ class LiveController:
         if job := self.database.open_job(db):
             row = self.database.require_fight(db, job["fight_id"])
             report = json.loads(job["report"]) if job["report"] else {}
-            if job["state"] != "queued" and not report.get("cleaned"):
+            if row["stop_code"] == "timed_out":
+                code = "timed_out"
+            elif job["state"] != "queued" and not report.get("cleaned"):
                 code = "cleanup_failed"
             else:
                 code = "unsafe_output" if row["stop_code"] == "unsafe_output" else "referee_restarted"

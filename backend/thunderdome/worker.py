@@ -798,6 +798,7 @@ class Worker:
         for member in members:
             signal_process(*member, signal.SIGKILL)
         self.state["forced"] = True
+        self.save()  # A worker that is started again must not call this clean.
 
     def make_report(self):
         self.leftovers()

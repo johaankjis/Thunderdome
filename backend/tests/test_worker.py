@@ -546,3 +546,21 @@ time.sleep(5)
     client = rig.make()
     spin(client, lambda: client.finished)
     assert client.failed and not any(b"unfinished" in data for _, data in rig.payloads)
+
+
+def test_killed_leftovers_are_remembered_after_a_refused_key(rig):
+    controller(rig, '''
+import subprocess
+subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(60)"], start_new_session=True)
+(run / "cleaned").touch()
+(run / "ready").touch()
+time.sleep(0.5)
+''')
+    client = rig.make()
+    spin(client, lambda: (rig.root / ".tools/experiment-0b3/standin-runs/unit-test/ready").exists())
+    rig.general_status = 401
+    assert client.run(1, True) == 1
+    rig.general_status = None
+    again = rig.make()
+    spin(again, lambda: again.finished)
+    assert rig.report["cleaned"] is False

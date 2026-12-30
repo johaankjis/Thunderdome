@@ -569,7 +569,8 @@ class RemoteController(LiveController):
                 self.unsafe(db, run.fight_id)
             if mismatch:
                 self.end(db, run.fight_id, self.finish_code(
-                    run, "unsafe_output" if stopped_unsafe or run.unsafe else "referee_restarted"))
+                    run, "unsafe_output" if stopped_unsafe or run.unsafe
+                    else "timed_out" if row["stop_code"] == "timed_out" else "referee_restarted"))
                 self.run = None
             else:
                 self.advance(db, run, exit_code, code)
