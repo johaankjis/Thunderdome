@@ -1,6 +1,6 @@
 from itertools import count
 
-from .grades import inventory
+from .materials import hidden_tests
 from .live_results import unsafe_reason
 from .log_events import ToolLog, integer, json_object, merge_corners, object_value
 from .publication import MAX_LOG, OVERLAP, has_credential
@@ -64,7 +64,7 @@ class LiveEvents:
         self.parsers = {key: ToolLog(key) for key in self.tails}
         self.steps = {key: [] for key in self.tails}
         self.published = dict.fromkeys(self.tails, 0)
-        self.private = private_test_names(inventory(EXPERIMENT / "hidden"))
+        self.private = private_test_names(hidden_tests())
         self.opening_ms = None
         self.starts = {}
 

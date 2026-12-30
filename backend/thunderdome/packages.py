@@ -3,14 +3,12 @@ import json
 import logging
 import re
 from hashlib import sha256
-from pathlib import Path
 
-from .grades import inventory
+from .materials import EXPERIMENT, hidden_tests
 from .publication import private_text, public_data, safe_to_publish
 
 LOG = logging.getLogger(__name__)
 FILES = ("bug.md", "patch-a.diff", "patch-b.diff", "grades.json", "events.jsonl", "decision.json", "manifest.json")
-HIDDEN_DIRECTORY = Path(__file__).resolve().parents[2] / "scripts/experiments/0b3/hidden"
 HIDDEN_PATH = re.compile(r"(?i)(?:\btest_hidden_\w+|\bhidden[/\\]test_[\w.]+)")
 
 
@@ -24,7 +22,7 @@ def json_bytes(value):
 
 def package(fight, events):
     """The export of one finished fight. Refuses unless every part is public and holds no hidden test name."""
-    hidden = inventory(HIDDEN_DIRECTORY)
+    hidden = hidden_tests(EXPERIMENT)
     if not hidden:
         raise NotApproved("The hidden tests are not on this machine, so nothing can be checked against them")
     if fight["status"] != "finished" or fight["kind"] == "sample":

@@ -1,7 +1,8 @@
 #!/bin/bash
 # make-release.sh RUN_FOLDER...: build what td-ref gets, in .tools/release. Touches no network and no Sprite.
 # It holds the server code, the built site and records.sqlite3, made only from the recorded fights you name plus the
-# sample fights. No tests, hidden tests, controller, logins, tokens or raw run folders. The server never uses
+# sample fights, and what the referee needs to score: the bug, its project and the names of the hidden tests.
+# No source of a hidden test, controller, logins, tokens or raw run folders. The server never uses
 # records.sqlite3 itself: python -m thunderdome.upgrade adds its fights to the lasting database outside the release.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -10,7 +11,9 @@ runs=(); for run in "$@"; do runs+=("$(realpath "$run")"); done
 [ -z "$(git status --porcelain)" ] || { echo "Commit first, so that the release matches one commit." >&2; exit 1; }
 (cd frontend && ../scripts/dev/npm run build >/dev/null)
 rm -rf "$out"; mkdir -p "$out/backend"
-git archive HEAD backend/thunderdome backend/requirements.txt | tar -x -C "$out"
+e=scripts/experiments/0b3
+git archive HEAD backend/thunderdome backend/requirements.txt $e/BUG.md $e/fixture | tar -x -C "$out"
+(cd backend && "$python" -m thunderdome.materials) > "$out/$e/hidden.json"  # Names and counts, never the source.
 cp -r frontend/dist "$out/site"
 git rev-parse HEAD > "$out/COMMIT"
 export TD_DB="$out/records.sqlite3"

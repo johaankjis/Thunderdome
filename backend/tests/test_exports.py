@@ -461,7 +461,7 @@ def test_a_leak_is_never_approved(database, box, clock, leak, place):
 def test_nothing_is_approved_or_exported_without_the_hidden_tests(database, box, clock, monkeypatch, tmp_path):
     """td-ref does not have them, so only a fight that was approved before it got there can be exported."""
     fight(database, "f_before")
-    monkeypatch.setattr(packages, "HIDDEN_DIRECTORY", tmp_path / "absent")
+    monkeypatch.setattr(packages, "EXPERIMENT", tmp_path / "absent")
     fight_id = fight(database, "f_after", approve=False, day=2)
     with database.transaction(write=True) as db:
         assert not packages.approve(database, db, fight_id)

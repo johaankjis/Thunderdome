@@ -10,6 +10,7 @@ from .log_events import (
 )
 from .live_results import BUG_ID, REASONS, no_contest_code, unsafe_reason
 from .inspection import inspect
+from .materials import hidden_tests
 from .patches import applies_to_fixture, line_counts, parse_patch
 from .publication import MAX_ARTIFACT, MAX_LOG, private_text, public_patch, safe_to_publish, scan
 from .scoring import SCORING_VERSION, decide
@@ -171,7 +172,7 @@ class RecordedRun:
         kind = "sample" if mode == "standin" else "official" if self.official else "experiment"
 
         visible = inventory(EXPERIMENT / "fixture" / "tests")
-        hidden = inventory(EXPERIMENT / "hidden")
+        hidden = hidden_tests()
         logs = {}
         private = private_test_names(hidden)
         if live is None:
