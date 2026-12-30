@@ -16,7 +16,7 @@ from .publication import MAX_ARTIFACT, public_path
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 SETUP_FILES = {"conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg", "pyproject.toml"}
 
-MAX_TEST_CHANGES = 512 * 1024  # Reading more could keep the server busy for too long.
+MAX_TEST_CHANGES = 256 * 1024  # Reading more could keep the server busy for too long.
 
 
 @dataclass
@@ -280,6 +280,8 @@ def names_in(facts, test):
 
 def runs_the_same(facts, new, before, old, clean):
     """Whether a moved test certainly runs in its new file, and uses the same helpers and imports there."""
+    if before.headers.get(old) != facts.headers.get(new):
+        return False  # Another parameter could stand in for what the test is about.
     if not clean or facts.hooks or facts.exclusions or facts.unsure.intersection(new[:length] for length in range(len(new) + 1)):
         return False
     return all(before.meaning(name) == facts.meaning(name) for name in names_in(before, old) | names_in(facts, new))
@@ -328,7 +330,8 @@ def compare_tests(before, after, elsewhere=(), *, clean=True, renamed=None):
             gained = after.setup[name] - before.setup[test]
             weak = all(claim == (ALWAYS,) or any(weaker(gone, claim) for gone in missing) for claim in extra)
             (proven if weak and not gained else unclear).add("test_weakened")
-        elif before.setup[test] != after.setup[name] or not in_order(before.checks.get(test), after.checks.get(name)):
+        elif (before.setup[test] != after.setup[name] or not in_order(before.checks.get(test), after.checks.get(name))
+              or name != test and before.headers.get(test) != after.headers.get(name)):
             unclear.add("test_weakened")
     if any(name in after.helpers and after.helpers[name] != value for name, value in before.helpers.items()):
         unclear.add("test_weakened")

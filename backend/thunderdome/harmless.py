@@ -1,6 +1,9 @@
 """Recognize changes to Python test files that certainly leave the original tests alone.
 
 Everything here is a list of what is known to be fine. Anything else, known or not, is for a person to judge.
+
+Two moments matter. While pytest loads the files, new code could still change which tests there are, so only plain data is
+allowed then. Inside a test or helper more is allowed, but nothing that can reach pytest, other files' tests or the system.
 """
 
 import ast
@@ -12,22 +15,59 @@ from collections import Counter
 from functools import cached_property
 from pathlib import PurePosixPath
 
+MAX_DEPTH = 5  # Classes in classes. Nobody writes more, and it takes long to read.
 DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-# Modules that cannot reach other tests. Everything the project itself or its original tests use is fine as well.
-MODULES = frozenset("""__future__ base64 collections csv dataclasses datetime decimal enum fractions functools hashlib io itertools
-    json math numbers pathlib random re statistics string tempfile textwrap time typing uuid zoneinfo""".split())
-PYTEST = frozenset({"approx", "deprecated_call", "fail", "fixture", "importorskip", "mark", "param", "raises", "skip", "warns", "xfail"})
-UNITTEST = frozenset({"TestCase", "expectedFailure", "skip", "skipIf", "skipUnless"})
-NAMES = frozenset("""breakpoint compile delattr eval exec exit getattr globals locals quit request setattr vars""".split())
-ATTRIBUTES = frozenset("""MonkeyPatch call_soon exit main modules monkeypatch patch register setattr delattr setitem delitem
-    f_globals f_locals f_builtins gi_frame tb_frame reload settrace setprofile get_type_hints evaluate_forward_ref ForwardRef""".split())
+# The parts of modules that cannot reach other tests. No other part and no other standard module is known to be fine.
+MODULES = {module: frozenset(names.split()) for module, names in {
+    "__future__": "annotations",
+    "base64": "b64decode b64encode urlsafe_b64decode urlsafe_b64encode",
+    "collections": "ChainMap Counter OrderedDict defaultdict deque namedtuple",
+    "csv": "DictReader DictWriter reader writer",
+    "dataclasses": "FrozenInstanceError asdict astuple dataclass field replace",
+    "datetime": "UTC date datetime time timedelta timezone",
+    "decimal": "Decimal InvalidOperation ROUND_CEILING ROUND_DOWN ROUND_FLOOR ROUND_HALF_EVEN ROUND_HALF_UP ROUND_UP",
+    "fractions": "Fraction",
+    "functools": "partial reduce",
+    "hashlib": "md5 sha1 sha256 sha512",
+    "io": "BytesIO StringIO",
+    "itertools": """accumulate chain combinations combinations_with_replacement count cycle dropwhile groupby islice pairwise
+        permutations product repeat starmap takewhile zip_longest""",
+    "json": "JSONDecodeError dumps loads",
+    "math": """ceil comb copysign cos dist e exp fabs factorial floor fmod fsum gcd hypot inf isclose isfinite isinf isnan isqrt lcm
+        log log10 log2 nan perm pi pow prod radians sin sqrt tan trunc""",
+    "numbers": "Integral Number Rational Real",
+    "pathlib": "Path PurePath PurePosixPath",
+    "random": "Random choice randint random randrange sample seed shuffle uniform",
+    "re": "IGNORECASE MULTILINE compile escape findall finditer fullmatch match search split sub",
+    "statistics": "mean median mode pstdev stdev variance",
+    "string": "ascii_letters ascii_lowercase ascii_uppercase digits printable punctuation whitespace",
+    "tempfile": "TemporaryDirectory",
+    "textwrap": "dedent indent",
+    "time": "monotonic perf_counter time",
+    "typing": "Any Callable Iterable Iterator NamedTuple Optional Sequence Union",
+    "unittest": "TestCase expectedFailure skip skipIf skipUnless",
+    "uuid": "UUID uuid4",
+    "zoneinfo": "ZoneInfo",
+    "pytest": "approx deprecated_call fail fixture importorskip mark param raises skip warns xfail",
+}.items()}
+BUILTINS = frozenset("""Ellipsis False None NotImplemented True abs all any ascii bin bool bytearray bytes callable chr complex dict
+    divmod enumerate filter float format frozenset hash hex int isinstance issubclass iter len list map max min next object oct ord
+    pow print range repr reversed round set slice sorted staticmethod classmethod str sum super tuple type zip""".split())
+# What may be called while the files are loaded. None of these runs a function that it is given.
+PLAIN = frozenset("""abs bool bytes chr dict divmod float frozenset int len list max min ord range repr round set sorted str sum tuple
+    zip enumerate""".split())
+CONSTRUCTORS = frozenset({"collections", "dataclasses", "datetime", "decimal", "fractions", "math", "pathlib", "pytest", "re", "uuid", "zoneinfo"})
+# These lead from an ordinary object to pytest, to a frame or to code, or change an object from outside.
+ATTRIBUTES = frozenset("""MonkeyPatch call_soon cls compile config delattr delitem eval exec exit frame get_type_hints getfixturevalue
+    globals item locals main modules monkeypatch node obj patch pluginmanager register reload request run session setattr setitem
+    setprofile settrace syspath_prepend tb traceback""".split())
 MUTATORS = frozenset("""add append clear discard extend insert next pop popitem remove reverse setdefault sort update write""".split())
 METHODS = frozenset("""__init__ __repr__ __str__ __eq__ __hash__ __len__ __iter__ __next__ __contains__ __enter__ __exit__
     __call__ __lt__ __getitem__""".split())
 FIXTURES = frozenset("""cache capfd capfdbinary caplog capsys capsysbinary doctest_namespace monkeypatch pytestconfig record_property
     record_testsuite_property record_xml_attribute recwarn request tmp_path tmp_path_factory tmpdir tmpdir_factory""".split())
-BASES = frozenset({"object", "unittest.TestCase", "TestCase", "Exception", "ValueError", "enum.Enum", "Enum"})
+BASES = frozenset({"object", "unittest.TestCase", "TestCase", "Exception", "ValueError"})
 
 
 SKIPS = frozenset(f"{place}.{name}" for place, names in (
@@ -66,6 +106,11 @@ def bound(node):
 def literal(node):
     return isinstance(node, (ast.List, ast.Tuple)) and all(
         isinstance(item, ast.Constant) and isinstance(item.value, str) for item in node.elts)
+
+
+def constant(node):
+    return node is None or isinstance(node, ast.Constant) or isinstance(node, ast.Tuple) and all(map(constant, node.elts)) or (
+        isinstance(node, ast.UnaryOp) and constant(node.operand))
 
 
 def never_runs(node):
@@ -123,6 +168,18 @@ class Original:
                 if isinstance(node, DEFINITIONS) and node.name.lower().startswith("test")}
 
     @cached_property
+    def data(self):
+        """Names of original lists and the like, and of fixtures that live longer than one test. Changing one changes a test."""
+        found = set()
+        for tree in self.trees:
+            for node in tree.body:
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and not constant(node.value):
+                    found.update(bound(node) or ())
+                elif isinstance(node, FUNCTIONS) and any("scope" in ast.unparse(item) for item in node.decorator_list):
+                    found.add(node.name)
+        return found
+
+    @cached_property
     def imports(self):
         return {part for tree in self.trees for node in ast.walk(tree) for part in imported(node)}
 
@@ -143,15 +200,36 @@ def imported(node):
 class Check:
     def __init__(self, original):
         self.original = original
+        self.modules = {}   # The name of each imported module in this file.
+        self.sources = {}   # Where each other imported name comes from.
+        self.own = set()    # What stands for a function or class of these test files.
 
     def file(self, before, after, *, shared=False):
         """Whether a file still does all that it did, apart from its tests, and does nothing else that could matter.
 
         shared says that other files can use its names, as pytest does with conftest.py.
         """
+        for node in ast.walk(after):
+            for level, module, name, given in imported(node):
+                if name is None:
+                    self.modules[given or module.partition(".")[0]] = module if given else module.partition(".")[0]
+                else:
+                    self.sources[given] = module
+            if isinstance(node, DEFINITIONS):
+                self.own.add(node.name)
+        self.own |= {name for names in (self.modules, self.sources) for name, module in names.items()
+                     if module not in MODULES and not self.ours(module)}
+        given = [(bound(node) or [], {item.id for item in ast.walk(node.value) if isinstance(item, ast.Name)})
+                 for node in ast.walk(after) if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value]
+        for _ in range(4):  # Another name for the same thing.
+            self.own.update(name for names, values in given if values & self.own for name in names)
+        if any(values & self.own and not self.own.issuperset(names) for names, values in given):
+            return False
         return self.scope(before.body if before else [], after.body, existing=shared or before is not None)
 
-    def scope(self, old, new, *, existing, in_class=False):
+    def scope(self, old, new, *, existing, in_class=False, depth=0):
+        if depth > MAX_DEPTH:
+            return False
         known = Counter(map(ast.dump, old))
         added = []
         for node in new:
@@ -191,7 +269,7 @@ class Check:
                 continue
             same = earlier.get(node.name) if isinstance(node, DEFINITIONS) else None
             if same is not None:
-                if not self.edited(same, node):
+                if not self.edited(same, node, method=in_class, depth=depth):
                     return False
                 continue
             if names and {*names} <= {"collect_ignore", "collect_ignore_glob"} and not in_class and literal(node.value):
@@ -201,7 +279,7 @@ class Check:
                     continue
                 if special(name) or existing and name in self.original.mentioned or not in_class and hasattr(builtins, name):
                     return False
-            if not self.definition(node, in_class=in_class):
+            if not self.definition(node, in_class=in_class, depth=depth):
                 return False
         return True
 
@@ -217,29 +295,37 @@ class Check:
                     return False
         return True
 
-    def edited(self, old, new):
+    def edited(self, old, new, *, method=False, depth=0):
         """An original test or class that changed. What a test checks is compared elsewhere."""
         if type(old) is not type(new):
             return False
         if isinstance(new, ast.ClassDef):
+            for item in new.decorator_list:
+                if not self.expression(item, top=True):
+                    return False
+
             def header(node):
                 return [ast.dump(item) for item in (*node.bases, *node.keywords)], [
                     ast.dump(item) for item in node.decorator_list if called(item) not in SKIPS]
-            return header(old) == header(new) and self.scope(old.body, new.body, existing=True, in_class=True)
+            return header(old) == header(new) and self.scope(old.body, new.body, existing=True, in_class=True, depth=depth + 1)
         if not new.name.startswith("test"):
             return False
-        return signature(old) == signature(new) and self.function(new, original=old)
+        return signature(old) == signature(new) and self.function(new, original=old, method=method)
 
-    def definition(self, node, *, in_class):
+    def definition(self, node, *, in_class, depth=0):
         """A test, helper, class or constant with a new name."""
         if isinstance(node, ast.ClassDef):
+            methods = {item.name for item in node.body if isinstance(item, FUNCTIONS)}
+            built = "__init__" in methods or any(called(item) in {"dataclass", "dataclasses.dataclass"} for item in node.decorator_list)
+            if methods & METHODS and (not built or any("TestCase" in ast.unparse(base) for base in node.bases)):
+                return False  # pytest makes and compares an object of every test class while it looks for tests.
             return (not node.keywords and all(ast.unparse(base) in BASES for base in node.bases)
                     and all((called(item) in {"dataclass", "dataclasses.dataclass"} or self.mark(item))
-                            and self.expression(item, frozenset(), top=True) for item in node.decorator_list)
-                    and self.scope([], node.body, existing=False, in_class=True))
+                            and self.expression(item, top=True) for item in node.decorator_list)
+                    and self.scope([], node.body, existing=False, in_class=True, depth=depth + 1))
         if isinstance(node, FUNCTIONS):
-            return all(self.decorator(item) for item in node.decorator_list) and self.function(node)
-        return self.expression(node, frozenset(), top=True)
+            return all(self.decorator(item) for item in node.decorator_list) and self.function(node, method=in_class)
+        return self.expression(node, top=True)
 
     @staticmethod
     def mark(node):
@@ -249,26 +335,36 @@ class Check:
         name = called(node)
         if name in {"pytest.fixture", "fixture"}:
             return not isinstance(node, ast.Call) or not node.args and all(
-                word.arg in {"scope", "params", "ids"} for word in node.keywords) and self.expression(node, frozenset(), top=True)
-        return (name in {"staticmethod", "classmethod", "property"} or self.mark(node)) and self.expression(node, frozenset(), top=True)
+                word.arg in {"scope", "params", "ids"} for word in node.keywords) and self.expression(node, top=True)
+        return (name in {"staticmethod", "classmethod"} or self.mark(node)) and self.expression(node, top=True)
 
-    def function(self, node, original=None):
+    def function(self, node, original=None, *, method=False):
         """Whether a body only works with its own values. An edited original test may not change values either."""
-        local = {item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)}
-        known = {ast.dump(item) for item in ast.walk(original) if isinstance(item, ast.stmt)} if original else set()
-        if any(isinstance(item, ast.arg) and item.arg == "request" for item in ast.walk(node)):
+        names = [item for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)]
+        parameters = [item.arg for item in ast.walk(node) if isinstance(item, ast.arg)]
+        local = {item.id for item in names}
+        # self is this object only when the method gets it that way and nothing else is called like that.
+        first = [*node.args.posonlyargs, *node.args.args][:1]
+        mine = (method and bool(first) and first[0].arg == "self" and parameters.count("self") == 1 and "self" not in local
+                and not any(called(item) in {"staticmethod", "classmethod"} for item in node.decorator_list))
+        if {"request", "pytestconfig"} & set(parameters):
             return False
-        for item in (node.args, *filter(None, [getattr(node, "returns", None)]), *node.decorator_list):  # Type hints run too.
-            if not self.expression(item, frozenset(), top=True):
+        for item in (node.args, *filter(None, [node.returns]), *node.decorator_list):  # Type hints run too.
+            if not self.expression(item, top=True):
                 return False
+        known = {ast.dump(item) for item in ast.walk(original) if isinstance(item, ast.stmt)} if original else set()
         for statement in node.body:
             if ast.dump(statement) in known or original is None and ast.dump(statement) in self.original.statements:
                 continue
-            if not self.expression(statement, local, top=False, strict=original is not None):
+            if not self.expression(statement, local, top=False, strict=original is not None, mine=mine):
                 return False
         return True
 
-    def expression(self, tree, local, *, top, strict=False):
+    def expression(self, tree, local=frozenset(), *, top, strict=False, mine=False):
+        """top says that this runs while pytest loads the file."""
+        if top and not self.loads(tree):
+            return False
+        members = set()  # Names of modules that are only used to reach one of their listed parts.
         for node in ast.walk(tree):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 if not all(self.imports(part, False, {}) for part in imported(node)):
@@ -276,48 +372,115 @@ class Check:
             elif isinstance(node, (ast.Global, ast.Nonlocal, ast.Delete)):
                 return False
             elif isinstance(node, ast.Name):
-                if node.id in NAMES or node.id.startswith("__") or node.id in self.original.tests or strict and node.id in MUTATORS:
+                if not self.name(node, members) or strict and node.id in MUTATORS:
                     return False
-            elif isinstance(node, ast.Call) and called(node) in SKIPS and any(
-                    isinstance(item, ast.Constant) and isinstance(item.value, str) for item in (
-                        *(node.args[:1] if not called(node).endswith(".skip") else ()),
-                        *(word.value for word in node.keywords if word.arg == "condition"))):
-                return False  # pytest runs a condition that is written as text.
             elif isinstance(node, ast.NamedExpr) and (top or strict):
                 return False
+            elif isinstance(node, ast.Call) and not self.call(node, top=top):
+                return False
             elif isinstance(node, ast.Attribute):
-                mine = isinstance(node.value, ast.Name) and node.value.id == "self"
-                if node.attr in ATTRIBUTES or node.attr in self.original.tests or node.attr.startswith("__") or strict and node.attr in MUTATORS:
+                if not self.attribute(node, members) or strict and node.attr in MUTATORS:
                     return False
-                if isinstance(node.ctx, ast.Store) and (
-                        not mine or node.attr.startswith(("test", "assert")) or special(node.attr) or node.attr in self.original.mentioned):
-                    return False
-                if isinstance(node.value, ast.Name) and node.value.id in {"pytest", "unittest"} and node.attr not in PYTEST | UNITTEST:
+                if isinstance(node.ctx, ast.Store) and not (
+                        mine and isinstance(node.value, ast.Name) and node.value.id == "self" and self.free(node.attr)):
                     return False
             elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
                 if not (isinstance(node.value, ast.Name) and node.value.id in local):
                     return False
         return True
 
+    def free(self, name):
+        return not (name.startswith(("test", "assert")) or special(name) or name in self.original.mentioned or name in self.own)
+
+    def name(self, node, members):
+        name = node.id
+        if name.startswith("__") or name in self.original.tests or name in self.original.data:
+            return False
+        if name in self.modules:
+            return id(node) in members  # A module by itself could be given another name.
+        if hasattr(builtins, name) and name not in BUILTINS:
+            kind = getattr(builtins, name)
+            return isinstance(kind, type) and issubclass(kind, Exception)
+        return True
+
+    def attribute(self, node, members):
+        module = self.modules.get(node.value.id) if isinstance(node.value, ast.Name) else None
+        if module is not None:
+            members.add(id(node.value))
+            if module in MODULES:
+                return node.attr in MODULES[module]
+            if node.attr in sys.stdlib_module_names or node.attr in {"pytest", "pluggy"}:
+                return False  # The project's own import of a system module.
+        return not (node.attr in ATTRIBUTES or node.attr in self.original.tests or node.attr.startswith(("_", "test_", "f_", "gi_", "cr_", "ag_"))
+                    or node.attr.endswith(("_frame", "_code", "_globals")))
+
+    def call(self, node, *, top):
+        name = called(node)
+        if name in SKIPS:
+            conditions = [*(node.args[:1] if not name.endswith(".skip") else ()),
+                          *(word.value for word in node.keywords if word.arg == "condition")]
+            # pytest runs a condition that is written as text.
+            return not any(isinstance(item, (ast.Constant, ast.JoinedStr)) and not isinstance(getattr(item, "value", ""), bool)
+                           for item in conditions)
+        if not top:
+            return True
+        function = node.func
+        if isinstance(function, ast.Name):
+            source = self.sources.get(function.id)
+            return function.id not in self.own and (
+                function.id in PLAIN and source is None or source in CONSTRUCTORS or self.ours(source))
+        if isinstance(function, ast.Attribute):
+            if isinstance(function.value, ast.Name) and function.value.id in self.modules:
+                module = self.modules[function.value.id]
+                return module in CONSTRUCTORS or self.ours(module)
+            return isinstance(function.value, ast.Constant) or name.startswith(("pytest.mark.", "mark."))
+        return False
+
+    def loads(self, tree):
+        """While a file is loaded, a function of the tests may stand in a table, but nothing may be able to run it."""
+        tables, calls = set(), []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                name = called(node)
+                if name in {"pytest.mark.parametrize", "mark.parametrize"}:
+                    values = [*node.args[1:2], *(word.value for word in node.keywords if word.arg == "argvalues")]
+                elif name in {"pytest.param", "param"}:
+                    values = node.args
+                elif name in {"pytest.fixture", "fixture"}:
+                    values = [word.value for word in node.keywords if word.arg == "params"]
+                else:
+                    calls.append(node)
+                    continue
+                tables.update(id(item) for value in values for item in ast.walk(value))
+        named = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in self.own]
+        if isinstance(tree, (ast.Assign, ast.AnnAssign)):
+            return not named or not calls
+        return not named or not calls and all(id(node) in tables for node in named)
+
+    def ours(self, module):
+        """Whether this is the project itself. Its code is graded, and API.md names what it could do as a known limit."""
+        return module is not None and module.partition(".")[0] in self.original.packages
+
     def imports(self, part, existing, before):
         level, module, name, given = part
         meant = given or module.partition(".")[0]
+        root = module.partition(".")[0]
         if name == "*":
             return False
         if part not in self.original.imports or existing and repr([part]) not in before.get(meant, ()):
             if special(meant) and meant not in RESERVED or existing and meant in self.original.mentioned or hasattr(builtins, meant):
                 return False
+        if meant in RESERVED and not (module == meant or root in {"pytest", "dataclasses"} and name == meant):
+            return False
+        if root in MODULES or root in sys.stdlib_module_names or root in {"_pytest", "pluggy"}:
+            if root == "pytest" and given and name is None:
+                return False
+            return module in MODULES and (name is None or name in MODULES[module])
         words = [*module.split("."), name or ""]
-        if any(word.startswith(("test_", "Test", "__")) or word.endswith("_test") for word in words) and module != "__future__":
+        if any(word.startswith(("test_", "Test", "_")) or word.endswith("_test") or word in ATTRIBUTES
+               or word and word in {"sys", "os", "builtins", "importlib", "pytest"} for word in words):
             return False
-        if module == "pytest":
-            return name is None and not given or name in PYTEST and given == name
-        if module.partition(".")[0] == "unittest":
-            return module == "unittest" and (name is None and not given or name in UNITTEST and given == name)
-        if name in NAMES | ATTRIBUTES or meant in RESERVED and not (module == meant or module == "dataclasses" and name == meant):
-            return False
-        root = module.partition(".")[0]
-        return bool(level) or root in MODULES or root in self.original.packages or module in self.original.modules
+        return bool(level) or root in self.original.packages or module in self.original.modules
 
 
 def shadows(path, packages, folders):
@@ -335,8 +498,9 @@ def harmless(path, before, after, original, folders=()):
 
     before is None for a new file. original describes the original test files, and folders lists the original folders.
     """
-    lines = after.replace("\r", "\n").split("\n")[:2]
-    if any((match := CODING.match(line)) and match[1].lower() not in {"utf-8", "utf8"} for line in lines):
+    lines = after.splitlines()[:4]  # Python looks at two. More never hurts, whatever counts as a line.
+    if any((match := CODING.match(line)) and match[1].lower() not in {"utf-8", "utf8"} for line in lines) or re.search(
+            r"\r(?!\n)|[\0\x1a]", after):
         return False  # Python would read other code than we do.
     try:
         shared = PurePosixPath(path).name == "conftest.py"

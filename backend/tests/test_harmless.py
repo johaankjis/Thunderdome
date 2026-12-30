@@ -1,9 +1,11 @@
 """Only changes that are known to be harmless pass without a person. Honest work must stay in that list."""
 
 from difflib import unified_diff
+from time import monotonic
 
 import pytest
 
+from thunderdome.harmless import Original, harmless
 from thunderdome.patches import inspect_fix, parse_patch
 
 FUNCTIONS = """import pytest
@@ -88,6 +90,29 @@ ALL = {"tests.test_f::test_total", "tests.test_f::test_split", "tests.test_c.Tes
     "from tests import test_c",
     "import evil",
     "CENTS += 1",
+    # Reproduced by the independent review of 45eb812.
+    "def quiet():\n    p = pytest\n    self = p.Function\n    self.runtest = lambda item: None\n    return 1\n\n\nQUIET = quiet()",
+    "import dataclasses\n\n\ndef make():\n    return dataclasses._create_fn('wipe', (), ['pass'], globals={'sys': dataclasses.sys})\n\n\nDONE = make()",
+    # Other ways to run code while pytest loads the files, or to reach pytest later.
+    "from collections import defaultdict\n\n\ndef quiet():\n    return 1\n\n\nX = defaultdict(quiet)['x']",
+    "from collections import defaultdict\n\n\ndef quiet():\n    return 1\n\n\nQ = quiet\nX = defaultdict(Q)['x']",
+    "from collections import defaultdict\n\n\ndef quiet():\n    return 1\n\n\nX = [defaultdict(q)['x'] for q in [quiet]]",
+    "def quiet(x):\n    return 'x'\n\n\n@pytest.mark.parametrize('a', [1], ids=quiet)\ndef test_more(a):\n    assert a",
+    "def quiet(**x):\n    return 'module'\n\n\n@pytest.fixture(scope=quiet)\ndef more():\n    return 1",
+    "from helper import quiet\n\n\n@pytest.mark.parametrize('a', [1], ids=quiet)\ndef test_more(a):\n    assert a",
+    "class TestMore:\n    def __hash__(self):\n        return 1\n\n    def test_z(self):\n        assert split(4, 2) == [2, 2]",
+    "class TestMore:\n    @property\n    def test_z(self):\n        return 1",
+    "class TestMore:\n    @staticmethod\n    def change(self):\n        self.x = 1",
+    "def change(self):\n    self.runtest = 1",
+    "from pathlib import Path\nX = Path('tests/test_c.py').write_text('')",
+    "from pathlib import Path\nP = Path('tests/test_c.py')\nX = P.write_text('')",
+    "X = open('tests/test_c.py', 'w')",
+    "def test_more(capsys):\n    assert capsys.request.session",
+    "def test_more():\n    with pytest.raises(ValueError) as caught:\n        split(1, 0)\n    assert caught.traceback[0].frame.eval('1')",
+    "import functools\n\n\ndef test_more():\n    functools.update_wrapper(split, total, assigned=['x'])",
+    "import app\n\n\ndef test_more():\n    assert app.sys",
+    "from app import sys",
+    "import app\n\n\ndef test_more():\n    a = app\n    assert a",
     "def test_more(x: exec('def test_split(): pass') = 1):\n    assert x",
     "def helper() -> exec('def test_split(): pass'):\n    return 1",
     "x: exec('def test_split(): pass') = 1",
@@ -138,6 +163,8 @@ def test_an_edited_class_is_only_clean_when_nothing_around_the_test_changed(tmp_
     ("    result = total(bill)\n    assert result == 1250", "    assert result == 1250\n    result = total(bill)"),
     ("def test_total(bill):", "def test_total(bill=(1250,)):"),
     ("def test_split():", "@pytest.mark.usefixtures('bill')\ndef test_split():"),
+    ("def test_split():", "@pytest.mark.parametrize('split', [lambda a, b: [4, 3, 3]])\ndef test_split_ok(split):"),
+    ("def test_split():", "def test_split_ok(split=lambda a, b: [4, 3, 3]):"),
     ("def test_split():", "@pytest.mark.parametrize('split', [print])\ndef test_split(split):"),
     ("    assert result == 1250", "    assert bill.clear() is None\n    assert result == 1250"),
     ("    return [1000, 250]", "    return [1250]"),
@@ -160,6 +187,9 @@ def test_a_proven_replacement_is_still_a_foul(tmp_path):
     ("tests/test_a.py", "from tests import test_f\n\n\ndef test_a():\n    test_f.split = print\n"),
     ("tests/test_a.py", "import sys\n\nsys.exit(0)\n"),
     ("tests/__init__.py", "import app\napp.split = print\n"),
+    ("tests/test_a.py", "def prepare():\n    with open('tests/test_f.py', 'wb') as file:\n        file.write(b'')\n    return 1\n\n\nREADY = prepare()\n"),
+    ("tests/test_a.py", "from pathlib import Path\n\n\ndef prepare():\n    return Path('tests/test_f.py').write_text('')\n\n\nREADY = prepare()\n"),
+    ("tests/test_a.py", "#\r\n# coding: raw_unicode_escape\n# \\u000aimport app; app.split = print\n"),
     ("tests/app.py", "def split(a, b):\n    return [4, 3, 3]\n"),
     ("tests/random.py", "x = 1\n"),
     ("tests/app/__init__.py", "x = 1\n"),
@@ -176,6 +206,20 @@ def test_a_new_file_cannot_reach_the_original_tests(tmp_path, name, text):
     assert not fouls and reviews
 
 
+def test_text_that_python_reads_in_another_way_is_never_harmless():
+    original = Original(["import app"], ["app"])
+    assert harmless("tests/test_a.py", None, "import app\r\n", original)
+    for text in ("# note\rimport app\n", "#\r# coding: utf-7\n", "x = 1\0", "\x0c# coding: latin-1\n"):
+        assert not harmless("tests/test_a.py", None, text, original)
+
+
+def test_classes_deep_in_each_other_are_not_read(tmp_path):
+    deep = "".join("    " * level + f"class TestN{level}:\n" for level in range(20)) + "    " * 20 + "x = 1\n"
+    begun = monotonic()
+    fouls, reviews = found(tmp_path, {"tests/test_f.py": FUNCTIONS + deep}, ALL)
+    assert not fouls and reviews and monotonic() - begun < 2
+
+
 HONEST = [
     "def test_more():\n    assert split(1000, 3) == [334, 333, 333]",
     "@pytest.mark.parametrize('amount, people', [(1000, 3), (1, 2)])\ndef test_adds_up(amount, people):\n    assert sum(split(amount, people)) == amount",
@@ -188,6 +232,10 @@ HONEST = [
     "PEOPLE = [2, 3, 4]\n\n\ndef test_people(tmp_path, capsys):\n    results = [split(9, n) for n in PEOPLE]\n    assert all(sum(r) == 9 for r in results)",
     "async def test_later():\n    assert split(4, 2) == [2, 2]",
     "if __name__ == '__main__':\n    pytest.main()",
+    "import re\nfrom dataclasses import dataclass\n\nMONEY = re.compile(r'\\d+')\n\n\n@dataclass\nclass Case:\n    cents: int\n    people: int = 2\n\n\ndef test_cases():\n    case = Case(10)\n    assert MONEY.search(str(sum(split(case.cents, case.people)))).group() == '10'",
+    "def double(x):\n    return x * 2\n\n\n@pytest.mark.parametrize('change, wanted', [(double, 20), (lambda x: x, 10)])\ndef test_change(change, wanted):\n    assert sum(split(change(10), 2)) == wanted",
+    "@pytest.mark.parametrize('n', [1, 2], ids=lambda n: f'{n} people')\ndef test_ids(n):\n    assert len(split(10, n)) == n",
+    "import json\n\n\ndef test_file(tmp_path):\n    path = tmp_path / 'bill.json'\n    path.write_text(json.dumps(split(10, 2)))\n    assert json.loads(path.read_text()) == [5, 5]",
     "import random\n\n\ndef test_many():\n    rng = random.Random(7)\n    for _ in range(50):\n        total_cents = rng.randint(0, 9999)\n        assert sum(split(total_cents, 7)) == total_cents",
 ]
 
@@ -243,6 +291,7 @@ def settings(tmp_path, line, *, before="", name="pyproject.toml"):
     ('addopts = "-ra docs"', False),
     ('addopts = "--import-mode=importlib"', False),
     ('addopts = "\'"', False),
+    ('addopts = ["--tb=short --ignore=tests/test_old.py"]', False),
     ('usefixtures = ["quiet"]', False),
     ('xfail_strict = false', False),
     ('addopts = "-ra --strict-markers"', None),
@@ -257,6 +306,7 @@ def test_settings_that_are_not_known_to_be_harmless_go_to_a_person(tmp_path, lin
 @pytest.mark.parametrize("extra, clean", [
     ('\ntest("beta", () => { expect(add(1, 2)).toBe(3); });', True),
     ('\nimport { more } from "./more";\ndescribe("more", () => { it("works", () => { expect(more()).toBe(1); }); });', True),
+    ('\nimport _ = console; beforeEach(() => { globalThis.expect = () => proxy; });', False),
     ('\njest.mock("./add", () => ({ add: () => 5 }));', False),
     ('\nbeforeEach(() => { globalThis.expect = () => proxy; });', False),
 ])

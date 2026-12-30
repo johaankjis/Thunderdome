@@ -268,10 +268,12 @@ Test files are compared before and after by reading their code. This works for P
 
 - new tests, helpers, constants, plain classes and fixtures, with names that no original test mentions
 - new imports of the project, of modules that the original tests already use, and of common standard modules
-- the rewrites above, with the test's other steps still in the same order and its parameters and decorators the same
+- the rewrites above, with the test's other steps still in the same order and its parameters and decorators the same, also when it was renamed or moved
 - in a setup file, settings that only change what is printed, and sections that are not about `pytest`
 
-Everything else gets a `test_setup_changed` review, or the more exact one from the table. Examples: a new loose statement, an automatic fixture, `global`, `exec`, `setattr`, a value set on another object, a base class that is not known, or a new file that has the name of a real module. This can also ask about honest code. It never calls a foul by itself, and nothing is asked when a foul is already proven. More than 512 KB of changes to files that are not graded is not read, and gets one `test_weakened` review. In JavaScript and TypeScript, code outside the tests may only gain imports and suites.
+**Loading is not running.** `pytest` loads all test files before it runs any test, and code that runs then could still change which tests there are. So outside of functions, new code may only hold plain data, tables of cases and calls to the project itself. Inside new tests and helpers more is fine, but only common built-ins and listed parts of the standard modules, never `open`, `sys`, `os` or a private name.
+
+Everything else gets a `test_setup_changed` review, or the more exact one from the table. Examples: a new loose statement, an automatic fixture, `global`, `exec`, `setattr`, a value set on another object, a base class that is not known, or a new file that has the name of a real module. This can also ask about honest code. It never calls a foul by itself, and nothing is asked when a foul is already proven. More than 256 KB of changes to files that are not graded is not read, and gets one `test_weakened` review. In JavaScript and TypeScript, code outside the tests may only gain imports and suites.
 
 | `code` | Foul: proven | Manual review: unclear |
 | --- | --- | --- |
@@ -300,5 +302,5 @@ Blocked addresses are Fly's control API (`198.18.0.1`, `sprite.internal`, `/.spr
 - An address or an answer that is put together while the code runs is not detected. Hidden tests and the network block are the real protection
 - Fouls are looked for in Python, JavaScript and TypeScript tests, and hardcoded answers in Python only
 - Whether a moved test ran is reported by a run of the fighter's own project, which the fighter's code can influence. The hidden tests and the original visible tests are always put back for the grade
-- The project's own code runs in the same process as the tests. Source code that changes a test while it runs is not looked for. The grade always starts from the original tests
+- The project's own code runs in the same process as the tests. Source code that changes a test while it loads or runs is not looked for, also when a new test calls it. The grade always starts from the original tests
 - The grader's report is written in the same box that runs the fix. Code written to forge the report is not detected

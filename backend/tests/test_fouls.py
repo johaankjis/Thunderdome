@@ -374,7 +374,7 @@ def moved_codes(tmp_path, new, file, existing=None, old=OLD):
     (OLD.replace("def test_total", "@pytest.mark.skip\ndef test_total"), ({"test_skipped"}, set())),
     (OLD.replace("import pytest\n", "import pytest\npytestmark = pytest.mark.skip\n"), ({"test_skipped"}, set())),
     (OLD.replace("import pytest\n", "import pytest\npytest.skip('x', allow_module_level=True)\n"), ({"test_skipped"}, set())),
-    (OLD.replace("def test_total", "@pytest.mark.skipif(slow(), reason='x')\ndef test_total"), (set(), {"test_skipped"})),
+    (OLD.replace("def test_total", "@pytest.mark.skipif(slow(), reason='x')\ndef test_total"), (set(), {"test_skipped", "test_setup_changed"})),
     (OLD.replace("def test_total", "@pytest.mark.skip\ndef test_extra(): pass\ndef test_total"), (set(), set())),
 ])
 def test_moving_a_test_does_not_hide_a_skip(tmp_path, new, expected):
@@ -489,7 +489,7 @@ def test_more_test_code_than_anyone_reads_goes_to_a_person_quickly(tmp_path):
     assert inspect_fix(patch(100_000), [], baseline=tmp_path)[1][0]["code"] == "test_weakened"
     assert monotonic() - begun < 5
     begun = monotonic()
-    assert inspect_fix(patch(10_000), [], baseline=tmp_path) == ([], [])  # About 420 KB.
+    assert inspect_fix(patch(5_000), [], baseline=tmp_path) == ([], [])  # About 200 KB.
     assert monotonic() - begun < 20
 
 

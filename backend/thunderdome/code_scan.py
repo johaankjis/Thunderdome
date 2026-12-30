@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import takewhile
 
+from .harmless import MAX_DEPTH, signature
+
 JS_SUFFIXES = frozenset({".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".cts"})
 PY_MARKS = {"pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail", "unittest.skip",
             "unittest.skipIf", "unittest.skipUnless", "unittest.expectedFailure"}
@@ -25,6 +27,7 @@ class Facts:
     assertions: Counter = field(default_factory=Counter)
     setup: dict = field(default_factory=dict)    # What each test does besides its assertions.
     checks: dict = field(default_factory=dict)   # The assertions of each test, between its other steps.
+    headers: dict = field(default_factory=dict)  # The parameters and decorators of each test.
     rest: Counter = field(default_factory=Counter)  # What a JavaScript file does outside its tests.
     settings: object = None                      # The pytest settings that can change what runs.
     helpers: dict = field(default_factory=dict)  # What the other names in a test file stand for.
@@ -216,6 +219,8 @@ class PythonFacts(ast.NodeVisitor):
     def visit_ClassDef(self, node):
         if self.in_function:
             return
+        if len(self.classes) >= MAX_DEPTH:
+            raise ValueError("Too many classes in each other")
         old_classes, old_testcase = self.classes, self.testcase
         old_collected = self.collected
         self.classes += (node.name,)
@@ -258,6 +263,7 @@ class PythonFacts(ast.NodeVisitor):
                 and not (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant))
                 and not self.asserts(item))
             self.facts.checks[test] = self.steps(node.body)
+            self.facts.headers[test] = signature(node)
             for decorator in node.decorator_list:
                 self.mark(decorator, test)
                 if isinstance(decorator, ast.Call) and self.resolve(decorator.func) == "pytest.mark.parametrize":
@@ -675,9 +681,15 @@ def outside(tokens, covered):
         if index in ends:
             index = ends[index] + 1
         elif tokens[index] == "import" and tokens[index + 1:index + 2] not in (["("], ["."]):
-            end = next((place for place in range(index + 1, len(tokens)) if tokens[place][0] in "'\""), len(tokens) - 1)
-            yield "import " + " ".join(tokens[index + 1:end + 1])
-            index = end + 1
+            end = index + 1
+            while end < len(tokens) and (tokens[end] in {"{", "}", ",", "*"} or tokens[end][0].isidentifier()):
+                end += 1
+            if end < len(tokens) and tokens[end][0] in "'\"" and (end == index + 1 or tokens[end - 1] == "from"):
+                yield "import " + " ".join(tokens[index + 1:end + 1])
+                index = end + 1
+            else:
+                yield tokens[index]
+                index += 1
         else:
             yield tokens[index]
             index += 1
@@ -718,7 +730,7 @@ def setup_flags(value):
             after = "" if equal else "value"
         elif after == "value":
             after = ""
-        elif not word.startswith("-"):
+        elif not word.startswith("-") or " " in word:
             yield "option", word  # A path or an unknown value.
         elif not HARMLESS.fullmatch(flag):
             yield "option", f"{word} {following}".strip()
