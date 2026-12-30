@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import materials
-from .live import process_start, process_stat, signal_process
+from .live import process_start, process_stat, run_members, signal_process
 from .live_results import BUG_ID, unsafe_reason
 from .publication import MAX_ARTIFACT, MAX_LOG, OVERLAP, has_credential
 from .runners import SCANNED
@@ -45,7 +45,7 @@ HEARTBEAT = 5
 UPLOAD = 1
 STOP_GRACE = 180
 LEASE = 60
-HTTP_TIMEOUT = 3
+HTTP_TIMEOUT = 15  # td-ref may have to wake up first, or scan a whole chunk on one slow processor.
 MAX_ANSWER = 64 * 1024
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -371,7 +371,7 @@ class Worker:
     def request(self, method, route, data):
         claim = self.state["claim"]["claim_key"] if self.job else None
         status, result = self.referee.request(method, route, data, claim)
-        if status is None or status >= 500:
+        if status is None or status >= 500 or status in (408, 429):
             self.log("The referee is unavailable. Retrying.")
             self.retry_at = time.monotonic() + self.backoff
             self.backoff = min(15, self.backoff * 2)
@@ -772,7 +772,21 @@ class Worker:
         except (OSError, LocalError):
             return False
 
+    def leftovers(self):
+        """Programs that outlived the controller. They could still control a fighter, so nothing is clean then."""
+        if self.state.get("pid") is None or self.state["boot"] != self.boot:
+            return
+        for _ in range(20):
+            members = run_members(self.job["spec"]["fight_id"], session=self.state["pid"])
+            if not members:
+                return
+            time.sleep(0.1)
+        for member in members:
+            signal_process(*member, signal.SIGKILL)
+        self.state["forced"] = True
+
     def make_report(self):
+        self.leftovers()
         raw = private_read(self.exit_path, 32)
         code = int(raw) if raw is not None and re.fullmatch(rb"-?[0-9]+", raw) else None
         self.state["report"] = {"exit_code": code, "cleaned": self.cleaned(),

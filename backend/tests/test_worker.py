@@ -474,3 +474,17 @@ raise SystemExit(worker.main())
         finally:
             if process.poll() is None:
                 process.kill()
+
+
+def test_a_program_that_outlives_the_controller_means_not_clean(rig):
+    controller(rig, '''
+import subprocess
+child = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(60)"], start_new_session=True)
+(run / "child").write_text(str(child.pid))
+(run / "cleaned").touch()
+''')
+    client = rig.make()
+    spin(client, lambda: client.finished)
+    assert rig.report["cleaned"] is False and rig.report["exit_code"] == 0
+    pid = int((rig.root / ".tools/experiment-0b3/standin-runs/unit-test/child").read_text())
+    assert worker.process_start(pid) is None
