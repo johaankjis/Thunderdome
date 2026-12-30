@@ -364,7 +364,11 @@ class LiveController:
     def recover(self, db):
         if job := self.database.open_job(db):
             row = self.database.require_fight(db, job["fight_id"])
-            code = "unsafe_output" if row["stop_code"] == "unsafe_output" else "referee_restarted"
+            report = json.loads(job["report"]) if job["report"] else {}
+            if job["state"] != "queued" and not report.get("cleaned"):
+                code = "cleanup_failed"
+            else:
+                code = "unsafe_output" if row["stop_code"] == "unsafe_output" else "referee_restarted"
             self.end(db, job["fight_id"], code)
             self.database.close_job(db, job["job_id"])
             return False

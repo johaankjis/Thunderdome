@@ -481,7 +481,8 @@ raise SystemExit(worker.main())
                 process.kill()
 
 
-def test_a_program_that_outlives_the_controller_means_not_clean(rig):
+@pytest.mark.parametrize("over", [False, True])
+def test_a_program_that_outlives_the_controller_means_not_clean(rig, over):
     controller(rig, '''
 import subprocess
 child = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(60)"], start_new_session=True)
@@ -489,7 +490,59 @@ child = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(6
 (run / "cleaned").touch()
 ''')
     client = rig.make()
+    child = rig.root / ".tools/experiment-0b3/standin-runs/unit-test/child"
+    if over:
+        spin(client, child.exists)
+        rig.action = "410"
     spin(client, lambda: client.finished)
-    assert rig.report["cleaned"] is False and rig.report["exit_code"] == 0
+    assert over or rig.report["cleaned"] is False and rig.report["exit_code"] == 0
     pid = int((rig.root / ".tools/experiment-0b3/standin-runs/unit-test/child").read_text())
     assert worker.process_start(pid) is None
+
+
+def test_an_oversized_job_is_refused_before_it_is_saved(rig, capsys):
+    rig.job["spec"]["extra"] = "\x80" * 4000
+    client = rig.make()
+    assert client.run(1, False) == 1
+    assert "not a job" in capsys.readouterr().out
+    assert client.job_path.stat().st_size < 1000
+    rig.make()
+
+
+def test_bad_jobs_cannot_keep_the_worker_busy_or_fill_its_history(rig, monkeypatch):
+    rig.job["spec"]["materials_sha256"] = "0" * 64
+    monkeypatch.setattr(worker, "HISTORY", 3)
+    client = rig.make()
+    original = client.claim
+
+    def another():
+        rig.claim = rig.report = None
+        rig.job["job_id"] = rig.job["spec"]["job_id"] = "j_" + os.urandom(16).hex()
+        rig.job["spec_sha256"] = materials.digest(rig.job["spec"])
+        original()
+
+    monkeypatch.setattr(client, "claim", another)
+    begun = time.monotonic()
+    assert client.run(0.02, False) == 0
+    assert time.monotonic() - begun < 5 and rig.calls["claim"] > 3
+    assert len(client.history["jobs"]) == 3
+    assert not (rig.root / "launches").exists()
+
+
+def test_a_size_beyond_what_was_sent_is_refused(rig):
+    controller(rig, f'''
+(run / "events-a.jsonl").write_bytes({EVENT!r} + b'{{"text":"unfinished')
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(3))
+time.sleep(5)
+''')
+    honest = rig.answer
+
+    def greedy(route, raw, headers):
+        if route.startswith("files/") or "?offset=" in route:
+            return 409, {"error": {"code": "wrong_offset", "size": len(EVENT) + 15}}
+        return honest(route, raw, headers)
+
+    rig.answer = greedy
+    client = rig.make()
+    spin(client, lambda: client.finished)
+    assert client.failed and not any(b"unfinished" in data for _, data in rig.payloads)

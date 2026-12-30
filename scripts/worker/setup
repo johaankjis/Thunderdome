@@ -15,7 +15,7 @@ import tempfile
 import termios
 from pathlib import Path
 
-from thunderdome.worker import DIR, LocalError, Referee, sync_directory
+from thunderdome.worker import DIR, LocalError, Referee, settings, sync_directory
 
 parser = argparse.ArgumentParser(prog="scripts/worker/setup")
 parser.add_argument("root", type=Path, help=argparse.SUPPRESS)
@@ -96,6 +96,7 @@ try:
             if result.returncode or not 0 < output.tell() <= 4096:
                 raise LocalError("Fly did not create the worker proxy token.")
         write(directory, "fly-token", create_token)
+    settings(directory)  # What was saved must also be readable by the worker.
 except LocalError as error:
     print(error, file=sys.stderr)
     sys.exit(1)

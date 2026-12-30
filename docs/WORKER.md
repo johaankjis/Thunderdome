@@ -57,7 +57,7 @@ All other calls send the header `X-Thunderdome-Claim: <claim_key>`. An unknown j
 **`PUT /api/worker/jobs/{job_id}/files/{name}?offset=N`** raw bytes, at most 256 KB → `200 {"size": total}`
 
 - Names: `meta.json`, `result.json`, and for each corner `events-{c}.jsonl`, `start-{c}.json`, `time-{c}.json`, `models-{c}.json`, `version-{c}.txt`, `patch-{c}.diff`, `grade-{c}.json`. Nothing else: not `stderr`, grader logs, clock files or hidden tests
-- Files only grow. `offset` equal to the size adds the bytes. Bytes that are already there and are the same are fine (a repeat). Anything else is `409 wrong_offset` with `size` in `error`. So a file can never be changed
+- Files only grow. `offset` equal to the size adds the bytes. Bytes that are already there and are the same are fine (a repeat). Anything else is `409 wrong_offset` with `size` in `error`. So a file can never be changed. An empty chunk after the start asks how much arrived, and that also works after unsafe output
 - Limits: 32 MB for each event log, 8 MB for each other file. More is `413 too_large`
 - The server checks the bytes together with the end of what it has before it writes them. A hit is `422 unsafe_output`: the bytes are not saved, the fight gets a hold and stops
 
@@ -65,7 +65,7 @@ All other calls send the header `X-Thunderdome-Claim: <claim_key>`. An unknown j
 
 ## Scoring
 
-The referee copies nothing from the worker's opinion. It reads the uploaded files with the same code as a local run (`LiveEvents`, `RecordedRun`, `decide`), so the fouls, manual review gate, score and publication rules are the same. A fight that the worker did not report as `cleaned` ends as `cleanup_failed`, also a stand-in one. Files are in `runs/<fight without f_>/` beside the database, mode 0700 and 0600, outside every release.
+The referee copies nothing from the worker's opinion. It reads the uploaded files with the same code as a local run (`LiveEvents`, `RecordedRun`, `decide`), so the fouls, manual review gate, score and publication rules are the same. A fight that the worker did not report as `cleaned` ends as `cleanup_failed`, also a stand-in one, and whatever else went wrong. Only `timed_out` outranks it, as in `API.md`. Files are in `runs/<fight without f_>/` beside the database, mode 0700 and 0600, outside every release.
 
 The release therefore holds `scripts/experiments/0b3/BUG.md`, `fixture/` and `hidden.json`: the hidden tests' names, modules and case counts, never their source. It is private, and no route sends it.
 
@@ -77,8 +77,8 @@ The release therefore holds `scripts/experiments/0b3/BUG.md`, `fixture/` and `hi
 | ZimaOS loses its connection | The fight goes on. The worker keeps trying and then sends the rest. The owner page shows when it was last heard from |
 | Not heard from for 10 minutes | The referee asks to stop. After 5 more minutes it ends the fight as `cleanup_failed`, because nobody confirmed that the fighters are clean. A worker that comes back gets `410` and stops |
 | The worker program dies | Its next start reads `.tools/worker/job.json`, finds the controller by process ID and start time, and goes on. It never starts a controller twice for one job. If the controller died too, it reports `exit_code: null` |
-| `td-ref` restarts | Jobs and files are on disk. The server reads the files again, checks that the saved events are exactly the start of what they give, and goes on. If not, it ends the fight as `referee_restarted` |
-| Asked to stop, but the worker never reports the end | After 5 minutes the fight ends as `cleanup_failed`, or as `unsafe_output` or `timed_out` if that was the reason |
+| `td-ref` restarts | Jobs and files are on disk. The server reads the files again, checks that the saved events are exactly the start of what they give, and goes on. If not, it ends the fight as `referee_restarted`, or as `cleanup_failed` while nobody confirmed that the fighters are clean |
+| Asked to stop, but the worker never reports the end | After 5 minutes the fight ends as `cleanup_failed`, or as `timed_out` if that was the reason. A hold on exports stays in any case |
 | A fight outlives its limit plus 15 minutes from the claim | `timed_out`, as for a local fight |
 | Two workers | Only one gets the job. A lock on ZimaOS allows one worker, and the lock of `run-fight.sh` one controller |
 

@@ -48,6 +48,8 @@ STOP_GRACE = 180
 LEASE = 60
 HTTP_TIMEOUT = 15  # td-ref may have to wake up first, or scan a whole chunk on one slow processor.
 MAX_ANSWER = 64 * 1024
+MAX_JOB = 4096
+HISTORY = 4096  # Finished jobs to remember. Real fights are never forgotten.
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 # The worker saves our identity before opening the gate. We remain alive through
@@ -309,6 +311,7 @@ class Worker:
         self.stop = False
         self.halted = False
         self.finished = False
+        self.launched = False
         self.failed = False
         self.child = None
         self.retry_at = self.heartbeat_at = self.upload_at = self.scan_at = 0
@@ -347,9 +350,11 @@ class Worker:
         return Path("experiment-0b3", runs, spec["fight_id"][2:])
 
     def close(self, failed=False):
+        self.leftovers()
         job_id = self.job["job_id"]
+        self.launched = self.state["phase"] == "launching"
         if job_id not in self.history["jobs"]:
-            self.history["jobs"].append(job_id)
+            self.history["jobs"] = [*self.history["jobs"][1 - HISTORY:], job_id]
             save(self.history_path, self.history)
         if failed:
             record = {key: self.state[key] for key in
@@ -413,8 +418,9 @@ class Worker:
             self.log("Waiting for a job.")
             return
         job = result["job"]
-        if not isinstance(job, dict) or not isinstance(job.get("job_id"), str) or not JOB_ID.fullmatch(job["job_id"]):
-            self.log("The referee sent a job without a valid job ID.")
+        if not isinstance(job, dict) or not isinstance(job.get("job_id"), str) or not JOB_ID.fullmatch(
+                job["job_id"]) or len(json.dumps(job)) > MAX_JOB:
+            self.log("The referee sent something that is not a job.")
             self.halted = True
             return
         self.state.update(job=job, phase="claimed")
@@ -710,8 +716,7 @@ class Worker:
         if outcome == "ok" and type(size) is int and size == pending["size"]:
             self.confirmed(pending)
         elif outcome in ("ok", "offset"):
-            maximum = MAX_LOG if pending["name"].startswith("events-") else MAX_ARTIFACT
-            if type(size) is not int or not 0 <= size <= maximum:
+            if type(size) is not int or not 0 <= size <= pending["size"]:  # It cannot have more than we sent.
                 self.failure("The referee returned an invalid file size.")
             elif size == 0:
                 self.uploaded.pop(pending["name"], None)
@@ -857,11 +862,16 @@ class Worker:
             if self.job:
                 self.supervise()
                 if self.halted and not self.running():
+                    if self.job:
+                        self.leftovers()
                     return 1
                 if self.finished:
                     if self.stop or once or self.failed:
                         return int(self.failed)
-                    idle_since = time.monotonic()
+                    if self.launched:
+                        idle_since = time.monotonic()
+                    else:
+                        self.retry_at = time.monotonic() + POLL  # Bad jobs must not keep the worker busy for ever.
                     self.finished = False
             else:
                 now = time.monotonic()

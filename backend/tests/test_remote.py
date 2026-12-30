@@ -444,7 +444,8 @@ def test_unsafe_output_blocks_publication_and_holds_exports(worker_env, contract
         assert fight_id in exports["held_by"]
         clock[0] += 301
         result = replay(client, url, contract)
-        assert result["fight"]["no_contest_code"] == "unsafe_output"
+        assert result["fight"]["no_contest_code"] == "cleanup_failed"  # Nobody confirmed that they are clean.
+        assert fight_id in client.get("/api/owner/exports", headers=OWNER_AUTH).json()["held_by"]
         assert [item["type"] for item in result["events"]] == ["no_contest"]
         fail(runner.heartbeat(), 410, "job_over")
 
@@ -522,6 +523,22 @@ def test_resume_each_worker_stage(worker_env, contract, monkeypatch, stage):
         assert len([event for event in data["events"] if event["type"] == "message"]) == 2
 
 
+@pytest.mark.parametrize(("cleaned", "code"), [(True, "unsafe_output"), (False, "cleanup_failed")])
+def test_unsafe_output_never_hides_a_failed_cleanup(worker_env, contract, cleaned, code):
+    with server() as client:
+        url, fight_id = queue(client, contract)
+        runner = worker(client)
+        assert runner.upload("events-a.jsonl", b"{}\n").status_code == 200
+        runner.heartbeat(unsafe=True)
+        # The worker may still ask whether an earlier chunk arrived, but it cannot send anything.
+        assert runner.upload("events-a.jsonl", b"", 3).json() == {"size": 3}
+        assert fail(runner.upload("events-b.jsonl", b"", 3), 409, "wrong_offset")["size"] == 0
+        fail(runner.upload("events-a.jsonl", b"{}\n", 3), 422, "unsafe_output")
+        assert runner.finish({"events-a.jsonl": b"{}\n"}, exit_code=3, cleaned=cleaned, unsafe=True).status_code == 200
+        assert replay(client, url, contract)["fight"]["no_contest_code"] == code
+        assert fight_id in client.get("/api/owner/exports", headers=OWNER_AUTH).json()["held_by"]
+
+
 @pytest.mark.parametrize("off", [False, True])
 def test_restart_mismatch_or_nonworker_mode_ends_job(worker_env, contract, monkeypatch, off):
     root, _ = worker_env
@@ -539,7 +556,7 @@ def test_restart_mismatch_or_nonworker_mode_ends_job(worker_env, contract, monke
     with server() as client:
         data = replay(client, url, contract)
         assert data["events"][:-1] == prefix
-        assert data["fight"]["no_contest_code"] == "referee_restarted"
+        assert data["fight"]["no_contest_code"] == "cleanup_failed"
         if not off:
             fail(Worker(client, job).heartbeat(), 410, "job_over")
 

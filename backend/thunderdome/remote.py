@@ -267,7 +267,7 @@ class RemoteController(LiveController):
         if code and since is not None:
             grace = self.timing.disconnect_grace if code == "connection_lost" else self.timing.stop_grace
             if at >= since + grace:
-                final = code if code in ("unsafe_output", "timed_out") else "cleanup_failed"
+                final = code if code == "timed_out" else "cleanup_failed"  # Nobody confirmed that they are clean.
                 self.end(db, fight_id, final)
                 self.database.close_job(db, job["job_id"])
                 return None
@@ -365,7 +365,8 @@ class RemoteController(LiveController):
                 row = self.database.require_fight(db, job["fight_id"])
             if name not in FILES:
                 raise Problem(404, "not_found", "No file with that name")
-            if row["stop_code"] == "unsafe_output":
+            # An empty chunk sends nothing. With it the worker asks whether an earlier chunk arrived.
+            if row["stop_code"] == "unsafe_output" and (chunk or not offset):
                 raise Problem(422, "unsafe_output", "This fight has unsafe output")
             with self.folder(job["fight_id"]) as folder:
                 try:
@@ -515,11 +516,6 @@ class RemoteController(LiveController):
     def unclean(self, run):
         return not run.report or not run.report["cleaned"]
 
-    def finish_code(self, run, code, result_code=None):
-        if code == "unsafe_output":
-            return code
-        return super().finish_code(run, code, result_code)
-
     def cancel_on_shutdown(self):
         return False
 
@@ -572,7 +568,8 @@ class RemoteController(LiveController):
             if run.unsafe:
                 self.unsafe(db, run.fight_id)
             if mismatch:
-                self.end(db, run.fight_id, "unsafe_output" if stopped_unsafe or run.unsafe else "referee_restarted")
+                self.end(db, run.fight_id, self.finish_code(
+                    run, "unsafe_output" if stopped_unsafe or run.unsafe else "referee_restarted"))
                 self.run = None
             else:
                 self.advance(db, run, exit_code, code)
