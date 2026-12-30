@@ -1197,7 +1197,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     });
     expect(optionsCalls).toBe(callsAfterJobClosedHidden);
 
-    // Making the page visible again resumes 5s polling, and unmount stops it completely.
+    // Coming back into view looks once. Polling on would keep td-ref awake for nothing.
     if (origVisibility) {
       Object.defineProperty(document, 'visibilityState', origVisibility);
     } else {
@@ -1211,9 +1211,9 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5100);
+      await vi.advanceTimersByTimeAsync(15000);
     });
-    expect(optionsCalls).toBeGreaterThan(callsAfterJobClosedHidden);
+    expect(optionsCalls).toBe(callsAfterJobClosedHidden + 1);
 
     const callsBeforeUnmount = optionsCalls;
     view.unmount();

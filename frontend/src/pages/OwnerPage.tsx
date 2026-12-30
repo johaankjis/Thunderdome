@@ -332,7 +332,22 @@ export function OwnerPage() {
 
   const hasOpenWorkerJob = Boolean(options?.worker?.job) || approvedRealFightId !== null;
   const shouldPollOwner =
-    !sampleMode && token !== null && options !== null && (hasOpenWorkerJob || isPageVisible);
+    !sampleMode &&
+    token !== null &&
+    options !== null &&
+    (hasOpenWorkerJob || (isPageVisible && options.active_fight_id !== null));
+
+  // While nothing is open, look again only when the page comes back into view. Asking all the time would
+  // keep td-ref awake, and that costs money.
+  const idleToken = !sampleMode && options !== null && !shouldPollOwner ? token : null;
+  const wasVisibleRef = useRef(isPageVisible);
+  useEffect(() => {
+    const cameBack = isPageVisible && !wasVisibleRef.current;
+    wasVisibleRef.current = isPageVisible;
+    if (cameBack && idleToken) {
+      void pollOfficeData(idleToken);
+    }
+  }, [isPageVisible, idleToken, pollOfficeData]);
 
   useEffect(() => {
     if (!shouldPollOwner || !token) {
@@ -857,7 +872,7 @@ export function OwnerPage() {
                   </dl>
 
                   {!options.worker.connected &&
-                  (!options.worker.job || options.worker.job.state === 'queued') ? (
+                  (options.worker.job ? options.worker.job.state === 'queued' : approvedRealFightId !== null) ? (
                     <p className="owner-exports-note" role="status">
                       Start the worker on ZimaOS, or this approval expires.
                     </p>
