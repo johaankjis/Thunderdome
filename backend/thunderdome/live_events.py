@@ -68,7 +68,7 @@ class LiveEvents:
         self.opening_ms = None
         self.starts = {}
 
-    def refresh(self, *, final=False):
+    def refresh(self, *, final=False, complete=False):
         """Read what is new. While it is behind, publish nothing, because a login further on is still unread."""
         for key, tail in self.tails.items():
             for reads in count(1):
@@ -81,7 +81,7 @@ class LiveEvents:
                         self.parsers[key].push(item)
                 if not more:
                     break
-                if reads >= TICK_READS and not final:
+                if reads >= TICK_READS and not (final or complete):
                     self.behind = True
                     break
 
@@ -100,7 +100,7 @@ class LiveEvents:
                 self.starts.setdefault(key, start)
         return self.starts
 
-    def drain(self, timings, *, final=False):
+    def drain(self, timings, *, final=False, complete=False):
         if self.opening_ms is None:
             return []
         streams = []
@@ -109,13 +109,23 @@ class LiveEvents:
             batch = list(parser.drain(
                 opening=self.opening_ms, start=self.starts.get(key),
                 duration=duration if duration is not None and duration >= 0 else None,
-                final=final, budget=None if final else 128,
+                final=final, budget=None if final or complete else 128,
             ))
             self.steps[key].extend(batch)
             if not final:
-                streams.append([public_step(step) for step in batch])
-                self.published[key] += len(batch)
+                streams.append([public_step(step) for step in self.steps[key][self.published[key]:]])
+                self.published[key] = len(self.steps[key])
         return list(merge_corners(streams))
+
+    def resume(self, stored):
+        """Restore the publication cursor for each corner. The saved interleaving can depend on arrival order."""
+        for key, steps in self.steps.items():
+            previous = [{field: value for field, value in event.items() if field not in ("id", "fight_id")}
+                        for event in stored if event["corner"] == key]
+            if previous != [public_step(step) for step in steps[:len(previous)]]:
+                return False
+            self.published[key] = len(previous)
+        return True
 
     def remainder(self):
         return list(merge_corners(

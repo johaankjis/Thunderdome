@@ -1,6 +1,6 @@
 # API contract
 
-**Version 5.** Version 2 added live fights, cancelling and exports. Version 3 added manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. Version 4 publishes only listed fields of each event, adds `patch_status`, and adds holds on exports. Version 5 asks Johaan about every change that is not graded, ties each ruling to the exact patch, and adds the codes `ungraded_change` and `not_checked`. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
+**Version 6.** Version 2 added live fights, cancelling and exports. Version 3 added manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. Version 4 publishes only listed fields of each event, adds `patch_status`, and adds holds on exports. Version 5 asks Johaan about every change that is not graded, ties each ruling to the exact patch, and adds the codes `ungraded_change` and `not_checked`. Version 6 adds the worker link and the `worker` field in `OwnerOptions`. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
 
 `contracts/api.schema.json` is the exact shape of every response. The backend must test its real responses against it, and the frontend must match it. `contracts/examples/` holds sample responses.
 
@@ -40,7 +40,7 @@ In a `FightList`, each fight has the full `Fight` shape, but `bug.report` and bo
 
 ## Owner only
 
-Send `Authorization: Bearer <token>`. The server reads the token from `TD_OWNER_TOKEN` and compares it in constant time. A missing or wrong token is `401`. If the server has no token set, or one under 32 characters, every route here is `503 owner_access_disabled`.
+Send `X-Thunderdome-Owner: <token>` or `Authorization: Bearer <token>`. If both are present, the owner header takes precedence. The server reads the token from `TD_OWNER_TOKEN` and compares it in constant time. A missing or wrong token is `401`. If the server has no token set, or one under 32 characters, every route here is `503 owner_access_disabled`.
 
 | Method and path | Body | Returns |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ Recorded runs are imported with a command on the server, never through the API.
 
 ## What is public
 
-**Raw evidence stays private.** A tool's log, messages, commands, output and original patch stay in the run folder on Johaan's machine. Public records are built separately, in `backend/thunderdome/publication.py`, from the few fields listed under [Events](#events). Nothing is cleaned and then shown as if it were the original.
+**Raw evidence stays private.** A tool's log, messages, commands, output and original patch stay in the private run folder on the referee. Public records are built separately, in `backend/thunderdome/publication.py`, from the few fields listed under [Events](#events). Nothing is cleaned and then shown as if it were the original.
 
 - **Messages:** only that the tool wrote one, never the words
 - **Commands:** known program names such as `pytest` or `git`, or `other`, and the exit code. Never the arguments or the output
@@ -89,8 +89,10 @@ One server runs at most one fight at a time. The database enforces it, not only 
 | unset | Nothing | |
 | `standin` | A local controller with scripted stand-ins. No Sprites, AI, network or logins | `sample` |
 | `real` | `scripts/experiments/0b3/run-fight.sh` on the two fighters | `experiment` |
+| `worker-standin` | A worker runs the stand-ins on the two fighters | `sample` |
+| `worker-real` | A worker runs one approved real fight on the two fighters | `experiment` |
 
-The public website always runs with live fights off. Only a server on Johaan's machine may turn them on.
+Local modes run on Johaan's machine. Worker modes let the referee queue a fight for Johaan's worker. They report `live_mode` as `standin` or `real` and require a separate `TD_WORKER_KEY` of at least 32 characters.
 
 **Starting.** In this order: `404 not_found`, `409 live_fights_disabled`, `409 not_pending`, `409 rules_not_approved` for `official`, `409 wrong_mode` when the kind, tools, bug or time limit do not fit the mode, `409 fight_in_progress`. A real fight must have `limit_ms` 600000 and the tools `claude` and `codex`. `standin` in `FightInput` picks the scripts and is only allowed for `sample`; the default is `good` against `wrong`. `review` is a working fix that needs a manual review.
 
@@ -103,7 +105,7 @@ The public website always runs with live fights off. Only a server on Johaan's m
 | `grading` | `grading` | Collecting fixes, running tests, cleaning up |
 | `stopping` | any of these | Cancel was asked for. The fighters are being cleaned |
 
-**How the server drives a controller.** The server starts the controller as a separate process group with a clean environment, never with `TD_OWNER_TOKEN`. They share only a run folder, and both controllers follow the same rules:
+**How the server drives a local controller.** The server starts the controller as a separate process group with a clean environment, never with `TD_OWNER_TOKEN`. They share only a run folder, and both controllers follow the same rules:
 
 - `TD_RUN_ID` names the run folder, and the fight ID is `f_` plus that name. The controller creates the folder and must refuse one that exists
 - `stage` holds one word: `preparing`, `fighting` or `grading`. It is replaced in one step, never half written
@@ -114,7 +116,11 @@ The public website always runs with live fights off. Only a server on Johaan's m
 
 **Live events.** The server reads the event files as they grow and publishes each event once, through the same rules as a recorded run. A step is published only when it will not change any more. If token-like text appears, publishing stops, as described in [What is public](#what-is-public). When the fight ends, the stored events are the whole record: a replay shows exactly what was streamed plus what came after.
 
-**Stopping.** The fight ends only after the controller and every program it started have exited. Programs still running two seconds after the controller are killed, and the code is `cleanup_failed`. A controller that ignores `SIGTERM` for 180 seconds is killed, and the code is `cleanup_failed`. The same happens when a fight outlives its time limit plus 15 minutes, with the code `timed_out`. If the server stops, it stops the controller first. If the server crashed, the next start ends the fight as `referee_restarted`, or as `cleanup_failed` if a real fight has no `cleaned` file, stops a controller that is still alive, and allows no new fight until it is gone.
+**Stopping a local controller.** The fight ends only after the controller and every program it started have exited. Programs still running two seconds after the controller are killed, and the code is `cleanup_failed`. A controller that ignores `SIGTERM` for 180 seconds is killed, and the code is `cleanup_failed`. The same happens when a fight outlives its time limit plus 15 minutes, with the code `timed_out`. If the server stops, it stops the controller first. If the server crashed, the next start ends the fight as `referee_restarted`, or as `cleanup_failed` if a real fight has no `cleaned` file, stops a controller that is still alive, and allows no new fight until it is gone.
+
+**Worker jobs.** In a worker mode, starting a fight queues one approval and sets the stage to `preparing` in the same transaction. A worker claims it before it can run. Unclaimed approvals expire after ten minutes and the fight returns to pending. A claimed job sends heartbeats, uploads private evidence in chunks, and reports its exit status and cleanup. The referee resumes open jobs after a restart and uses the same grading and manual review rules. Worker files are in `runs/` beside the database.
+
+The worker routes require `X-Thunderdome-Worker`. Routes for a claimed job also require `X-Thunderdome-Claim`. `OwnerOptions.worker` shows the last time the referee heard from a worker and the open job. It is `null` outside worker modes. See [Worker link](WORKER.md) for the worker routes, file limits, deadlines, and reply shapes.
 
 **No contest codes**
 
@@ -130,7 +136,7 @@ The public website always runs with live fights off. Only a server on Johaan's m
 | `unsafe_output` | Token-like text appeared in the output. Exports are on hold until Johaan has checked it |
 | `cancelled` | Johaan stopped it, before or during the fight |
 | `timed_out` | The controller took far too long. A tool that runs out of time is not this: its fix is still graded |
-| `referee_restarted` | The server restarted during the fight |
+| `referee_restarted` | The local referee restarted during the fight, or a resumed job could not be matched to its saved record |
 | `other` | Anything else, and every older record |
 
 A tool that crashes or times out by its own fault still gets graded and can lose. Only the tool's own error events decide between the two, never text a model wrote.
@@ -170,7 +176,7 @@ pending -> running -> grading -> finished
    any of the first three     -> no_contest
 ```
 
-`finished` and `no_contest` never change again. A fight can wait in `grading` for a [manual review](#manual-review). If the server restarts while a fight is active, it becomes `no_contest` with the reason `The referee restarted during the fight`.
+`finished` and `no_contest` never change again. A fight can wait in `grading` for a [manual review](#manual-review). A local fight interrupted by a server restart ends as a no contest. A worker job can resume from its saved record.
 
 ## Corners
 

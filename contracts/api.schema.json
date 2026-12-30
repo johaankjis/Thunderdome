@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Thunderdome API v5",
+  "title": "Thunderdome API v6",
   "$defs": {
     "Health": {
       "type": "object",
@@ -23,7 +23,7 @@
         },
         "contract_version": {
           "enum": [
-            5
+            6
           ]
         },
         "live_mode": {
@@ -61,6 +61,10 @@
             },
             "message": {
               "type": "string"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         }
@@ -1578,7 +1582,8 @@
         "b",
         "standin_scripts",
         "limit_ms",
-        "active_fight_id"
+        "active_fight_id",
+        "worker"
       ],
       "properties": {
         "live_mode": {
@@ -1666,6 +1671,16 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "worker": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkerStatus"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       }
@@ -2029,6 +2044,372 @@
           "items": {
             "$ref": "#/$defs/SavedRuling"
           }
+        }
+      }
+    },
+    "WorkerStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "connected",
+        "last_seen_at",
+        "job"
+      ],
+      "properties": {
+        "connected": {
+          "type": "boolean"
+        },
+        "last_seen_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenJob"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "OpenJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "fight_id",
+        "state",
+        "approved_at",
+        "expires_at",
+        "claimed_at"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "pattern": "^j_[0-9a-f]{32}$"
+        },
+        "fight_id": {
+          "type": "string",
+          "pattern": "^f_[A-Za-z0-9_-]{1,64}$"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "claimed",
+            "reported"
+          ]
+        },
+        "approved_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "claimed_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "WorkerSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "job_id",
+        "fight_id",
+        "mode",
+        "limit_ms",
+        "standin",
+        "bug_id",
+        "materials_sha256"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "job_id": {
+          "type": "string",
+          "pattern": "^j_[0-9a-f]{32}$"
+        },
+        "fight_id": {
+          "type": "string",
+          "pattern": "^f_[A-Za-z0-9_-]{1,64}$"
+        },
+        "mode": {
+          "enum": [
+            "standin",
+            "real"
+          ]
+        },
+        "limit_ms": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 600000,
+          "multipleOf": 1000
+        },
+        "standin": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "a",
+                "b"
+              ],
+              "properties": {
+                "a": {
+                  "enum": [
+                    "good",
+                    "wrong",
+                    "crash",
+                    "slow",
+                    "login",
+                    "usage_limit",
+                    "review"
+                  ]
+                },
+                "b": {
+                  "enum": [
+                    "good",
+                    "wrong",
+                    "crash",
+                    "slow",
+                    "login",
+                    "usage_limit",
+                    "review"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bug_id": {
+          "type": "string",
+          "pattern": "^b_[A-Za-z0-9_-]{1,64}$"
+        },
+        "materials_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "WorkerClaimInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "claim_key",
+        "accept",
+        "real_fight_id"
+      ],
+      "properties": {
+        "claim_key": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "accept": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "standin",
+              "real"
+            ]
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 2
+        },
+        "real_fight_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^f_[A-Za-z0-9_-]{1,64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "WorkerClaim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job"
+      ],
+      "properties": {
+        "job": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "job_id",
+                "spec",
+                "spec_sha256",
+                "approved_at",
+                "expires_at",
+                "lease_seconds"
+              ],
+              "properties": {
+                "job_id": {
+                  "type": "string",
+                  "pattern": "^j_[0-9a-f]{32}$"
+                },
+                "spec": {
+                  "$ref": "#/$defs/WorkerSpec"
+                },
+                "spec_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "approved_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "expires_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "lease_seconds": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "WorkerHeartbeatInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "unsafe"
+      ],
+      "properties": {
+        "stage": {
+          "enum": [
+            "preparing",
+            "fighting",
+            "grading",
+            null
+          ]
+        },
+        "unsafe": {
+          "type": "boolean"
+        }
+      }
+    },
+    "WorkerHeartbeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "continue",
+            "stop"
+          ]
+        }
+      }
+    },
+    "WorkerUpload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "size"
+      ],
+      "properties": {
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "WorkerFinishInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exit_code",
+        "cleaned",
+        "unsafe",
+        "files"
+      ],
+      "properties": {
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cleaned": {
+          "type": "boolean"
+        },
+        "unsafe": {
+          "type": "boolean"
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "size",
+              "sha256"
+            ],
+            "properties": {
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "WorkerFinish": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accepted"
+      ],
+      "properties": {
+        "accepted": {
+          "const": true
         }
       }
     }

@@ -18,6 +18,7 @@ from .exports import register_exports
 from .live import LiveController
 from .patches import parse_patch, ungraded_files
 from .records import scoreboard
+from .remote import FILES, MAX_CHUNK, NO_STORE, WORKER_MODES, Claim, Finish, Heartbeat, RemoteController
 from .storage import TERMINAL, Database, Problem, database_path, require_public
 
 Kind = Literal["official", "experiment", "sample"]
@@ -68,8 +69,8 @@ class NoContestInput(Input):
     reason: str = Field(min_length=1, max_length=500)
 
 
-def error(status, code, message):
-    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+def error(status, code, message, **details):
+    return JSONResponse({"error": {"code": code, "message": message, **details}}, status_code=status)
 
 
 def stream_cursor(request, after):
@@ -99,11 +100,18 @@ def static_response(directory, raw_path):
     raise Problem(404, "not_found", "No page with that path")
 
 
-def create_app(*, live_directory=None, live_command=None, live_timing=None):
+def create_app(*, live_directory=None, live_command=None, live_timing=None, worker_timing=None):
     database = Database(database_path())
     token = os.environ.get("TD_OWNER_TOKEN", "")
-    live = LiveController(database, os.environ.get("TD_LIVE_FIGHTS"), directory=live_directory,
-                          command=live_command, timing=live_timing)
+    key = os.environ.get("TD_WORKER_KEY", "")
+    mode = os.environ.get("TD_LIVE_FIGHTS")
+    remote = mode in WORKER_MODES
+    if remote:
+        if len(key) < 32 or secrets.compare_digest(key.encode(), token.encode()):
+            raise RuntimeError("Worker mode requires a separate TD_WORKER_KEY of at least 32 characters")
+        live = RemoteController(database, WORKER_MODES[mode], timing=worker_timing)
+    else:
+        live = LiveController(database, mode, directory=live_directory, command=live_command, timing=live_timing)
     static = os.environ.get("TD_STATIC_DIR")
     directory = Path(static).resolve() if static else None
 
@@ -126,19 +134,32 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
     async def owner_auth(request, call_next):
         path = request.url.path
         under_api = path == "/api" or path.startswith("/api/")
+        under_worker = path == "/api/worker" or path.startswith("/api/worker/")
+        if under_worker:
+            supplied = request.headers.get("x-thunderdome-worker", "")
+            if not remote:
+                response = error(503, "worker_disabled", "Worker mode is disabled")
+            elif not secrets.compare_digest(key.encode(), supplied.encode()):
+                response = error(401, "unauthorized", "A valid worker key is required")
+            else:
+                response = await call_next(request)
+            response.headers.update(NO_STORE)
+            return response
         under_owner = path == "/api/owner" or path.startswith("/api/owner/")
         if under_owner or (under_api and request.method != "GET"):
             if len(token) < 32:
                 return error(503, "owner_access_disabled", "Owner access is disabled")
-            scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
-            matches = secrets.compare_digest(token.encode("utf-8"), supplied.encode("utf-8"))
-            if scheme.lower() != "bearer" or not matches:
+            supplied = request.headers.get("x-thunderdome-owner")
+            if supplied is None:
+                scheme, _, value = request.headers.get("authorization", "").partition(" ")
+                supplied = value if scheme.lower() == "bearer" else ""
+            if not secrets.compare_digest(token.encode(), supplied.encode()):
                 return error(401, "unauthorized", "A valid owner token is required")
         return await call_next(request)
 
     @app.exception_handler(Problem)
     async def problem_handler(_request, exc):
-        return error(exc.status, exc.code, str(exc))
+        return error(exc.status, exc.code, str(exc), **exc.details)
 
     @app.exception_handler(RequestValidationError)
     async def validation_handler(_request, _exc):
@@ -152,17 +173,46 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
         return response
 
     @app.exception_handler(Exception)
-    async def unexpected_error(_request, _exc):
-        return error(500, "internal_error", "The server could not complete this request")
+    async def unexpected_error(request, _exc):
+        response = error(500, "internal_error", "The server could not complete this request")
+        if request.url.path.startswith("/api/worker/"):
+            response.headers.update(NO_STORE)
+        return response
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 5,
+        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 6,
                 "live_mode": live.mode, "active_fight_id": live.active_id()}
+
+    if remote:
+        @app.post("/api/worker/claim")
+        def claim(body: Claim):
+            return live.claim(body)
+
+        @app.post("/api/worker/jobs/{job_id}/heartbeat")
+        def heartbeat(job_id: str, body: Heartbeat, request: Request):
+            return live.heartbeat(job_id, request.headers.get("x-thunderdome-claim", ""), body)
+
+        @app.put("/api/worker/jobs/{job_id}/files/{name:path}")
+        async def upload(job_id: str, name: str, offset: Cursor, request: Request):
+            if name not in FILES:
+                raise Problem(404, "not_found", "No file with that name")
+            data = bytearray()
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > MAX_CHUNK:
+                    raise Problem(413, "too_large", "The chunk is too large")
+                data.extend(chunk)
+            return await run_in_threadpool(
+                live.upload, job_id, request.headers.get("x-thunderdome-claim", ""), name, offset, bytes(data),
+            )
+
+        @app.post("/api/worker/jobs/{job_id}/finish")
+        def finish(job_id: str, body: Finish, request: Request):
+            return live.report(job_id, request.headers.get("x-thunderdome-claim", ""), body)
 
     @app.get("/api/owner/options")
     def owner_options():
-        return live.options()
+        return JSONResponse(live.options(), headers=NO_STORE)
 
     @app.get("/api/owner/fights/{fight_id}/patch/{corner}")
     def original_patch(fight_id: str, corner: Literal["a", "b"]):

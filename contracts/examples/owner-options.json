@@ -31,5 +31,6 @@
     "max": 600000,
     "default": 60000
   },
-  "active_fight_id": null
+  "active_fight_id": null,
+  "worker": null
 }

@@ -27,10 +27,11 @@ MIGRATIONS = {int(file.name.split("_")[0]): file for file in sorted(Path(__file_
 
 
 class Problem(Exception):
-    def __init__(self, status, code, message):
+    def __init__(self, status, code, message, **details):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.details = details
 
 
 def now():
@@ -227,6 +228,16 @@ class Database:
     @staticmethod
     def active(db):
         return db.execute("SELECT * FROM fights WHERE stage IS NOT NULL").fetchone()
+
+    @staticmethod
+    def open_job(db):
+        return db.execute(
+            "SELECT * FROM jobs WHERE state IN ('queued', 'claimed', 'reported')"
+        ).fetchone()
+
+    @staticmethod
+    def close_job(db, job_id):
+        db.execute("UPDATE jobs SET state = 'closed' WHERE job_id = ?", (job_id,))
 
     @staticmethod
     def save_corners(db, fight_id, corners):

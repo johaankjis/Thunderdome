@@ -140,13 +140,17 @@ class LiveController:
             store / "local-standin-runs")
         self.command = command
         self.timing = timing or LiveTiming()
-        self.pid = os.getpid()
-        self.start_time = process_start(self.pid)
+        self.pid, self.start_time = self.process_identity()
         self.run = None
         self.closing = threading.Event()
         self.wake = threading.Event()
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self.supervise, name="thunderdome-controller")
+
+    @staticmethod
+    def process_identity():
+        pid = os.getpid()
+        return pid, process_start(pid)
 
     def initialize(self):
         self.database.initialize()
@@ -187,7 +191,7 @@ class LiveController:
                 ("min", "max", "default"), 600000,
             )
         return {"live_mode": self.mode, "kind": kind, "bugs": bugs, "a": a, "b": b,
-                "standin_scripts": scripts, "limit_ms": limits, "active_fight_id": active}
+                "standin_scripts": scripts, "limit_ms": limits, "active_fight_id": active, "worker": None}
 
     def fighters(self):
         fighters = {}
@@ -204,7 +208,7 @@ class LiveController:
         """The exact patch from the private run folder. For the owner only."""
         if not re.fullmatch(r"f_[A-Za-z0-9_-]{1,64}", fight_id):
             return None
-        for directory in dict.fromkeys((self.directory, self.real_directory)):
+        for directory in dict.fromkeys((self.directory, self.real_directory, self.database.path.parent / "runs")):
             folder = directory / fight_id[2:]
             if not folder.is_symlink():
                 try:
@@ -236,9 +240,13 @@ class LiveController:
                 or any(tools[key] != fighter["tool"]
                        for key, fighter in self.fighters().items())):
             raise Problem(409, "wrong_mode", "This fight does not fit the live mode")
+        self.validate_options(row)
         if self.database.active(db) is not None or self.closing.is_set():
             raise Problem(409, "fight_in_progress", "A fight is already in progress")
         return row
+
+    def validate_options(self, row):
+        pass
 
     def start(self, fight_id):
         with self.lock:
@@ -354,6 +362,12 @@ class LiveController:
         return row is not None and not same_process(row["referee_pid"], row["referee_start"])
 
     def recover(self, db):
+        if job := self.database.open_job(db):
+            row = self.database.require_fight(db, job["fight_id"])
+            code = "unsafe_output" if row["stop_code"] == "unsafe_output" else "referee_restarted"
+            self.end(db, job["fight_id"], code)
+            self.database.close_job(db, job["job_id"])
+            return False
         row = self.database.active(db)
         if not self.orphaned(row):
             return False
@@ -438,36 +452,52 @@ class LiveController:
                 self.end(db, run.fight_id, "setup_failed")
                 self.run = None
                 return
-            row = self.database.require_fight(db, run.fight_id)
-            code = self.check(db, run, final=final) or row["stop_code"]
-            if run.broken:
-                code = code or "other"
-                if final:
-                    if code != "timed_out" and self.unclean(run):
-                        code = "cleanup_failed"
-                    self.clean_standin(row)
-                    self.end(db, run.fight_id, code)
-                    self.run = None
-                    return
-            if not final:
-                if time.monotonic() >= run.deadline and code in (None, "cancelled"):
-                    code = "timed_out"
-                elif self.closing.is_set():
-                    code = code or "cancelled"
-            try:
-                if not run.broken and not run.muted and (final or not run.events.behind):
-                    self.publish(db, run, final=final, stopping=code is not None)
-            except (ValueError, OSError, RecursionError):
-                code = code or "setup_failed"
+            code = self.check(db, run, final=final)
+            self.advance(db, run, exit_code, code)
+
+    def advance(self, db, run, exit_code, code):
+        final = exit_code is not None
+        row = self.database.require_fight(db, run.fight_id)
+        code = code or row["stop_code"]
+        if run.broken:
+            code = code or "other"
             if final:
+                code = self.finish_code(run, code)
                 self.clean_standin(row)
-                self.finish(db, run, exit_code, code)
+                self.end(db, run.fight_id, code)
                 self.run = None
-            elif code:
-                self.mark_stopping(db, run.fight_id, code)
-                self.stop(db, self.database.require_fight(db, run.fight_id))
+                return
+        if not final:
+            if self.clock() >= run.deadline and code in (None, "cancelled"):
+                code = "timed_out"
+            elif self.cancel_on_shutdown():
+                code = code or "cancelled"
+        try:
+            if not run.broken and not run.muted and (final or not run.events.behind):
+                self.publish(db, run, final=final, stopping=code is not None)
+        except (ValueError, OSError, RecursionError):
+            code = code or "setup_failed"
+        if final:
+            self.clean_standin(row)
+            self.finish(db, run, exit_code, code)
+            self.run = None
+        elif code:
+            self.mark_stopping(db, run.fight_id, code)
+            self.stop(db, self.database.require_fight(db, run.fight_id))
+
+    clock = staticmethod(time.monotonic)
+
+    def cancel_on_shutdown(self):
+        return self.closing.is_set()
 
     def check(self, db, run, *, final):
+        code = self.inspect_output(run, final=final)
+        if run.unsafe:
+            self.database.hold_exports(db, run.fight_id)
+        return code
+
+    @staticmethod
+    def inspect_output(run, *, final):
         """Read what is new and look for logins in it, before anything of it is published."""
         code = None
         if not run.muted:
@@ -483,8 +513,11 @@ class LiveController:
                 run.events.check_artifacts(final=final, logs=True)
             except LogProblem as problem:
                 run.unsafe, code = True, problem.code
-        if run.unsafe:
-            self.database.hold_exports(db, run.fight_id)  # Every time, in case an earlier save was undone.
+        return code
+
+    def finish_code(self, run, code, result_code=None):
+        if code != "timed_out" and (self.unclean(run) or result_code == "cleanup_failed"):
+            return "cleanup_failed"
         return code
 
     @staticmethod
@@ -531,9 +564,7 @@ class LiveController:
             result = None
             code = code or "setup_failed"
         result_code = no_contest_code(result)
-        if code != "timed_out":
-            if self.unclean(run) or result_code == "cleanup_failed":
-                code = "cleanup_failed"  # First, because someone has to check the fighters by hand.
+        code = self.finish_code(run, code, result_code)
         if code is None and exit_code != 0:
             code = result_code if exit_code == 3 else "setup_failed"
         if run.muted:
