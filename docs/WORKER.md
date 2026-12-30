@@ -78,6 +78,7 @@ The release therefore holds `scripts/experiments/0b3/BUG.md`, `fixture/` and `hi
 | Not heard from for 10 minutes | The referee asks to stop. After 5 more minutes it ends the fight as `cleanup_failed`, because nobody confirmed that the fighters are clean. A worker that comes back gets `410` and stops |
 | The worker program dies | Its next start reads `.tools/worker/job.json`, finds the controller by process ID and start time, and goes on. It never starts a controller twice for one job. If the controller died too, it reports `exit_code: null` |
 | `td-ref` restarts | Jobs and files are on disk. The server reads the files again, checks that the saved events are exactly the start of what they give, and goes on. If not, it ends the fight as `referee_restarted` |
+| Asked to stop, but the worker never reports the end | After 5 minutes the fight ends as `cleanup_failed`, or as `unsafe_output` or `timed_out` if that was the reason |
 | A fight outlives its limit plus 15 minutes from the claim | `timed_out`, as for a local fight |
 | Two workers | Only one gets the job. A lock on ZimaOS allows one worker, and the lock of `run-fight.sh` one controller |
 

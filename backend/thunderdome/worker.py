@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -253,6 +254,14 @@ def controller_command(root, spec):
     return [script, "--stand-in", a, b, str(spec["limit_ms"] // 1000)]
 
 
+def seconds(value):
+    """The API writes every time as text. None if this is not one."""
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
 def numeric(value):
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
@@ -267,8 +276,8 @@ def valid_job(job, real, used):
             or not isinstance(spec["fight_id"], str) or not FIGHT_ID.fullmatch(spec["fight_id"])
             or spec["bug_id"] != BUG_ID or type(spec["limit_ms"]) is not int
             or not 1000 <= spec["limit_ms"] <= 600000 or spec["limit_ms"] % 1000
-            or not numeric(job.get("approved_at")) or not numeric(job.get("expires_at"))
-            or job["expires_at"] <= job["approved_at"] or type(job.get("lease_seconds")) is not int
+            or (approved := seconds(job.get("approved_at"))) is None or (expires := seconds(job.get("expires_at"))) is None
+            or expires <= approved or type(job.get("lease_seconds")) is not int
             or job["lease_seconds"] != LEASE or job.get("spec_sha256") != materials.digest(spec)):
         return False
     standin = spec["standin"]
@@ -464,7 +473,7 @@ class Worker:
 
     def can_launch(self):
         now = time.time()
-        return now <= min(self.job["expires_at"], self.state["claimed_at"] + LEASE)
+        return now <= min(seconds(self.job["expires_at"]), self.state["claimed_at"] + LEASE)
 
     def running(self):
         if self.child is not None and self.child.poll() is not None:

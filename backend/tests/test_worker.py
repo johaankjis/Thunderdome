@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from datetime import UTC, datetime
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,13 +24,17 @@ FIGHT = "f_unit-test"
 EVENT = b'{"type":"item.completed"}\n'
 
 
+def iso(at):
+    return datetime.fromtimestamp(at, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def job(**changes):
     now = time.time()
     spec = {"version": 1, "job_id": JOB, "fight_id": FIGHT, "mode": "standin",
             "limit_ms": 1000, "standin": {"a": "good", "b": "review"}, "bug_id": "b_tabsplit",
             "materials_sha256": materials.materials_sha256(), **changes}
     return {"job_id": spec["job_id"], "spec": spec, "spec_sha256": materials.digest(spec),
-            "approved_at": now - 60, "expires_at": now + 540, "lease_seconds": 60}
+            "approved_at": iso(now - 60), "expires_at": iso(now + 540), "lease_seconds": 60}
 
 
 def file_report(files):
@@ -253,7 +258,7 @@ def test_rejects_invalid_or_unapproved_jobs(rig, change):
     if change == "hash":
         rig.job["spec_sha256"] = "0" * 64
     if change == "expired":
-        rig.job["expires_at"] = time.time() - 1
+        rig.job["expires_at"] = iso(time.time() - 1)
     real = {"wrong-real": "f_another", "used-real": FIGHT}.get(change)
     client = rig.make(real)
     if change == "used-real":

@@ -442,7 +442,7 @@ def test_unsafe_output_blocks_publication_and_holds_exports(worker_env, contract
             assert runner.heartbeat().json() == {"action": "stop"}
         exports = client.get("/api/owner/exports", headers=OWNER_AUTH).json()
         assert fight_id in exports["held_by"]
-        clock[0] += 181
+        clock[0] += 301
         result = replay(client, url, contract)
         assert result["fight"]["no_contest_code"] == "unsafe_output"
         assert [item["type"] for item in result["events"]] == ["no_contest"]

@@ -68,6 +68,7 @@ class WorkerTiming(LiveTiming):
     approval: float = 600
     silence: float = 600
     disconnect_grace: float = 300
+    stop_grace: float = 300  # The worker hears of it later and gives its controller 180 seconds of its own.
     connected: float = 30
 
 
