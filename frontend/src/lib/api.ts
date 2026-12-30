@@ -50,7 +50,7 @@ async function requestJson<T>(path: string, options: RequestOptions = {}): Promi
     Accept: 'application/json',
   };
   if (token) {
-    headers.Authorization = `Bearer ${token}`;
+    headers['X-Thunderdome-Owner'] = token;
   }
   let serializedBody: string | undefined;
   if (body !== undefined) {
@@ -192,7 +192,7 @@ export async function getScoreboard(
   );
 }
 
-// Owner-only endpoints. Token is sent only in the Authorization header.
+// Owner-only endpoints. Token is sent only in the X-Thunderdome-Owner header.
 export async function getOwnerOptions(
   token: string,
   signal?: AbortSignal,
@@ -344,7 +344,7 @@ export async function getOriginalPatch(
 ): Promise<Blob> {
   const response = await fetch(
     `/api/owner/fights/${encodeURIComponent(fightId)}/patch/${corner}`,
-    { headers: { Authorization: `Bearer ${token}` } },
+    { headers: { 'X-Thunderdome-Owner': token } },
   );
   if (!response.ok) {
     throw new ApiError(

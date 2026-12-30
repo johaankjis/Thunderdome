@@ -16,6 +16,7 @@ export interface DecisionPanelProps {
   mode: 'live' | 'replay';
   decisionRevealed: boolean;
   onSkipToDecision?: () => void;
+  approvalExpired?: boolean;
 }
 
 function CornerScorecard({
@@ -206,6 +207,7 @@ export function DecisionPanel({
   mode,
   decisionRevealed,
   onSkipToDecision,
+  approvalExpired = false,
 }: DecisionPanelProps) {
   if (mode === 'replay' && !decisionRevealed) {
     return (
@@ -228,6 +230,7 @@ export function DecisionPanel({
 
   if (fight.status === 'pending' || fight.status === 'running' || fight.status === 'grading') {
     const stageInfo = fightStageInfo(fight.stage, fight.status);
+    const isPendingUnstarted = fight.status === 'pending' && fight.stage === null;
     return (
       <section className="decision-pending" aria-labelledby="decision-heading">
         <h2 id="decision-heading" className="section-heading">
@@ -236,11 +239,15 @@ export function DecisionPanel({
         <p className="decision-pending__text">
           {stageInfo?.code === 'stopping'
             ? 'Cancel requested. Cleaning up both fighters before the fight ends.'
-            : stageInfo?.code === 'preparing' || fight.status === 'pending'
+            : stageInfo?.code === 'preparing'
               ? 'Restoring the fighters, the bell has not rung. Decision and patches appear after both corners finish.'
-              : stageInfo?.code === 'grading' || fight.status === 'grading'
-                ? 'Both corners have stopped. The referee is grading patches against visible and hidden tests.'
-                : 'Fight in progress. Both patches will be graded against hidden tests after the fighters stop.'}
+              : isPendingUnstarted
+                ? approvalExpired
+                  ? 'The approval expired before the worker picked up this fight. Nothing ran, so no decision or patches were recorded.'
+                  : 'This fight is not running. Its approval expired before pickup, or it has not been started yet.'
+                : stageInfo?.code === 'grading' || fight.status === 'grading'
+                  ? 'Both corners have stopped. The referee is grading patches against visible and hidden tests.'
+                  : 'Fight in progress. Both patches will be graded against hidden tests after the fighters stop.'}
         </p>
       </section>
     );

@@ -47,6 +47,7 @@ export interface ArenaProps {
   ownerControls?: React.ReactNode;
   replayControls?: ReplayControlsProps;
   announcement?: string;
+  approvalExpired?: boolean;
 }
 
 function renderEventDetail(event: FightEvent): string | null {
@@ -148,6 +149,7 @@ export function Arena({
   ownerControls,
   replayControls,
   announcement,
+  approvalExpired = false,
 }: ArenaProps) {
   const [mobileCornerFilter, setMobileCornerFilter] = useState<'both' | 'a' | 'b'>('both');
 
@@ -176,6 +178,7 @@ export function Arena({
   );
 
   const stageInfo = mode === 'live' && !isWaitingForReview(fight) ? fightStageInfo(fight.stage, fight.status) : null;
+  const isPendingUnstarted = mode === 'live' && fight.status === 'pending' && fight.stage === null;
 
   const progressPct =
     fightClockMs !== null && fight.limit_ms > 0
@@ -231,16 +234,22 @@ export function Arena({
                   ? `STAGE: ${stageInfo.label.toUpperCase()}`
                   : isWaitingForReview(fight)
                     ? 'WAITING FOR MANUAL REVIEW'
-                    : 'RINGSIDE CLOCK'
+                    : isPendingUnstarted
+                      ? approvalExpired
+                        ? 'APPROVAL EXPIRED'
+                        : 'WAITING FOR START'
+                      : 'RINGSIDE CLOCK'
                 : 'FIGHT CLOCK'}
             </span>
             <div className="clock-readout__digits tabular">
               <span>
                 {fightClockMs !== null
                   ? formatClockMs(fightClockMs)
-                  : mode === 'live' && (stageInfo?.code === 'preparing' || fight.status === 'pending')
+                  : mode === 'live' && stageInfo?.code === 'preparing'
                     ? 'Waiting for bell'
-                    : 'Not recorded'}
+                    : isPendingUnstarted
+                      ? 'Not started'
+                      : 'Not recorded'}
               </span>
               <span className="clock-readout__limit"> / {formatLimitMs(fight.limit_ms)} limit</span>
             </div>
@@ -252,13 +261,24 @@ export function Arena({
             <span className="live-stage-bar__tag">{stageInfo.label}</span>
             <span className="live-stage-bar__text">{stageInfo.description}</span>
           </div>
+        ) : isPendingUnstarted ? (
+          <div className="live-stage-bar" role="status">
+            <span className="live-stage-bar__tag">
+              {approvalExpired ? 'Approval expired' : 'Pending'}
+            </span>
+            <span className="live-stage-bar__text">
+              {approvalExpired
+                ? 'The 10-minute approval expired before the worker picked up this fight. Nothing ran.'
+                : 'Approval expired or fight has not been started yet. Nothing is running.'}
+            </span>
+          </div>
         ) : null}
 
         <div className="clock-progress" aria-hidden="true">
           <div className="clock-progress__fill" style={{ width: `${progressPct}%` }} />
         </div>
 
-        {mode === 'live' && liveConnectionState ? (
+        {mode === 'live' && liveConnectionState && !isPendingUnstarted ? (
           <div className="live-stream-bar">
             <span className={`stream-pill stream-pill--${liveConnectionState}`}>
               {liveConnectionState === 'connected'
@@ -435,9 +455,11 @@ export function Arena({
                   <span className="corner-panel__clock tabular mono">
                     {clockValue !== null
                       ? formatClockMs(clockValue)
-                      : mode === 'live' && (stageInfo?.code === 'preparing' || fight.status === 'pending')
+                      : mode === 'live' && stageInfo?.code === 'preparing'
                         ? 'Waiting'
-                        : 'Not recorded'}
+                        : isPendingUnstarted
+                          ? 'Not started'
+                          : 'Not recorded'}
                   </span>
                 </header>
 
@@ -449,9 +471,11 @@ export function Arena({
 
                 {items.length === 0 ? (
                   <p className="corner-empty">
-                    {stageInfo?.code === 'preparing' || fight.status === 'pending'
+                    {stageInfo?.code === 'preparing'
                       ? 'Restoring the fighters, the bell has not rung.'
-                      : 'No events recorded yet at this point in the fight.'}
+                      : isPendingUnstarted
+                        ? 'The approval expired before pickup, or this fight has not started. Nothing ran.'
+                        : 'No events recorded yet at this point in the fight.'}
                   </p>
                 ) : (
                   <ol className="event-list">

@@ -55,6 +55,7 @@ const VALID_NO_CONTEST_CODES = new Set([
   'usage_limit',
   'setup_failed',
   'provider_failure',
+  'connection_lost',
   'grading_failed',
   'cleanup_failed',
   'cancelled',
@@ -63,6 +64,7 @@ const VALID_NO_CONTEST_CODES = new Set([
   'unsafe_output',
   'other',
 ]);
+const VALID_WORKER_JOB_STATES = new Set(['queued', 'claimed', 'reported']);
 const VALID_STANDIN_SCRIPTS = new Set([
   'good',
   'wrong',
@@ -87,6 +89,8 @@ const VALID_EVENT_TYPES = new Set([
   'crash',
   'grade',
   'foul',
+  'review',
+  'ruling',
   'decision',
   'no_contest',
 ]);
@@ -121,10 +125,10 @@ function assertEventEnums(event: JsonWidened<FightEvent>): asserts event is Figh
   expect(typeof event.text).toBe('string');
 }
 
-describe('contracts/examples/ conform to TypeScript API types (v5)', () => {
+describe('contracts/examples/ conform to TypeScript API types (v6)', () => {
   it('validates health.json', () => {
     expect(checkedHealth.status).toBe('ok');
-    expect(checkedHealth.contract_version).toBe(5);
+    expect(checkedHealth.contract_version).toBe(6);
     expect(typeof checkedHealth.live_fights_enabled).toBe('boolean');
     expect(VALID_LIVE_MODES.has(checkedHealth.live_mode)).toBe(true);
     expect(
@@ -176,6 +180,24 @@ describe('contracts/examples/ conform to TypeScript API types (v5)', () => {
     expect(checkedOwnerOptions.limit_ms.default).toBeLessThanOrEqual(
       checkedOwnerOptions.limit_ms.max,
     );
+    expect('worker' in checkedOwnerOptions).toBe(true);
+    const worker = checkedOwnerOptions.worker;
+    expect(worker === null || typeof worker === 'object').toBe(true);
+    if (worker !== null && worker !== undefined) {
+      expect(typeof worker.connected).toBe('boolean');
+      expect(worker.last_seen_at === null || typeof worker.last_seen_at === 'string').toBe(true);
+      expect(worker.job === null || typeof worker.job === 'object').toBe(true);
+      if (worker.job !== null && worker.job !== undefined) {
+        expect(typeof worker.job.job_id).toBe('string');
+        expect(typeof worker.job.fight_id).toBe('string');
+        expect(VALID_WORKER_JOB_STATES.has(worker.job.state)).toBe(true);
+        expect(typeof worker.job.approved_at).toBe('string');
+        expect(typeof worker.job.expires_at).toBe('string');
+        expect(
+          worker.job.claimed_at === null || typeof worker.job.claimed_at === 'string',
+        ).toBe(true);
+      }
+    }
   });
 
   it('validates exports.json', () => {

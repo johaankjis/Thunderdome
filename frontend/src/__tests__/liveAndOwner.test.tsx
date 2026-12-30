@@ -7,7 +7,11 @@ import replayPointsJson from '../../../contracts/examples/replay-f_sample_points
 import { App } from '../App';
 import type { ExportList, Fight, FightEvent, OwnerOptions, Replay } from '../types/api';
 
-const sampleOwnerOptions = ownerOptionsJson as unknown as OwnerOptions;
+const rawSampleOwnerOptions = ownerOptionsJson as unknown as OwnerOptions;
+const sampleOwnerOptions: OwnerOptions = {
+  ...rawSampleOwnerOptions,
+  worker: rawSampleOwnerOptions.worker ?? null,
+};
 const sampleExports = exportsJson as unknown as ExportList;
 const sampleReplay = replayPointsJson as unknown as Replay;
 
@@ -158,11 +162,13 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
       fetchedUrls.push(url);
       const headers = new Headers(init?.headers);
       if (url === '/api/owner/options') {
-        expect(headers.get('Authorization')).toBe(`Bearer ${SECRET_TOKEN}`);
+        expect(headers.get('X-Thunderdome-Owner')).toBe(SECRET_TOKEN);
+        expect(headers.get('Authorization')).toBeNull();
         return jsonResponse({ ...sampleOwnerOptions, live_mode: 'off', kind: null });
       }
       if (url === '/api/owner/exports') {
-        expect(headers.get('Authorization')).toBe(`Bearer ${SECRET_TOKEN}`);
+        expect(headers.get('X-Thunderdome-Owner')).toBe(SECRET_TOKEN);
+        expect(headers.get('Authorization')).toBeNull();
         return jsonResponse(sampleExports);
       }
       return jsonResponse({ error: { code: 'not_found', message: 'Not found' } }, 404);
@@ -230,13 +236,14 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
       const url = String(input);
       if (url === '/api/owner/options' && init?.method === 'GET') {
         const headers = new Headers(init?.headers);
-        if (headers.get('Authorization') === 'Bearer bad-token') {
+        expect(headers.get('Authorization')).toBeNull();
+        if (headers.get('X-Thunderdome-Owner') === 'bad-token') {
           return jsonResponse(
             { error: { code: 'unauthorized', message: 'Invalid token' } },
             401,
           );
         }
-        if (headers.get('Authorization') === 'Bearer disabled-token') {
+        if (headers.get('X-Thunderdome-Owner') === 'disabled-token') {
           return jsonResponse(
             { error: { code: 'owner_access_disabled', message: 'Disabled' } },
             503,
@@ -374,6 +381,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
       standin_scripts: [],
       limit_ms: { min: 600000, max: 600000, default: 600000 },
       active_fight_id: null,
+      worker: null,
     };
     const createdReal = makeActiveFight({
       id: 'f_real_exp_1',
@@ -924,7 +932,9 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
           return jsonResponse(sampleExports);
         }
         if (url === `/api/owner/fights/${waiting.id}/review`) {
-          expect((init?.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET_TOKEN}`);
+          const headers = new Headers(init?.headers);
+          expect(headers.get('X-Thunderdome-Owner')).toBe(SECRET_TOKEN);
+          expect(headers.get('Authorization')).toBeNull();
           const file = { name: 'tests/test_split.py', change: 'changed', readable: true };
           return jsonResponse({
             fight_id: waiting.id,
@@ -940,8 +950,16 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
             rulings: [],
           });
         }
+        if (url === `/api/owner/fights/${waiting.id}/patch/a`) {
+          const headers = new Headers(init?.headers);
+          expect(headers.get('X-Thunderdome-Owner')).toBe(SECRET_TOKEN);
+          expect(headers.get('Authorization')).toBeNull();
+          return new Response('diff --git a/x.py b/x.py\n', { status: 200 });
+        }
         if (url.endsWith('/review')) {
-          expect((init?.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET_TOKEN}`);
+          const headers = new Headers(init?.headers);
+          expect(headers.get('X-Thunderdome-Owner')).toBe(SECRET_TOKEN);
+          expect(headers.get('Authorization')).toBeNull();
           bodies.push(JSON.parse(String(init?.body)));
           return jsonResponse({ error: { code: 'already_ruled', message: 'x' } }, 409);
         }
@@ -969,6 +987,25 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     await user.type(await screen.findByLabelText(/Reason/), 'Same check');
     expect(screen.queryByRole('button', { name: 'Cancel fight' })).not.toBeInTheDocument();
     expect(await screen.findByLabelText('Changes in tests/test_split.py')).toHaveTextContent('+assert \\u{202e}new');
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const createObjSpy = vi.fn(() => 'blob:patch-a');
+    const revokeObjSpy = vi.fn();
+    URL.createObjectURL = createObjSpy;
+    URL.revokeObjectURL = revokeObjSpy;
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    try {
+      await user.click(screen.getByRole('button', { name: 'Download the original patch (private)' }));
+      await waitFor(() => {
+        expect(createObjSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
     await user.click(screen.getByRole('button', { name: 'Allow it' }));
     expect(bodies).toEqual([
       { corner: 'a', review: 0, ruling: 'allowed', patch_sha256: DIGEST, note: 'Same check' },
@@ -1012,5 +1049,412 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     expect(scriptB).toHaveFocus();
     await user.tab();
     expect(limitInput).toHaveFocus();
+  });
+
+  it('shows ZimaOS worker status, job states, 5s polling rules, and omits setup_failure when not in standin_scripts', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let optionsCalls = 0;
+    let currentOptions: OwnerOptions = {
+      ...sampleOwnerOptions,
+      standin_scripts: ['good', 'wrong', 'crash', 'slow', 'login', 'usage_limit', 'review'],
+      active_fight_id: 'f_worker_job_1',
+      worker: {
+        connected: false,
+        last_seen_at: '2026-12-30T22:40:00Z',
+        job: {
+          job_id: 'j_11111111111111111111111111111111',
+          fight_id: 'f_worker_job_1',
+          state: 'queued',
+          approved_at: '2026-12-30T22:50:00Z',
+          expires_at: '2026-12-30T23:00:00Z',
+          claimed_at: null,
+        },
+      },
+    };
+    const activeJobFight = makeActiveFight({
+      id: 'f_worker_job_1',
+      status: 'pending',
+      stage: 'preparing',
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/owner/options') {
+        optionsCalls += 1;
+        return jsonResponse(currentOptions);
+      }
+      if (url === '/api/owner/exports') {
+        return jsonResponse(sampleExports);
+      }
+      if (url === '/api/fights/f_worker_job_1') {
+        return jsonResponse(activeJobFight);
+      }
+      return jsonResponse({ fights: [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const view = render(<App initialPath="/owner" />);
+
+    await user.type(screen.getByLabelText('Owner token'), SECRET_TOKEN);
+    await user.click(screen.getByRole('button', { name: 'Unlock office' }));
+
+    // Worker disconnected + queued job + plain warning
+    const workerSection = await screen.findByRole('region', { name: 'ZimaOS Worker' });
+    expect(within(workerSection).getByText('ZimaOS worker not connected')).toBeInTheDocument();
+    expect(within(workerSection).getByText('2026-12-30 22:40:00 UTC')).toBeInTheDocument();
+    expect(within(workerSection).getByRole('link', { name: 'f_worker_job_1' })).toHaveAttribute(
+      'href',
+      '/fights/f_worker_job_1',
+    );
+    expect(
+      within(workerSection).getByText(
+        /Waiting for pickup \(approval expires 2026-12-30 23:00:00 UTC\)/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(workerSection).getByText('Start the worker on ZimaOS, or this approval expires.'),
+    ).toBeInTheDocument();
+
+    // Stand-in script selects must not offer setup_failure when server does not list it.
+    const scriptASelect = screen.getByLabelText(/corner a stand-in script/i);
+    const scriptBSelect = screen.getByLabelText(/corner b stand-in script/i);
+    expect(within(scriptASelect).queryByRole('option', { name: /setup_failure/i })).toBeNull();
+    expect(within(scriptBSelect).queryByRole('option', { name: /setup_failure/i })).toBeNull();
+
+    // Even if page becomes hidden, 5s polling continues while a job is open.
+    const origVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    currentOptions = {
+      ...currentOptions,
+      worker: {
+        connected: true,
+        last_seen_at: '2026-12-30T22:50:05Z',
+        job: {
+          ...currentOptions.worker!.job!,
+          state: 'claimed',
+          claimed_at: '2026-12-30T22:50:04Z',
+        },
+      },
+    };
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+
+    expect(within(workerSection).getByText('ZimaOS worker connected')).toBeInTheDocument();
+    expect(within(workerSection).getByText('2026-12-30 22:50:05 UTC')).toBeInTheDocument();
+    expect(
+      within(workerSection).getByText(/Picked up \(2026-12-30 22:50:04 UTC\)/),
+    ).toBeInTheDocument();
+    expect(
+      within(workerSection).queryByText('Start the worker on ZimaOS, or this approval expires.'),
+    ).not.toBeInTheDocument();
+
+    // Next 5s poll transitions job to reported -> "Results received", then job closes.
+    currentOptions = {
+      ...currentOptions,
+      worker: {
+        connected: true,
+        last_seen_at: '2026-12-30T22:50:10Z',
+        job: {
+          ...currentOptions.worker!.job!,
+          state: 'reported',
+        },
+      },
+    };
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(within(workerSection).getByText('Results received')).toBeInTheDocument();
+
+    // Once job closes while document is still hidden, polling pauses!
+    currentOptions = {
+      ...currentOptions,
+      active_fight_id: null,
+      worker: {
+        connected: true,
+        last_seen_at: '2026-12-30T22:50:15Z',
+        job: null,
+      },
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(within(workerSection).getByText('None')).toBeInTheDocument();
+    const callsAfterJobClosedHidden = optionsCalls;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(11000);
+    });
+    expect(optionsCalls).toBe(callsAfterJobClosedHidden);
+
+    // Making the page visible again resumes 5s polling, and unmount stops it completely.
+    if (origVisibility) {
+      Object.defineProperty(document, 'visibilityState', origVisibility);
+    } else {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      });
+    }
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(optionsCalls).toBeGreaterThan(callsAfterJobClosedHidden);
+
+    const callsBeforeUnmount = optionsCalls;
+    view.unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15000);
+    });
+    expect(optionsCalls).toBe(callsBeforeUnmount);
+  });
+
+  it('confirms single-run 10-minute ZimaOS approval in worker real mode, stays on /owner, and shows scripts/worker/start --real <fight id>', async () => {
+    let currentOptions: OwnerOptions = {
+      live_mode: 'real',
+      kind: 'experiment',
+      bugs: [{ id: 'b_tabsplit', title: 'Splitting a bill loses money', type: 'python' }],
+      a: { tool: 'claude', tool_name: 'Claude Code' },
+      b: { tool: 'codex', tool_name: 'Codex' },
+      standin_scripts: [],
+      limit_ms: { min: 600000, max: 600000, default: 600000 },
+      active_fight_id: null,
+      worker: {
+        connected: false,
+        last_seen_at: null,
+        job: null,
+      },
+    };
+    const createdReal = makeActiveFight({
+      id: 'f_worker_real_88',
+      kind: 'experiment',
+      limit_ms: 600000,
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/owner/options') {
+        return jsonResponse(currentOptions);
+      }
+      if (url === '/api/owner/exports') {
+        return jsonResponse({ connected: false, held_by: [], exports: [] });
+      }
+      if (url === '/api/fights' && init?.method === 'POST') {
+        return jsonResponse(createdReal, 201);
+      }
+      if (url === '/api/fights/f_worker_real_88/start' && init?.method === 'POST') {
+        currentOptions = {
+          ...currentOptions,
+          active_fight_id: 'f_worker_real_88',
+          worker: {
+            connected: false,
+            last_seen_at: null,
+            job: {
+              job_id: 'j_88888888888888888888888888888888',
+              fight_id: 'f_worker_real_88',
+              state: 'queued',
+              approved_at: '2026-12-30T22:55:00Z',
+              expires_at: '2026-12-30T23:05:00Z',
+              claimed_at: null,
+            },
+          },
+        };
+        return jsonResponse(createdReal, 202);
+      }
+      if (url === '/api/fights/f_worker_real_88') {
+        return jsonResponse(createdReal);
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'Not found' } }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    render(<App initialPath="/owner" />);
+
+    await user.type(screen.getByLabelText('Owner token'), SECRET_TOKEN);
+    await user.click(screen.getByRole('button', { name: 'Unlock office' }));
+
+    await user.click(await screen.findByRole('button', { name: 'Start real setup test' }));
+
+    const confirmRegion = screen.getByRole('region', { name: 'Confirm real setup test' });
+    expect(confirmRegion).toHaveTextContent(/approves one single run/i);
+    expect(confirmRegion).toHaveTextContent(/expires after 10 minutes/i);
+    expect(confirmRegion).toHaveTextContent(/ZimaOS must also be started for this fight/i);
+
+    await user.click(screen.getByRole('button', { name: 'Confirm and start setup test' }));
+
+    // Must stay on the owner page and show the fight ID + exact command in the worker status card.
+    const workerSection = await screen.findByRole('region', { name: 'ZimaOS Worker' });
+    await waitFor(() => {
+      expect(
+        within(workerSection).getByText('scripts/worker/start --real f_worker_real_88'),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole('heading', { level: 1, name: "Promoter's Office" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Fight arena' })).not.toBeInTheDocument();
+    expect(
+      within(workerSection).getByRole('link', { name: 'f_worker_real_88' }),
+    ).toHaveAttribute('href', '/fights/f_worker_real_88');
+  });
+
+  it('handles an expired approval (preparing back to pending with stage null) cleanly on both OwnerPage and FightPage', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let fightState: Fight = makeActiveFight({
+      id: 'f_expired_1',
+      status: 'pending',
+      stage: 'preparing',
+    });
+    let currentOptions: OwnerOptions = {
+      ...sampleOwnerOptions,
+      active_fight_id: 'f_expired_1',
+      worker: {
+        connected: false,
+        last_seen_at: null,
+        job: {
+          job_id: 'j_99999999999999999999999999999999',
+          fight_id: 'f_expired_1',
+          state: 'queued',
+          approved_at: '2026-12-30T22:45:00Z',
+          expires_at: '2026-12-30T22:55:00Z',
+          claimed_at: null,
+        },
+      },
+    };
+    const nextFight = makeActiveFight({
+      id: 'f_fresh_2',
+      status: 'pending',
+      stage: 'preparing',
+    });
+    let createdNewFight = false;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/owner/options') {
+        return jsonResponse(currentOptions);
+      }
+      if (url === '/api/owner/exports') {
+        return jsonResponse(sampleExports);
+      }
+      if (url === '/api/fights/f_expired_1') {
+        return jsonResponse(fightState);
+      }
+      if (url.startsWith('/api/fights/f_expired_1/events')) {
+        return jsonResponse({ events: [] });
+      }
+      if (url === '/api/fights' && init?.method === 'POST') {
+        createdNewFight = true;
+        return jsonResponse(nextFight, 201);
+      }
+      if (url === '/api/fights/f_fresh_2/start' && init?.method === 'POST') {
+        return jsonResponse(nextFight, 202);
+      }
+      if (url === '/api/fights/f_fresh_2') {
+        return jsonResponse(nextFight);
+      }
+      if (url.startsWith('/api/fights/f_fresh_2/events')) {
+        return jsonResponse({ events: [] });
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'Not found' } }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const ownerRender = render(<App initialPath="/owner" />);
+
+    await user.type(screen.getByLabelText('Owner token'), SECRET_TOKEN);
+    await user.click(screen.getByRole('button', { name: 'Unlock office' }));
+
+    expect(
+      await screen.findByRole('button', { name: 'Create and start sample fight' }),
+    ).toBeDisabled();
+
+    // Approval expires: fight goes back to pending with stage null, job disappears.
+    fightState = { ...fightState, status: 'pending', stage: null };
+    currentOptions = {
+      ...currentOptions,
+      active_fight_id: null,
+      worker: {
+        connected: false,
+        last_seen_at: null,
+        job: null,
+      },
+    };
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+
+    expect(
+      await screen.findByText(/Approval expired for fight f_expired_1 before the worker picked it up/i),
+    ).toBeInTheDocument();
+    // Creating a new fight is now re-enabled; navigate to FightPage with owner token active.
+    const startBtn = screen.getByRole('button', { name: 'Create and start sample fight' });
+    expect(startBtn).toBeEnabled();
+    await user.click(startBtn);
+    expect(createdNewFight).toBe(true);
+
+    // Now on FightPage (/fights/f_fresh_2) with owner token in memory while preparing.
+    expect(
+      await screen.findByText('Restoring the fighters, the bell has not rung'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel fight' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(MockEventSource.instances).toHaveLength(1);
+    });
+    const stream = MockEventSource.instances[0]!;
+
+    // Approval expires on the server (preparing -> pending with stage null).
+    const expiredFreshFight: Fight = { ...nextFight, status: 'pending', stage: null };
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/fights/f_fresh_2') {
+        return jsonResponse(expiredFreshFight);
+      }
+      if (url.startsWith('/api/fights/f_fresh_2/events')) {
+        return jsonResponse({ events: [] });
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'Not found' } }, 404);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+
+    expect(
+      await screen.findByText(
+        'The 10-minute approval expired before the worker picked up this fight. Nothing ran.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Restoring the fighters, the bell has not rung'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel fight' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: "Open Promoter's Office" })).toHaveAttribute(
+      'href',
+      '/owner',
+    );
+    expect(stream.closed).toBe(true);
+    // Must not reopen EventSource in a loop after closing.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(MockEventSource.instances).toHaveLength(1);
+    ownerRender.unmount();
   });
 });

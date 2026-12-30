@@ -14,6 +14,7 @@ import type {
   NoContestCode,
   Review,
   StandinScript,
+  WorkerJob,
 } from '../types/api';
 
 export function formatDurationMs(ms: number | null): string {
@@ -144,13 +145,11 @@ export function fightStageInfo(
   const effective: Exclude<FightStage, null> | null =
     stage !== null
       ? stage
-      : status === 'pending'
-        ? 'preparing'
-        : status === 'running'
-          ? 'fighting'
-          : status === 'grading'
-            ? 'grading'
-            : null;
+      : status === 'running'
+        ? 'fighting'
+        : status === 'grading'
+          ? 'grading'
+          : null;
 
   if (effective === null) {
     return null;
@@ -276,6 +275,17 @@ export function exportStatusLabel(status: ExportStatus): string {
       return 'Done';
     case 'failed':
       return 'Failed';
+  }
+}
+
+export function workerJobStateLabel(job: WorkerJob): string {
+  switch (job.state) {
+    case 'queued':
+      return `Waiting for pickup (approval expires ${formatUtcDate(job.expires_at)})`;
+    case 'claimed':
+      return job.claimed_at ? `Picked up (${formatUtcDate(job.claimed_at)})` : 'Picked up';
+    case 'reported':
+      return 'Results received';
   }
 }
 

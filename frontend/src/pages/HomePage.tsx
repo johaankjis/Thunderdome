@@ -146,6 +146,11 @@ export function HomePage() {
             </strong>
             {mainStage ? (
               <p>{mainStage.description}</p>
+            ) : mainEvent.status === 'pending' && mainEvent.stage === null ? (
+              <p>
+                This fight is not running. Its approval expired before pickup, or it has not been
+                started yet.
+              </p>
             ) : mainEvent.status === 'no_contest' ? (
               <>
                 {mainEvent.no_contest_code !== null && mainNoContestExplanation ? (

@@ -21,12 +21,14 @@ import {
   formatOwnerError,
   formatUtcDate,
   standinScriptLabel,
+  workerJobStateLabel,
 } from '../lib/format';
 import { useOwnerToken } from '../lib/ownerAuth';
 import { Link, useRouter } from '../router';
 import type { ExportList, Fight, OwnerOptions, StandinScript } from '../types/api';
 
 const REAL_LIMIT_MS = 600000;
+const OWNER_POLL_INTERVAL_MS = 5000;
 
 export function OwnerPage() {
   const { navigate } = useRouter();
@@ -59,6 +61,17 @@ export function OwnerPage() {
 
   // Real mode second explicit confirmation state
   const [realConfirmOpen, setRealConfirmOpen] = useState(false);
+  const [approvedRealFightId, setApprovedRealFightId] = useState<string | null>(null);
+  const sawWorkerJobForRef = useRef<string | null>(null);
+
+  // Worker & approval expiry tracking
+  const trackedApprovalFightIdRef = useRef<string | null>(null);
+  const [expiredApprovalFightId, setExpiredApprovalFightId] = useState<string | null>(null);
+  const limitInitializedRef = useRef(false);
+  const pollInFlightRef = useRef(false);
+  const [isPageVisible, setIsPageVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  );
 
   // Cancel confirmation state
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
@@ -93,15 +106,23 @@ export function OwnerPage() {
             : nextOptions.standin_scripts[0]!,
       );
     }
-    setLimitSeconds(String(Math.round(nextOptions.limit_ms.default / 1000)));
+    if (!limitInitializedRef.current) {
+      limitInitializedRef.current = true;
+      setLimitSeconds(String(Math.round(nextOptions.limit_ms.default / 1000)));
+    }
   }, []);
 
   const handleUnauthorized = useCallback(
     (message: string) => {
       forgetToken();
+      limitInitializedRef.current = false;
+      sawWorkerJobForRef.current = null;
+      trackedApprovalFightIdRef.current = null;
       setOptions(null);
       setExportsData(null);
       setActiveFight(null);
+      setApprovedRealFightId(null);
+      setExpiredApprovalFightId(null);
       setRealConfirmOpen(false);
       setCancelConfirmOpen(false);
       setActionError(null);
@@ -110,6 +131,86 @@ export function OwnerPage() {
       setAuthError(message);
     },
     [forgetToken],
+  );
+
+  const syncActiveFightAndApproval = useCallback(
+    async (nextOptions: OwnerOptions, activeToken: string, signal?: AbortSignal) => {
+      const workerJob = nextOptions.worker?.job ?? null;
+      if (workerJob !== null) {
+        sawWorkerJobForRef.current = workerJob.fight_id;
+        setApprovedRealFightId(null);
+        if (workerJob.state === 'queued') {
+          trackedApprovalFightIdRef.current = workerJob.fight_id;
+          setExpiredApprovalFightId((prev) => (prev === workerJob.fight_id ? null : prev));
+        } else {
+          trackedApprovalFightIdRef.current = null;
+          setExpiredApprovalFightId(null);
+        }
+      } else if (sawWorkerJobForRef.current !== null) {
+        sawWorkerJobForRef.current = null;
+        setApprovedRealFightId(null);
+      }
+
+      if (nextOptions.active_fight_id) {
+        try {
+          const fight = await getFight(nextOptions.active_fight_id, signal);
+          if (signal?.aborted) {
+            return;
+          }
+          setActiveFight(fight);
+          if (fight.status === 'pending' && fight.stage === 'preparing') {
+            trackedApprovalFightIdRef.current = fight.id;
+          } else if (fight.status === 'running' || fight.status === 'grading') {
+            trackedApprovalFightIdRef.current = null;
+            setExpiredApprovalFightId(null);
+          } else if (fight.status === 'pending' && fight.stage === null) {
+            trackedApprovalFightIdRef.current = null;
+            setApprovedRealFightId((prev) => (prev === fight.id ? null : prev));
+            setExpiredApprovalFightId(fight.id);
+          }
+        } catch {
+          if (!signal?.aborted) {
+            setActiveFight(null);
+          }
+        }
+        return;
+      }
+
+      if (!signal?.aborted) {
+        setActiveFight(null);
+      }
+
+      if (!workerJob && trackedApprovalFightIdRef.current !== null) {
+        const checkFightId = trackedApprovalFightIdRef.current;
+        trackedApprovalFightIdRef.current = null;
+        try {
+          const fight = await getFight(checkFightId, signal);
+          if (signal?.aborted) {
+            return;
+          }
+          if (fight.status === 'pending' && fight.stage === null) {
+            setApprovedRealFightId((prev) => (prev === fight.id ? null : prev));
+            setExpiredApprovalFightId(fight.id);
+          } else if (
+            activeToken &&
+            (fight.status === 'finished' || fight.status === 'no_contest')
+          ) {
+            getOwnerExports(activeToken, signal)
+              .then((data) => {
+                if (!signal?.aborted) {
+                  setExportsData(data);
+                }
+              })
+              .catch(() => {
+                // Ignore background export refresh failure.
+              });
+          }
+        } catch {
+          // Ignore transient lookup failure after active_fight_id clears.
+        }
+      }
+    },
+    [],
   );
 
   const loadOfficeData = useCallback(
@@ -146,23 +247,7 @@ export function OwnerPage() {
             }
           });
 
-        const activeFightPromise = nextOptions.active_fight_id
-          ? getFight(nextOptions.active_fight_id, signal)
-              .then((fight) => {
-                if (!signal?.aborted) {
-                  setActiveFight(fight);
-                }
-              })
-              .catch(() => {
-                if (!signal?.aborted) {
-                  setActiveFight(null);
-                }
-              })
-          : Promise.resolve().then(() => {
-              if (!signal?.aborted) {
-                setActiveFight(null);
-              }
-            });
+        const activeFightPromise = syncActiveFightAndApproval(nextOptions, activeToken, signal);
 
         await Promise.all([exportsPromise, activeFightPromise]);
       } catch (err: unknown) {
@@ -185,7 +270,40 @@ export function OwnerPage() {
         }
       }
     },
-    [handleUnauthorized, syncFormDefaults],
+    [handleUnauthorized, syncActiveFightAndApproval, syncFormDefaults],
+  );
+
+  const pollOfficeData = useCallback(
+    async (activeToken: string, signal?: AbortSignal) => {
+      if (
+        pollInFlightRef.current ||
+        startInFlightRef.current ||
+        cancelInFlightRef.current ||
+        checkingTokenRef.current
+      ) {
+        return;
+      }
+      pollInFlightRef.current = true;
+      try {
+        const nextOptions = await getOwnerOptions(activeToken, signal);
+        if (signal?.aborted) {
+          return;
+        }
+        setOptions(nextOptions);
+        syncFormDefaults(nextOptions);
+        await syncActiveFightAndApproval(nextOptions, activeToken, signal);
+      } catch (err: unknown) {
+        if (signal?.aborted) {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized(formatOwnerError(err.status, err.code, err.message));
+        }
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    },
+    [handleUnauthorized, syncActiveFightAndApproval, syncFormDefaults],
   );
 
   // Load once on arrival: sample data, or live data when the token is still in memory. This must not
@@ -201,6 +319,34 @@ export function OwnerPage() {
       controller.abort();
     };
   }, [sampleMode, loadOfficeData]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      setIsPageVisible(document.visibilityState !== 'hidden');
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  const hasOpenWorkerJob = Boolean(options?.worker?.job) || approvedRealFightId !== null;
+  const shouldPollOwner =
+    !sampleMode && token !== null && options !== null && (hasOpenWorkerJob || isPageVisible);
+
+  useEffect(() => {
+    if (!shouldPollOwner || !token) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setInterval(() => {
+      void pollOfficeData(token, controller.signal);
+    }, OWNER_POLL_INTERVAL_MS);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [shouldPollOwner, token, pollOfficeData]);
 
   const handleUnlockSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -243,10 +389,8 @@ export function OwnerPage() {
           }
         });
 
-      if (nextOptions.active_fight_id) {
-        getFight(nextOptions.active_fight_id)
-          .then((fight) => setActiveFight(fight))
-          .catch(() => setActiveFight(null));
+      if (nextOptions.active_fight_id || nextOptions.worker?.job) {
+        void syncActiveFightAndApproval(nextOptions, candidate);
       } else {
         setActiveFight(null);
       }
@@ -265,10 +409,15 @@ export function OwnerPage() {
 
   const handleForgetToken = () => {
     forgetToken();
+    limitInitializedRef.current = false;
+    sawWorkerJobForRef.current = null;
+    trackedApprovalFightIdRef.current = null;
     setTokenDraft('');
     setOptions(null);
     setExportsData(null);
     setActiveFight(null);
+    setApprovedRealFightId(null);
+    setExpiredApprovalFightId(null);
     setAuthError(null);
     setOfficeError(null);
     setActionError(null);
@@ -309,6 +458,7 @@ export function OwnerPage() {
     setStartingFight(true);
     setActionError(null);
     setActionNotice(null);
+    setExpiredApprovalFightId(null);
 
     try {
       const created = await createFight(token, {
@@ -320,6 +470,7 @@ export function OwnerPage() {
         standin: { a: scriptA, b: scriptB },
       });
       await startFight(token, created.id);
+      trackedApprovalFightIdRef.current = created.id;
       navigate(`/fights/${encodeURIComponent(created.id)}`);
     } catch (err: unknown) {
       if (err instanceof ApiError) {
@@ -356,6 +507,7 @@ export function OwnerPage() {
     setStartingFight(true);
     setActionError(null);
     setActionNotice(null);
+    setExpiredApprovalFightId(null);
 
     try {
       const created = await createFight(token, {
@@ -367,7 +519,14 @@ export function OwnerPage() {
       });
       await startFight(token, created.id);
       setRealConfirmOpen(false);
-      navigate(`/fights/${encodeURIComponent(created.id)}`);
+      if (options.worker) {
+        sawWorkerJobForRef.current = null;
+        trackedApprovalFightIdRef.current = created.id;
+        setApprovedRealFightId(created.id);
+        await loadOfficeData(token);
+      } else {
+        navigate(`/fights/${encodeURIComponent(created.id)}`);
+      }
     } catch (err: unknown) {
       if (err instanceof ApiError) {
         const message = formatOwnerError(err.status, err.code, err.message);
@@ -398,6 +557,9 @@ export function OwnerPage() {
 
     try {
       const updated = await cancelFight(token, options.active_fight_id);
+      trackedApprovalFightIdRef.current = null;
+      sawWorkerJobForRef.current = null;
+      setApprovedRealFightId(null);
       setActiveFight(updated);
       setCancelConfirmOpen(false);
       setActionNotice('Cancel requested. Both fighters are being cleaned up.');
@@ -483,6 +645,18 @@ export function OwnerPage() {
   const isUnlocked = sampleMode || token !== null;
   const selectedBug = options?.bugs.find((bug) => bug.id === selectedBugId) ?? null;
   const activeStage = activeFight ? fightStageInfo(activeFight.stage, activeFight.status) : null;
+  const isActiveFightExpiredApproval =
+    activeFight !== null && activeFight.status === 'pending' && activeFight.stage === null;
+  const hasBlockingActiveFight =
+    options !== null && options.active_fight_id !== null && !isActiveFightExpiredApproval;
+  const realWorkerCommandFightId =
+    options?.worker && options.live_mode === 'real'
+      ? options.worker.job
+        ? options.worker.job.state === 'queued'
+          ? options.worker.job.fight_id
+          : null
+        : approvedRealFightId
+      : null;
 
   return (
     <div className="owner-page">
@@ -611,10 +785,98 @@ export function OwnerPage() {
             </div>
           ) : null}
 
+          {expiredApprovalFightId ? (
+            <div className="owner-alert owner-alert--error" role="status">
+              {`Approval expired for fight ${expiredApprovalFightId} before the worker picked it up. Nothing ran. Create and start a new fight below when ready.`}
+            </div>
+          ) : null}
+
           {loadingOffice && options === null ? (
             <LoadingState message="Loading promoter options..." />
           ) : options ? (
             <div className="owner-sections">
+              {options.worker ? (
+                <section
+                  className="owner-card owner-worker-card"
+                  aria-labelledby="worker-status-heading"
+                >
+                  <div className="owner-worker-head">
+                    <h2 id="worker-status-heading" className="section-heading">
+                      ZimaOS Worker
+                    </h2>
+                    <span
+                      className={`export-pill ${
+                        options.worker.connected ? 'export-pill--done' : 'export-pill--queued'
+                      }`}
+                    >
+                      {options.worker.connected
+                        ? 'ZimaOS worker connected'
+                        : 'ZimaOS worker not connected'}
+                    </span>
+                  </div>
+
+                  <dl className="metric-list owner-worker-metrics">
+                    <div className="metric-list__row">
+                      <dt>Last heard from</dt>
+                      <dd className="tabular mono">
+                        {options.worker.last_seen_at
+                          ? formatUtcDate(options.worker.last_seen_at)
+                          : 'Not heard from yet'}
+                      </dd>
+                    </div>
+                    <div className="metric-list__row">
+                      <dt>Open job</dt>
+                      <dd>
+                        {options.worker.job ? (
+                          <>
+                            <Link
+                              to={`/fights/${encodeURIComponent(options.worker.job.fight_id)}`}
+                              className="mono"
+                            >
+                              {options.worker.job.fight_id}
+                            </Link>
+                            {' — '}
+                            <span>{workerJobStateLabel(options.worker.job)}</span>
+                          </>
+                        ) : approvedRealFightId ? (
+                          <>
+                            <Link
+                              to={`/fights/${encodeURIComponent(approvedRealFightId)}`}
+                              className="mono"
+                            >
+                              {approvedRealFightId}
+                            </Link>
+                            {' — '}
+                            <span>Waiting for pickup (approval expires after 10 minutes)</span>
+                          </>
+                        ) : (
+                          'None'
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {!options.worker.connected &&
+                  (!options.worker.job || options.worker.job.state === 'queued') ? (
+                    <p className="owner-exports-note" role="status">
+                      Start the worker on ZimaOS, or this approval expires.
+                    </p>
+                  ) : null}
+
+                  {realWorkerCommandFightId ? (
+                    <div className="owner-worker-command" role="status">
+                      <p className="owner-worker-command__label">
+                        Run on ZimaOS for fight{' '}
+                        <strong className="mono">{realWorkerCommandFightId}</strong>:
+                      </p>
+                      <code className="owner-worker-command__code mono">
+                        {`scripts/worker/start --real ${realWorkerCommandFightId}`}
+                      </code>
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
               {options.active_fight_id !== null ? (
                 <section
                   className="owner-card owner-card--active"
@@ -630,7 +892,11 @@ export function OwnerPage() {
                     <p className="owner-card__note">
                       <strong>{activeFight.bug.title}</strong> ({activeFight.corners.a.tool_name}{' '}
                       vs {activeFight.corners.b.tool_name})
-                      {activeStage ? `. Stage: ${activeStage.label}. ${activeStage.description}` : ''}
+                      {activeStage
+                        ? `. Stage: ${activeStage.label}. ${activeStage.description}`
+                        : isActiveFightExpiredApproval
+                          ? '. Approval expired before pickup. Nothing ran.'
+                          : ''}
                     </p>
                   ) : null}
 
@@ -642,7 +908,10 @@ export function OwnerPage() {
                       Open live fight
                     </Link>
 
-                    {!sampleMode && activeStage?.code !== 'stopping' && !cancelConfirmOpen ? (
+                    {!sampleMode &&
+                    !isActiveFightExpiredApproval &&
+                    activeStage?.code !== 'stopping' &&
+                    !cancelConfirmOpen ? (
                       <button
                         type="button"
                         className="btn btn--danger"
@@ -797,7 +1066,7 @@ export function OwnerPage() {
                           disabled={
                             sampleMode ||
                             startingFight ||
-                            options.active_fight_id !== null ||
+                            hasBlockingActiveFight ||
                             options.bugs.length === 0
                           }
                         >
@@ -812,7 +1081,7 @@ export function OwnerPage() {
                           Sample preview only: connect to a running server to start a stand-in
                           fight.
                         </p>
-                      ) : options.active_fight_id !== null ? (
+                      ) : hasBlockingActiveFight ? (
                         <p className="form-hint">
                           Wait for the active fight to end or cancel it before starting another.
                         </p>
@@ -894,7 +1163,7 @@ export function OwnerPage() {
                             disabled={
                               sampleMode ||
                               startingFight ||
-                              options.active_fight_id !== null ||
+                              hasBlockingActiveFight ||
                               options.bugs.length === 0
                             }
                           >
@@ -916,6 +1185,9 @@ export function OwnerPage() {
                             <strong>{options.a?.tool_name ?? 'Corner A'}</strong> vs{' '}
                             <strong>{options.b?.tool_name ?? 'Corner B'}</strong> and a fixed 10
                             minute limit. This uses Johaan's AI subscriptions.
+                            {options.worker
+                              ? ' This approves one single run, it expires after 10 minutes if not picked up, and ZimaOS must also be started for this fight.'
+                              : ''}
                           </p>
                           <div className="owner-form__actions">
                             <button

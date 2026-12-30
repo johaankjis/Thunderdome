@@ -13,6 +13,7 @@ import {
 } from '../lib/api';
 import { formatOwnerError, isWaitingForReview } from '../lib/format';
 import { useOwnerToken } from '../lib/ownerAuth';
+import { Link } from '../router';
 import {
   advanceClock,
   buildReplayTimeline,
@@ -39,6 +40,16 @@ const REFEREE_EVENTS = new Set<FightEvent['type']>(['grade', 'foul', 'review', '
 
 function isRecordedStatus(status: Fight['status']): boolean {
   return status === 'finished' || status === 'no_contest';
+}
+
+function isActiveLiveFight(fight: Fight): boolean {
+  if (isRecordedStatus(fight.status)) {
+    return false;
+  }
+  if (fight.status === 'pending' && fight.stage === null) {
+    return false;
+  }
+  return true;
 }
 
 function mergeEvents(existing: FightEvent[], incoming: FightEvent[]): FightEvent[] {
@@ -93,6 +104,8 @@ export function FightPage({ fightId }: { fightId: string }) {
   >('connecting');
   const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
   const [announcement, setAnnouncement] = useState('');
+  const [approvalExpired, setApprovalExpired] = useState(false);
+  const wasPreparingRef = useRef<string | null>(null);
 
   // Owner cancel controls state (only used when owner token is in memory)
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
@@ -116,6 +129,11 @@ export function FightPage({ fightId }: { fightId: string }) {
   const reconnectStream = useCallback(() => {
     setStreamNonce((n) => n + 1);
   }, []);
+
+  useEffect(() => {
+    wasPreparingRef.current = null;
+    setApprovalExpired(false);
+  }, [fightId]);
 
   // Load fight and either replay or initial live events.
   useEffect(() => {
@@ -160,6 +178,16 @@ export function FightPage({ fightId }: { fightId: string }) {
       }
       const merged = mergeEvents([], initialEvents.events);
       latestEventIdRef.current = merged.length > 0 ? (merged[merged.length - 1]?.id ?? 0) : 0;
+      if (loadedFight.stage === 'preparing') {
+        wasPreparingRef.current = fightId;
+        setApprovalExpired(false);
+      } else if (loadedFight.status === 'pending' && loadedFight.stage === null) {
+        if (wasPreparingRef.current === fightId) {
+          setApprovalExpired(true);
+          setAnnouncement('Approval expired before the worker picked up this fight. Nothing ran.');
+        }
+        setStreamStatus('closed');
+      }
       setFight(loadedFight);
       setLiveEvents(merged);
       setLoading(false);
@@ -188,7 +216,7 @@ export function FightPage({ fightId }: { fightId: string }) {
 
   const isReplayMode = replay !== null;
   const fightStatus = fight?.status ?? null;
-  const activeFightId = fight && !isRecordedStatus(fight.status) ? fight.id : null;
+  const activeFightId = fight && isActiveLiveFight(fight) ? fight.id : null;
 
   const refreshActiveFightMetadata = useCallback(
     (id: string) => {
@@ -198,6 +226,18 @@ export function FightPage({ fightId }: { fightId: string }) {
             watchedLiveRef.current = id;
             setReloadNonce((n) => n + 1);
             return;
+          }
+          if (refreshed.stage === 'preparing') {
+            wasPreparingRef.current = id;
+            setApprovalExpired(false);
+          } else if (refreshed.status === 'pending' && refreshed.stage === null) {
+            if (wasPreparingRef.current === id) {
+              setApprovalExpired(true);
+              setAnnouncement(
+                'Approval expired before the worker picked up this fight. Nothing ran.',
+              );
+            }
+            setStreamStatus('closed');
           }
           setFight((prev) => {
             if (!prev || prev.id !== id) {
@@ -502,6 +542,8 @@ export function FightPage({ fightId }: { fightId: string }) {
     }
   }
 
+  const isPendingUnstarted = fight.status === 'pending' && fight.stage === null;
+
   const ownerControls =
     token !== null && activeFightId !== null && !isWaitingForReview(fight) ? (
       <div className="owner-inline-bar" role="region" aria-label="Owner live controls">
@@ -558,6 +600,18 @@ export function FightPage({ fightId }: { fightId: string }) {
           </p>
         ) : null}
       </div>
+    ) : token !== null && isPendingUnstarted ? (
+      <div className="owner-inline-bar" role="region" aria-label="Owner live controls">
+        <div className="owner-inline-bar__head">
+          <span className="owner-inline-bar__label">Owner controls</span>
+          <span className="owner-inline-bar__status">
+            Approval expired before pickup. Nothing ran.
+          </span>
+          <Link to="/owner" className="btn btn--small btn--gold">
+            Open Promoter's Office
+          </Link>
+        </div>
+      </div>
     ) : null;
 
   return (
@@ -574,6 +628,7 @@ export function FightPage({ fightId }: { fightId: string }) {
         onReconnect={reconnectStream}
         ownerControls={ownerControls}
         announcement={announcement}
+        approvalExpired={approvalExpired}
       />
       {isWaitingForReview(fight) ? (
         <ReviewPanel
@@ -590,7 +645,12 @@ export function FightPage({ fightId }: { fightId: string }) {
           onUnauthorized={forgetToken}
         />
       ) : (
-        <DecisionPanel fight={fight} mode="live" decisionRevealed={false} />
+        <DecisionPanel
+          fight={fight}
+          mode="live"
+          decisionRevealed={false}
+          approvalExpired={approvalExpired}
+        />
       )}
     </div>
   );

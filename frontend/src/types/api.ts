@@ -68,7 +68,7 @@ export type DecisionReasonCode =
 export interface Health {
   status: 'ok';
   live_fights_enabled: boolean;
-  contract_version: 5;
+  contract_version: 6;
   live_mode: LiveMode;
   active_fight_id: string | null;
 }
@@ -113,6 +113,23 @@ export interface FightInput {
   standin?: StandinScripts;
 }
 
+export type WorkerJobState = 'queued' | 'claimed' | 'reported';
+
+export interface WorkerJob {
+  job_id: string;
+  fight_id: string;
+  state: WorkerJobState;
+  approved_at: string;
+  expires_at: string;
+  claimed_at: string | null;
+}
+
+export interface WorkerStatus {
+  connected: boolean;
+  last_seen_at: string | null;
+  job: WorkerJob | null;
+}
+
 export interface OwnerOptions {
   live_mode: LiveMode;
   kind: 'experiment' | 'sample' | null;
@@ -126,6 +143,7 @@ export interface OwnerOptions {
     default: number;
   };
   active_fight_id: string | null;
+  worker: WorkerStatus | null;
 }
 
 export type ExportStatus = 'queued' | 'uploading' | 'done' | 'failed';
