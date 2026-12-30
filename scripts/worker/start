@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$root"
+export PYTHONPATH="$root/backend" PYTHONDONTWRITEBYTECODE=1
+exec "$root/.tools/venv/bin/python" -m thunderdome.worker "$@"

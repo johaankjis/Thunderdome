@@ -1,0 +1,105 @@
+#!/bin/sh
+set -eu
+umask 077
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+export PYTHONPATH="$root/backend" PYTHONDONTWRITEBYTECODE=1
+exec "$root/.tools/venv/bin/python" -c '
+import argparse
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+import termios
+from pathlib import Path
+
+from thunderdome.worker import DIR, LocalError, Referee, sync_directory
+
+parser = argparse.ArgumentParser(prog="scripts/worker/setup")
+parser.add_argument("root", type=Path, help=argparse.SUPPRESS)
+parser.add_argument("url", metavar="URL")
+parser.add_argument("--new-key", action="store_true")
+parser.add_argument("--fly-token", action="store_true")
+args = parser.parse_args()
+
+def read_key():
+    if not sys.stdin.isatty():
+        return sys.stdin.buffer.readline(4097).rstrip(b"\r\n")
+    fd = sys.stdin.fileno()
+    settings = termios.tcgetattr(fd)
+    silent = settings.copy()
+    silent[3] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSAFLUSH, silent)
+    try:
+        print("Worker key: ", file=sys.stderr, end="", flush=True)
+        return sys.stdin.buffer.readline(4097).rstrip(b"\r\n")
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, settings)
+        print(file=sys.stderr)
+
+def write(directory, name, emit):
+    path = directory / name
+    try:
+        mode = path.lstat().st_mode
+        if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
+            raise LocalError("Existing worker settings must be regular files with mode 0600.")
+    except FileNotFoundError:
+        pass
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+        pending = Path(output.name)
+        try:
+            emit(output)
+            output.flush()
+            os.fsync(output.fileno())
+            pending.replace(path)
+            sync_directory(directory)
+        finally:
+            pending.unlink(missing_ok=True)
+
+try:
+    if not re.fullmatch(r"[!-~]+", args.url) or len(args.url) > 4094:
+        raise LocalError("Enter a valid referee URL.")
+    Referee(args.url, "", None)
+    tools = args.root / ".tools"
+    tools.mkdir(exist_ok=True)
+    fd = os.open(tools, DIR)
+    try:
+        try:
+            os.mkdir("worker", 0o700, dir_fd=fd)
+        except FileExistsError:
+            pass
+        worker = os.open("worker", DIR, dir_fd=fd)
+        try:
+            if stat.S_IMODE(os.fstat(worker).st_mode) != 0o700:
+                raise LocalError("The worker folder must have mode 0700.")
+        finally:
+            os.close(worker)
+    finally:
+        os.close(fd)
+    directory = tools / "worker"
+    key = secrets.token_hex(32).encode() if args.new_key else read_key()
+    if not re.fullmatch(rb"[!-~]{32,4094}", key):
+        raise LocalError("The worker key must be at least 32 printable characters.")
+    write(directory, "key", lambda out: out.write(key + b"\n"))
+    print("Worker key saved in", directory / "key")
+    write(directory, "url", lambda out: out.write(args.url.encode() + b"\n"))
+    if args.fly_token:
+        def create_token(output):
+            result = subprocess.run(
+                [args.root / "scripts/experiments/0b3/tdfly", "tokens", "create", "sprites",
+                 "-o", "personal", "--expiry", "168h", "--name", "td-worker", "--sprite", "td-ref=proxy"],
+                cwd=args.root, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                timeout=60,
+            )
+            if result.returncode or not 0 < output.tell() <= 4096:
+                raise LocalError("Fly did not create the worker proxy token.")
+        write(directory, "fly-token", create_token)
+except LocalError as error:
+    print(error, file=sys.stderr)
+    sys.exit(1)
+except (OSError, termios.error, subprocess.TimeoutExpired):
+    print("Worker setup could not save its settings.", file=sys.stderr)
+    sys.exit(1)
+' "$root" "$@"
