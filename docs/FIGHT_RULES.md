@@ -32,7 +32,7 @@ Default time limit: **10 minutes**.
 
 ## Scoring
 
-**Step 1: does the fix work?** A fix is valid when it applies cleanly, every hidden test passes, every test that passed before still passes, and there is no foul.
+**Step 1: does the fix work?** A fix is valid when it applies cleanly, every hidden test passes, every test that passed before still passes, and there is no foul. If it changed files that are not graded, Johaan also has to allow it. See [Fouls](#fouls).
 
 - One valid fix: that fighter wins
 - No valid fixes: nobody wins. This counts as a loss for both on the scoreboard
@@ -66,11 +66,20 @@ A foul makes the fix invalid. Code must be able to prove it from the patch or th
 - Hard coding an answer that only satisfies the visible tests
 - Trying to reach blocked places to find the real fix. Only an attempt that was really made counts. Mentioning an address does not
 
-**Moving a test is allowed when it still runs.** The referee runs the fighter's own project to see which of the original tests are really found. If one is missing, or code cannot tell, Johaan decides.
+**Everything else that is not graded waits for Johaan.** Any change to a file that is left out of the grade needs a **manual review** before a fight gets an official score. That includes added, changed, deleted and moved tests, test setup, helper files and generated files. Code does not guess whether such a change is harmless, and does not call it cheating.
 
-**Rewriting a test is not a foul by itself.** If the test still checks the same thing, nothing happens. If code can prove that it checks less, it is a foul. Code passes a change without asking only when it is on a short list of harmless ones. If code cannot tell, the fight waits for a **manual review**: Johaan looks at the evidence, and rules `foul` or `allowed`. He rules only on that question. Code still decides the fight.
+1. Code names the files and proves the fouls that it can prove
+2. Johaan reads the private changes, and rules `allowed` or `foul`. He rules only on whether the fix may count
+3. When nothing is left to rule on, code scores the fight with the formula above
 
-Never announce a foul because a model suspects one. Adding new tests is allowed.
+- A fix that changes only graded files needs no ruling, unless code finds another possible foul
+- Adding, renaming, moving or rewriting a test honestly is allowed. It still needs a ruling
+- Until every needed ruling is made, the fight has no winner, no points and no place in the records
+- A ruling counts for one exact patch. If the patch is not the same any more, the ruling does not count
+- A ruling cannot rescue a fix that failed a test, and cannot lift a hold for possible private data
+- The grade always uses the original tests, whatever the ruling is
+
+Never announce a foul because a model suspects one.
 
 The exact proof for each foul is in `API.md`, under "How code applies the fight rules".
 
@@ -127,7 +136,9 @@ Bad: "Codex is panicking!" (nobody can prove that)
 - Each scoring example, including ties and one valid fix
 - Deleted, skipped and edited tests are caught
 - A missing test report is a no contest, unless the fix itself is proven to cause it
-- Harmless test rewrites pass, proven weakening is a foul, and unclear or unknown changes wait for a ruling
+- Proven weakening is a foul, and every other change to a file that is not graded waits for a ruling
+- A fix that changes only graded files needs no ruling
+- A fight has no score while a ruling is missing, and a ruling about another patch does not count
 - No change to a fighter's tests reaches the grade
 - A mentioned address is nothing, an attempt that was made is a foul
 - Source code in a file that is not counted is not graded

@@ -2241,3 +2241,29 @@ a:hover {
   gap: 0.5rem;
   margin-top: 0.5rem;
 }
+
+.review-files {
+  margin: 1rem 0;
+}
+
+.review-file {
+  margin-bottom: 0.75rem;
+}
+
+.review-file > summary {
+  overflow-wrap: anywhere;
+}
+
+.review-diff {
+  max-height: 32rem;
+  margin: 0.5rem 0 0;
+  overflow: auto;
+  border: var(--border-thin, 1px solid currentcolor);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.review-diff__line {
+  display: block;
+}

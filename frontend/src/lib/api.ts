@@ -14,6 +14,7 @@ import type {
   FightStatus,
   Health,
   OwnerOptions,
+  PrivateReview,
   Replay,
   ReviewInput,
   Scoreboard,
@@ -288,6 +289,17 @@ export async function markNoContest(
     method: 'POST',
     token,
     body: { reason },
+    signal,
+  });
+}
+
+export async function getPrivateReview(
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<PrivateReview> {
+  return requestJson<PrivateReview>(`/api/owner/fights/${encodeURIComponent(id)}/review`, {
+    token,
     signal,
   });
 }

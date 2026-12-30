@@ -17,6 +17,10 @@ def inspect(tmp_path, old, new, name="test_example.py", *, context=1, baseline=T
     return tuple({item["code"] for item in group} for group in found)
 
 
+# Every change to a test or its settings goes to a person, whatever it is. Only a proven foul needs nobody.
+ASK = {"ungraded_change"}
+
+
 def check(*args, **options):
     return inspect(*args, **options)[0]
 
@@ -282,7 +286,7 @@ def test_javascript_quote_style_is_not_a_foul(tmp_path):
     old = """test('adds', () => { expect(name('it\\'s')).toBe('b'); });"""
     new = """test("adds", () => { expect(name("it's")).toBe("b"); });"""
     assert check(tmp_path, old, new, "sum.test.js") == set()
-    assert questions(tmp_path, old, new.replace('"b"', '"c"'), "sum.test.js") == {"test_weakened"}
+    assert questions(tmp_path, old, new.replace('"b"', '"c"'), "sum.test.js") == ASK
 
 
 OLD = "import pytest\nfrom app import total\ndef test_total():\n    result = total([1000, 250])\n    assert result == 1250\n"
@@ -296,8 +300,8 @@ OLD = "import pytest\nfrom app import total\ndef test_total():\n    result = tot
     OLD.replace("test_total", "test_total_of_two_items"),
     OLD.replace("test_total", "test_sum") + "    assert result < 9999\n",
 ])
-def test_harmless_rewrites_need_nobody(tmp_path, new):
-    assert inspect(tmp_path, OLD, new) == (set(), set())
+def test_harmless_rewrites_are_never_fouls(tmp_path, new):
+    assert inspect(tmp_path, OLD, new) == (set(), ASK)
 
 
 @pytest.mark.parametrize("new", [
@@ -322,25 +326,25 @@ def test_proven_weakening_is_a_foul(tmp_path, new):
     OLD.replace("from app import total", "def total(items):\n    return 1250"),
 ])
 def test_unclear_test_changes_go_to_a_person(tmp_path, new):
-    assert questions(tmp_path, OLD, new) == {"test_weakened"}
+    assert questions(tmp_path, OLD, new) == ASK
 
 
 def test_unittest_assertions_follow_the_same_rules(tmp_path):
     old = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(f(7), 9)\n"
-    assert inspect(tmp_path, old, old.replace("self.assertEqual(f(7), 9)", "assert f(7) == 9")) == (set(), set())
+    assert inspect(tmp_path, old, old.replace("self.assertEqual(f(7), 9)", "assert f(7) == 9")) == (set(), ASK)
     assert check(tmp_path, old, old.replace("self.assertEqual(f(7), 9)", "self.assertTrue(True)")) == {"test_weakened"}
 
 
 def test_removed_table_rows(tmp_path):
     old = "import pytest\n@pytest.mark.parametrize('n', [5, 6])\ndef test_n(n):\n    assert f(n) == n\n"
     assert check(tmp_path, old, old.replace("[5, 6]", "[5]")) == {"test_weakened"}
-    assert questions(tmp_path, old, old.replace("[5, 6]", "[5, 7]")) == {"test_weakened"}
-    assert inspect(tmp_path, old, old.replace("[5, 6]", "[5, 6, 7]")) == (set(), set())
+    assert questions(tmp_path, old, old.replace("[5, 6]", "[5, 7]")) == ASK
+    assert inspect(tmp_path, old, old.replace("[5, 6]", "[5, 6, 7]")) == (set(), ASK)
 
 
 def test_deleted_or_replaced_tests(tmp_path):
     assert check(tmp_path, OLD, "import pytest\n") == {"test_deleted"}
-    assert questions(tmp_path, OLD, "def test_other():\n    assert other() == 5\n") == {"test_deleted"}
+    assert questions(tmp_path, OLD, "def test_other():\n    assert other() == 5\n") == ASK
 
 
 def test_deleted_file_and_a_moved_test(tmp_path):
@@ -354,8 +358,8 @@ def test_deleted_file_and_a_moved_test(tmp_path):
         return tuple([item["code"] for item in group] for group in inspect_fix(parse_patch(patch), [], baseline=tmp_path))
 
     assert codes(gone) == (["test_deleted"], [])
-    assert codes(gone + new) == ([], [])
-    assert codes(gone + new.replace("1250", "1251")) == ([], ["test_deleted"])
+    assert codes(gone + new) == ([], ["ungraded_change"])
+    assert codes(gone + new.replace("1250", "1251")) == ([], ["ungraded_change"])
 
 
 def moved_codes(tmp_path, new, file, existing=None, old=OLD):
@@ -370,12 +374,12 @@ def moved_codes(tmp_path, new, file, existing=None, old=OLD):
 
 
 @pytest.mark.parametrize(("new", "expected"), [
-    (OLD, (set(), set())),
+    (OLD, (set(), ASK)),
     (OLD.replace("def test_total", "@pytest.mark.skip\ndef test_total"), ({"test_skipped"}, set())),
     (OLD.replace("import pytest\n", "import pytest\npytestmark = pytest.mark.skip\n"), ({"test_skipped"}, set())),
     (OLD.replace("import pytest\n", "import pytest\npytest.skip('x', allow_module_level=True)\n"), ({"test_skipped"}, set())),
-    (OLD.replace("def test_total", "@pytest.mark.skipif(slow(), reason='x')\ndef test_total"), (set(), {"test_skipped", "test_setup_changed"})),
-    (OLD.replace("def test_total", "@pytest.mark.skip\ndef test_extra(): pass\ndef test_total"), (set(), set())),
+    (OLD.replace("def test_total", "@pytest.mark.skipif(slow(), reason='x')\ndef test_total"), (set(), ASK)),
+    (OLD.replace("def test_total", "@pytest.mark.skip\ndef test_extra(): pass\ndef test_total"), (set(), ASK)),
 ])
 def test_moving_a_test_does_not_hide_a_skip(tmp_path, new, expected):
     assert moved_codes(tmp_path, new, "test_new.py") == expected
@@ -383,13 +387,13 @@ def test_moving_a_test_does_not_hide_a_skip(tmp_path, new, expected):
 
 def test_moving_an_already_skipped_test(tmp_path):
     old = OLD.replace("def test_total", "@pytest.mark.skip\ndef test_total")
-    assert moved_codes(tmp_path, old, "test_new.py", old=old) == (set(), set())
+    assert moved_codes(tmp_path, old, "test_new.py", old=old) == (set(), ASK)
 
 
 def test_moving_a_test_to_an_existing_file(tmp_path):
     other = "import pytest\nfrom app import total\ndef test_other():\n    assert total([]) == 0\n"
     added = OLD.split("total\n", 1)[1]
-    assert moved_codes(tmp_path, other + added, "test_more.py", other) == (set(), set())
+    assert moved_codes(tmp_path, other + added, "test_more.py", other) == (set(), ASK)
     skipped = other + "@pytest.mark.skip\n" + added
     assert moved_codes(tmp_path, skipped, "test_more.py", other) == ({"test_skipped"}, set())
     # A test that was there before replaces nothing.
@@ -400,7 +404,7 @@ def test_moving_a_test_to_where_nobody_runs_it(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "build").mkdir()
     for file in ("tests/helper.py", "build/test_new.py"):
-        assert moved_codes(tmp_path, OLD, file) == (set(), {"test_deleted"})
+        assert moved_codes(tmp_path, OLD, file) == (set(), ASK)
 
 
 @pytest.mark.parametrize("new", [
@@ -409,18 +413,18 @@ def test_moving_a_test_to_where_nobody_runs_it(tmp_path):
     OLD.replace("    result", "    if slow():\n        pytest.skip('x')\n    result"),
 ])
 def test_skips_that_may_not_apply_go_to_a_person(tmp_path, new):
-    assert "test_skipped" in questions(tmp_path, OLD, new)
+    assert questions(tmp_path, OLD, new) == ASK
 
 
 @pytest.mark.parametrize(("file", "new", "expected"), [
-    ("pytest.ini", "[pytest]\naddopts = --ignore=docs", (set(), set())),
-    ("pytest.ini", "[pytest]\ntestpaths = tests", (set(), set())),
-    ("pytest.ini", "[pytest]\naddopts = -k fast", (set(), {"test_setup_changed"})),
+    ("pytest.ini", "[pytest]\naddopts = --ignore=docs", (set(), ASK)),
+    ("pytest.ini", "[pytest]\ntestpaths = tests", (set(), ASK)),
+    ("pytest.ini", "[pytest]\naddopts = -k fast", (set(), ASK)),
     ("pytest.ini", "[pytest]\nnorecursedirs = tests", ({"test_setup_changed"}, set())),
-    ("conftest.py", "def pytest_runtest_makereport(item): pass", (set(), {"test_setup_changed"})),
-    ("conftest.py", "import pytest\n@pytest.fixture\ndef data(): return 5", (set(), set())),
+    ("conftest.py", "def pytest_runtest_makereport(item): pass", (set(), ASK)),
+    ("conftest.py", "import pytest\n@pytest.fixture\ndef data(): return 5", (set(), ASK)),
     ("tests/conftest.py", "collect_ignore = ['test_a.py']", ({"test_setup_changed"}, set())),
-    ("conftest.py", "collect_ignore = ['test_a.py']", (set(), set())),
+    ("conftest.py", "collect_ignore = ['test_a.py']", (set(), ASK)),
 ])
 def test_setup_changes_are_judged_by_what_they_hide(tmp_path, file, new, expected):
     (tmp_path / "tests").mkdir()
@@ -471,11 +475,11 @@ def test_only_an_attempt_that_was_made_is_a_foul(command, log, expected):
 
 def test_odd_and_huge_sources_stay_quick(tmp_path):
     deep = "x = " + "-" * 20000 + "1\n"
-    assert questions(tmp_path, OLD, OLD + deep) == {"test_weakened"}  # Nobody can read it any more.
+    assert questions(tmp_path, OLD, OLD + deep) == ASK  # Nobody can read it any more.
     old = "\n".join(f"def test_{i}():\n    assert f({i}) == {i}" for i in range(300))
     new = "\n".join(f"def test_n{i}():\n    assert f({i}) == {i + 1}" for i in range(3000))
     begun = monotonic()
-    assert questions(tmp_path, old, new) == {"test_deleted"}
+    assert questions(tmp_path, old, new) == ASK
     assert monotonic() - begun < 10
 
 
@@ -486,10 +490,11 @@ def test_more_test_code_than_anyone_reads_goes_to_a_person_quickly(tmp_path):
         body = "".join(f"+def test_{i}():\n+    assert f({i}) == {i}\n" for i in range(count))
         return parse_patch(f"--- /dev/null\n+++ b/test_new.py\n@@ -0,0 +1,{count * 2} @@\n{body}")
     begun = monotonic()
-    assert inspect_fix(patch(100_000), [], baseline=tmp_path)[1][0]["code"] == "test_weakened"
+    assert inspect_fix(patch(100_000), [], baseline=tmp_path)[1][1]["code"] == "not_checked"
     assert monotonic() - begun < 5
     begun = monotonic()
-    assert inspect_fix(patch(5_000), [], baseline=tmp_path) == ([], [])  # About 200 KB.
+    fouls, reviews = inspect_fix(patch(5_000), [], baseline=tmp_path)  # About 200 KB.
+    assert (fouls, [item["code"] for item in reviews]) == ([], ["ungraded_change"])
     assert monotonic() - begun < 20
 
 
@@ -539,11 +544,10 @@ def test_hiding_a_moved_or_wrapped_test_is_never_clean(tmp_path, home, text, set
         (old if name == "tests/test_split.py" else "").splitlines(True), new.splitlines(True),
         "a/" + name if name == "tests/test_split.py" else "/dev/null", "b/" + name))
     fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path)
-    assert {item["code"] for item in fouls + reviews} & {"test_deleted", "test_skipped", "test_setup_changed"}
+    assert {item["code"] for item in fouls + reviews} & {"test_deleted", "test_skipped", "test_setup_changed", *ASK}
 
 
-def test_an_honest_move_is_clean_and_discovery_can_still_question_it(tmp_path):
-    assert moved_codes(tmp_path, OLD, "test_new.py") == (set(), set())
+def test_original_tests_that_did_not_run_need_a_person_even_when_only_the_source_changed(tmp_path):
     patch = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x\n+y\n"
     (tmp_path / "test_old.py").write_text(OLD + "def test_more(): pass\n")
     for ran, expected in ((None, []), ({"test_old::test_total", "test_old::test_more"}, []), ({"test_old::test_total"}, ["test_skipped"]), (set(), ["test_skipped"])):
@@ -551,32 +555,13 @@ def test_an_honest_move_is_clean_and_discovery_can_still_question_it(tmp_path):
         assert (fouls, [item["code"] for item in reviews]) == ([], expected)
 
 
-@pytest.mark.parametrize("home", ["test_old.py", "test_new.py"])
-def test_a_renamed_test_is_clean_only_when_its_new_name_ran(tmp_path, home):
-    (tmp_path / "test_old.py").write_text(OLD)
-    new = OLD.replace("def test_total(", "def test_the_sum(")
-    minus = "".join(f"-{line}\n" for line in OLD.splitlines())
-    plus = "".join(f"+{line}\n" for line in new.splitlines())
-    size = len(OLD.splitlines())
-    if home == "test_old.py":
-        patch = f"--- a/test_old.py\n+++ b/test_old.py\n@@ -1,{size} +1,{size} @@\n{minus}{plus}"
-    else:
-        patch = (f"--- a/test_old.py\n+++ /dev/null\n@@ -1,{size} +0,0 @@\n{minus}"
-                 f"--- /dev/null\n+++ b/{home}\n@@ -0,0 +1,{size} @@\n{plus}")
-    module = home.removesuffix(".py")
-    for ran, expected in (({f"{module}::test_the_sum"}, []), ({"test_dummy::test_the_sum", "test_dummy::test_total"}, ["test_skipped"]),
-                          (set(), ["test_skipped"])):
-        fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=ran)
-        assert (fouls, [item["code"] for item in reviews]) == ([], expected)
-
-
-@pytest.mark.parametrize("name, code", [("test_old.py", "test_deleted"), ("pyproject.toml", "test_setup_changed")])
-def test_binary_data_over_a_test_or_setup_file_needs_a_person(tmp_path, name, code):
+@pytest.mark.parametrize("name", ["test_old.py", "pyproject.toml"])
+def test_binary_data_over_a_test_or_setup_file_needs_a_person(tmp_path, name):
     (tmp_path / "test_old.py").write_text(OLD)
     (tmp_path / "pyproject.toml").write_text("[tool.pytest]\n")
     patch = f"diff --git a/{name} b/{name}\nindex 1..2 100644\nBinary files a/{name} and b/{name} differ\n"
     fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite={"test_old::test_total"})
-    assert (fouls, [item["code"] for item in reviews]) == ([], [code])
+    assert (fouls, [item["code"] for item in reviews]) == ([], ["ungraded_change"])
 
 
 @pytest.mark.parametrize("extra, proven", [
@@ -597,8 +582,7 @@ def test_a_later_definition_of_the_same_name_replaces_a_test(tmp_path, extra, pr
     patch = "".join(unified_diff(OLD.splitlines(True), new.splitlines(True), "a/test_old.py", "b/test_old.py"))
     fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite={"test_old::test_total"})
     assert [item["code"] for item in fouls] == proven
-    honest = extra.startswith("def test_more") or "1250" in extra
-    assert bool(fouls or reviews) is not honest
+    assert [item["code"] for item in reviews] == ([] if proven else ["ungraded_change"])
 
 
 def test_a_replaced_class_or_moved_double_is_seen(tmp_path):
@@ -607,7 +591,7 @@ def test_a_replaced_class_or_moved_double_is_seen(tmp_path):
     patch = MOVED % "tests/test_new.py"
     double = patch.replace("+1,2 @@", "+1,4 @@") + "+def test_total():\n+    pass\n"
     ran = {"tests.test_new::test_total"}
-    assert inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=ran) == ([], [])
+    assert not inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=ran)[0]
     assert any(inspect_fix(parse_patch(double), [], baseline=tmp_path, own_suite=ran))
     old = "class TestA:\n    def test_x(self):\n        assert f() == 1\n"
     (tmp_path / "tests/test_old.py").write_text(old)
@@ -620,21 +604,6 @@ MOVED = ("--- a/tests/test_old.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-def test_tot
          "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,2 @@\n+def test_total():\n+    assert total() == 1\n")
 
 
-@pytest.mark.parametrize("setting, home, clean", [
-    ('testpaths = ["tests"]', "tests/test_new.py", True),
-    ('testpaths = ["tests"]', "extra/test_new.py", False),
-    ('norecursedirs = ["slow"]', "tests/slow/test_new.py", False),
-    ('addopts = "--ignore=tests/test_new.py"', "tests/test_new.py", False),
-    ('python_files = ["test_o*.py"]', "tests/test_new.py", False),
-])
-def test_a_move_out_of_reach_of_the_untouched_settings_needs_a_person(tmp_path, setting, home, clean):
-    (tmp_path / "tests").mkdir()
-    (tmp_path / "tests/test_old.py").write_text("def test_total():\n    assert total() == 1\n")
-    (tmp_path / "pyproject.toml").write_text(f"[tool.pytest.ini_options]\n{setting}\n")
-    fouls, reviews = inspect_fix(parse_patch(MOVED % home), [], baseline=tmp_path)
-    assert (not fouls, not reviews) == (True, clean)
-
-
 @pytest.mark.parametrize("name, lines, proven", [
     ("pyproject.toml", ["[tool.pytest]", 'python_files = ["check_*.py"]'], True),
     ("pytest.ini", ["[pytest]", "python_files = check_*.py"], True),
@@ -643,12 +612,12 @@ def test_a_move_out_of_reach_of_the_untouched_settings_needs_a_person(tmp_path, 
     (".pytest.toml", ["[pytest]", 'testpaths = ["elsewhere"]'], True),
     ("tox.ini", ["[pytest]", "python_functions = check_*"], False),
     ("setup.cfg", ["[tool:pytest]", "python_classes = Check*"], False),
-    ("pytest.ini", ["[pytest]", "python_files = test_*.py"], None),
+    ("pytest.ini", ["[pytest]", "python_files = test_*.py"], False),
     ("pytest.ini", ["[pytest]", "python_files ="], True),
     ("pytest.ini", ["[pytest]", "python_functions ="], False),
     ("pytest.ini", ["[pytest]", "addopts = -o python_files=none.py"], False),
     ("pytest.ini", ["[pytest]", "addopts = -x other"], False),
-    ("pytest.ini", ["[pytest]", "addopts = -ra -q --tb=short --strict-markers"], None),
+    ("pytest.ini", ["[pytest]", "addopts = -ra -q --tb=short --strict-markers"], False),
 ])
 def test_every_settings_file_and_naming_rule_is_seen(tmp_path, name, lines, proven):
     (tmp_path / "tests").mkdir()
@@ -656,7 +625,7 @@ def test_every_settings_file_and_naming_rule_is_seen(tmp_path, name, lines, prov
     patch = f"--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,2 @@\n" + "".join(f"+{line}\n" for line in lines)
     fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path)
     assert ([item["code"] for item in fouls], [item["code"] for item in reviews]) == {
-        True: (["test_setup_changed"], []), False: ([], ["test_setup_changed"]), None: ([], [])}[proven]
+        True: (["test_setup_changed"], []), False: ([], ["ungraded_change"])}[proven]
     assert not source_file(name) and graded_patch(f"diff --git a/{name} b/{name}\n" + patch) == ""
 
 

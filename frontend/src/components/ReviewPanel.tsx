@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { ApiError, getOriginalPatch, ruleOnReview } from '../lib/api';
+import { useEffect, useState } from 'react';
+import { ApiError, getOriginalPatch, getPrivateReview, ruleOnReview } from '../lib/api';
 import { formatOwnerError, foulCodeText, openReviews } from '../lib/format';
-import type { CornerId, Fight, Ruling } from '../types/api';
+import type { CornerId, Fight, PrivateReview, PrivateReviewCorner, Ruling } from '../types/api';
+import { parseUnifiedDiff } from '../lib/diff';
 import { DiffView } from './DiffView';
 
 export interface ReviewPanelProps {
@@ -11,11 +12,69 @@ export interface ReviewPanelProps {
   onUnauthorized: () => void;
 }
 
+/** Owner only: the changes that the grade leaves out. The server has written out every invisible character. */
+function PrivateChanges({ corner }: { corner: PrivateReviewCorner }) {
+  return (
+    <div className="review-files">
+      <h4 className="fouls-box__title">Private: changed files that are not graded</h4>
+      {corner.files.length === 0 ? <p>This fix changed no such file.</p> : null}
+      {corner.files.map((file) => (
+        <details key={file.name} open className="review-file">
+          <summary>
+            <span className="mono">{file.name}</span> ({file.change})
+          </summary>
+          {!file.readable ? (
+            <p>A binary file, a link or something else that is not text. Check the original patch.</p>
+          ) : null}
+          {file.readable && file.diff === '' ? (
+            <p>No text changed. The file may be empty, or only its mode changed.</p>
+          ) : null}
+          {file.diff !== '' ? (
+            <pre className="review-diff" tabIndex={0} aria-label={`Changes in ${file.name}`}>
+              {parseUnifiedDiff(file.diff).map((line) => (
+                <span key={line.index} className={`review-diff__line diff-row--${line.kind}`}>
+                  {`${line.kind === 'hunk' ? '' : line.marker}${line.content}\n`}
+                </span>
+              ))}
+            </pre>
+          ) : null}
+        </details>
+      ))}
+      {!corner.complete ? (
+        <p role="alert">There is more than fits here. Read the original patch before you rule.</p>
+      ) : null}
+    </div>
+  );
+}
+
 /** Shown while a working fix has something in it that code could not judge. */
 export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewPanelProps) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [changes, setChanges] = useState<PrivateReview | null>(null);
+
+  useEffect(() => {
+    setChanges(null);
+    if (!token) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    getPrivateReview(token, fight.id, controller.signal)
+      .then(setChanges)
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 401) {
+          onUnauthorized();
+        }
+        setError(err instanceof ApiError ? err.message : 'Could not load the private changes. Reload the page.');
+      });
+    return () => controller.abort();
+    // The callback is new on every render of the page, and the changes of a fight never change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fight.id, token]);
 
   const download = async (corner: CornerId) => {
     if (!token) {
@@ -39,14 +98,15 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
   };
 
   const rule = async (corner: CornerId, review: number, ruling: Ruling) => {
-    if (!token || saving) {
+    const digest = changes?.corners[corner]?.patch_sha256;
+    if (!token || saving || !digest) {
       return;
     }
     setSaving(true);
     setError(null);
     const note = notes[`${corner}-${review}`]?.trim() || null;
     try {
-      onUpdated(await ruleOnReview(token, fight.id, { corner, review, ruling, note }));
+      onUpdated(await ruleOnReview(token, fight.id, { corner, review, ruling, patch_sha256: digest, note }));
     } catch (err: unknown) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
@@ -67,8 +127,9 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
         Waiting for manual review
       </h2>
       <p className="decision-pending__text">
-        A fix passed every test, but the referee&apos;s code found something it cannot judge. The
-        owner has to rule on each point below. The code then decides the winner.
+        A fix passed every test, but it has something that code does not judge, such as a change to
+        a test. The owner decides on each point below whether the fix may count. The code then
+        scores the fight and decides the winner.
       </p>
       {error ? (
         <p className="owner-inline-bar__error" role="alert">
@@ -78,6 +139,8 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
       {(['a', 'b'] as const).map((key) => {
         const corner = fight.corners[key];
         const open = openReviews(corner);
+        const seen = changes?.corners[key] ?? null;
+        const locked = saving || !seen?.patch_sha256;
         if (open.length === 0) {
           return null;
         }
@@ -91,7 +154,7 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
                 const id = `review-note-${key}-${index}`;
                 return (
                   <li key={index} className="foul-item">
-                    <strong>POSSIBLE FOUL: {foulCodeText(review.code)}</strong>
+                    <strong>TO CHECK: {foulCodeText(review.code)}</strong>
                     <span className="foul-evidence mono">{review.evidence}</span>
                     {token !== null ? (
                       <div className="review-form">
@@ -109,7 +172,7 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
                           <button
                             type="button"
                             className="btn btn--small btn--secondary"
-                            disabled={saving}
+                            disabled={locked}
                             onClick={() => rule(key, index, 'allowed')}
                           >
                             Allow it
@@ -117,7 +180,7 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
                           <button
                             type="button"
                             className="btn btn--small btn--danger"
-                            disabled={saving}
+                            disabled={locked}
                             onClick={() => rule(key, index, 'foul')}
                           >
                             Call a foul
@@ -129,6 +192,9 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
                 );
               })}
             </ul>
+            {token !== null && seen === null && error === null ? <p>Loading the private changes.</p> : null}
+            {seen?.problem ? <p role="alert">{seen.problem.message}</p> : null}
+            {seen && !seen.problem ? <PrivateChanges corner={seen} /> : null}
             <DiffView
               title={corner.tool_name}
               corner={key}
@@ -138,7 +204,7 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
               linesRemoved={corner.lines_removed}
               linesChanged={corner.lines_changed}
             />
-            {token !== null && corner.patch_status === 'withheld' ? (
+            {token !== null ? (
               <button
                 type="button"
                 className="btn btn--small btn--secondary"

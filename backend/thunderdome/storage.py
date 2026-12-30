@@ -3,6 +3,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -283,6 +284,8 @@ class Database:
             if events is None:
                 events = [start_event(row["limit_ms"])]
         elif target in TERMINAL:
+            if target == "finished" and row["kind"] != "experiment" and needs_review(self.materialize(db, row)["corners"]):
+                raise Problem(409, "needs_review", "This fight needs a ruling before it can be decided")
             db.execute(
                 """UPDATE fights SET status = ?, ended_at = ?, decision = ?,
                    no_contest_reason = ?, scoring_version = ?, no_contest_code = ?, stage = NULL,
@@ -314,13 +317,56 @@ class Database:
             """UPDATE fights SET stage = NULL, referee_pid = NULL, referee_start = NULL, controller_pid = NULL,
                controller_start = NULL, stop_code = NULL, stopped_at = NULL WHERE id = ?""", (fight_id,))
 
-    def rule(self, db, fight_id, key, index, ruling, note):
-        """Record one ruling. The code decides the fight once nothing is left to judge."""
+    @staticmethod
+    def save_patches(db, fight_id, digests):
+        """Record which patches were inspected and graded. That can never be changed again."""
+        db.executemany("INSERT INTO fight_patches (fight_id, corner, sha256) VALUES (?, ?, ?)",
+                       [(fight_id, key, digest) for key, digest in digests.items()])
+
+    @staticmethod
+    def rulings(db, fight_id):
+        return [dict(row) for row in db.execute(
+            """SELECT corner, review, code, ruling, note, patch_sha256, ruled_at FROM rulings
+               WHERE fight_id = ? ORDER BY ruled_at, corner, review""", (fight_id,))]
+
+    @staticmethod
+    def reviewed_patch(db, fight_id, key, patches):
+        """(contents, SHA-256) of the exact patch that was graded. Refuses when it is gone or is not the same any more."""
+        row = db.execute("SELECT sha256 FROM fight_patches WHERE fight_id = ? AND corner = ?", (fight_id, key)).fetchone()
+        contents = patches.original_patch(fight_id, key) if row else None
+        if contents is None:
+            raise Problem(409, "patch_unavailable", "This server does not have the patch that was graded, so nobody can rule "
+                                                    "on it. Mark the fight as a no contest")
+        if sha256(contents).hexdigest() != row["sha256"]:
+            raise Problem(409, "patch_changed", "The patch is not the one that was graded, so no ruling counts for it. "
+                                                "Mark the fight as a no contest")
+        return contents, row["sha256"]
+
+    def rulings_hold(self, db, fight_id, corners, patches):
+        """Every ruling so far must still be about the patch that is there."""
+        made = {(item["corner"], item["review"]): item for item in self.rulings(db, fight_id)}
+        for key, corner in corners.items():
+            for index, review in enumerate(corner["reviews"]):
+                if review["ruling"] is None:
+                    continue
+                _, digest = self.reviewed_patch(db, fight_id, key, patches)
+                item = made.get((key, index))
+                if item is None or (item["patch_sha256"], item["ruling"], item["code"]) != (digest, review["ruling"], review["code"]):
+                    raise Problem(409, "patch_changed", "An earlier ruling is not about this patch, so the fight cannot be "
+                                                        "decided. Mark it as a no contest")
+
+    def rule(self, db, fight_id, key, index, ruling, note, patch_sha256, patches):
+        """Record one ruling about one exact patch. The code decides the fight once nothing is left to judge.
+
+        A ruling only says whether a fix may count. It cannot make a fix valid that failed, and it never sets a score.
+        """
         row = self.require_fight(db, fight_id)
         fight = self.materialize(db, row)
         corners = fight["corners"]
         if row["status"] != "grading" or row["stage"] is not None or not needs_review(corners):
             raise Problem(409, "not_waiting", "This fight is not waiting for a review")
+        if db.execute("SELECT 1 FROM export_holds WHERE fight_id = ? AND lifted_at IS NULL", (fight_id,)).fetchone():
+            raise Problem(409, "quarantined", "This fight may hold something private. Check that first")
         corner = corners[key]
         if index >= len(corner["reviews"]):
             raise Problem(404, "not_found", "No review with that number")
@@ -328,6 +374,12 @@ class Database:
         review = corner["reviews"][index]
         if review not in open_reviews(corner):
             raise Problem(409, "already_ruled", "This review no longer needs a ruling")
+        _, digest = self.reviewed_patch(db, fight_id, key, patches)
+        if patch_sha256 != digest:
+            raise Problem(409, "patch_changed", "This ruling is about another patch. Load the changes again")
+        self.rulings_hold(db, fight_id, corners, patches)
+        db.execute("INSERT INTO rulings VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   (fight_id, key, index, review["code"], ruling, note, digest, now()))
         review.update(ruling=ruling, note=note)
         foul = {name: review[name] for name in ("code", "evidence")}
         events = [event("ruling", dict(review), key)]
@@ -355,6 +407,7 @@ class Database:
                 return False
             self.insert_bug(db, fight["bug"], existing_ok=True)
             self.insert_pending(db, fight)
+            self.save_patches(db, fight_id, fight.get("patches", {}))
             status = fight["status"]
             if status in ("finished", "grading") or fight["started_at"] is not None:
                 self.transition(db, fight_id, "running", at=fight["started_at"], events=[], recorded=True)

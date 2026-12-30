@@ -898,8 +898,8 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
   it('lets only the owner rule on a point the code could not judge', async () => {
     const base = makeActiveFight({ status: 'grading', stage: null });
     const review = {
-      code: 'test_weakened' as const,
-      evidence: 'Changed an existing test in tests/test_split.py.',
+      code: 'ungraded_change' as const,
+      evidence: 'Changed files that are not graded: tests/test_split.py.',
       ruling: null,
       note: null,
     };
@@ -911,6 +911,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
       },
     };
     expect(waiting.corners.a.grade?.valid).toBe(true);
+    const DIGEST = 'a'.repeat(64);
     const bodies: unknown[] = [];
     vi.stubGlobal(
       'fetch',
@@ -921,6 +922,23 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
         }
         if (url === '/api/owner/exports') {
           return jsonResponse(sampleExports);
+        }
+        if (url === `/api/owner/fights/${waiting.id}/review`) {
+          expect((init?.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET_TOKEN}`);
+          const file = { name: 'tests/test_split.py', change: 'changed', readable: true };
+          return jsonResponse({
+            fight_id: waiting.id,
+            corners: {
+              a: {
+                patch_sha256: DIGEST,
+                problem: null,
+                files: [{ ...file, diff: '@@ -1 +1 @@\n-assert old\n+assert \\u{202e}new\n' }],
+                complete: true,
+              },
+              b: null,
+            },
+            rulings: [],
+          });
         }
         if (url.endsWith('/review')) {
           expect((init?.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET_TOKEN}`);
@@ -940,6 +958,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     expect(screen.getByText(review.evidence)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Call a foul' })).not.toBeInTheDocument();
     expect(screen.queryByText('Grading')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Private: changed files/)).not.toBeInTheDocument();
     visitor.unmount();
 
     const user = userEvent.setup();
@@ -949,8 +968,11 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     await user.click(await screen.findByRole('link', { name: 'Open live fight' }));
     await user.type(await screen.findByLabelText(/Reason/), 'Same check');
     expect(screen.queryByRole('button', { name: 'Cancel fight' })).not.toBeInTheDocument();
+    expect(await screen.findByLabelText('Changes in tests/test_split.py')).toHaveTextContent('+assert \\u{202e}new');
     await user.click(screen.getByRole('button', { name: 'Allow it' }));
-    expect(bodies).toEqual([{ corner: 'a', review: 0, ruling: 'allowed', note: 'Same check' }]);
+    expect(bodies).toEqual([
+      { corner: 'a', review: 0, ruling: 'allowed', patch_sha256: DIGEST, note: 'Same check' },
+    ]);
     expect(await screen.findByRole('alert')).toHaveTextContent('already been ruled on');
   });
 

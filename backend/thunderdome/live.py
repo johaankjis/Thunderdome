@@ -564,6 +564,7 @@ class LiveController:
         elif row["status"] == "running":
             self.database.transition(db, run.fight_id, "grading")
         self.database.save_corners(db, run.fight_id, fight["corners"])
+        self.database.save_patches(db, run.fight_id, fight["patches"])
         if fight["status"] == "grading":
             self.database.wait_for_review(db, run.fight_id, events)
             return

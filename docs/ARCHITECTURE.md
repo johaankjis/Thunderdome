@@ -175,6 +175,8 @@ SQLite, in one database that stays when a new release is installed. On `td-ref` 
 | `exports` | Upload state of each fight |
 | `export_files` | The exact approved files of each fight, with their SHA-256. They cannot be changed |
 | `export_holds` | Fights that stop all exports until Johaan has checked them |
+| `fight_patches` | The SHA-256 of each patch that was graded. It cannot be changed |
+| `rulings` | Every ruling: when, on what, about which patch. They cannot be changed |
 | `calls` | Announcer line, the event it describes, audio file |
 
 Calculate records from finished fights. Never store a win count that could drift from the fights behind it.
@@ -191,6 +193,18 @@ Calculate records from finished fights. Never store a win count that could drift
 - When code is unsure, it publishes a general fact instead, or withholds the patch. It never changes a patch
 - Token-like text stops publishing for both fighters and puts every export on hold, before the server reads on
 - Scanning is a safety net, not a proof. See What is public in `API.md`
+
+### Who judges what
+
+Three parts share the judging, and none can do the work of another.
+
+| Part | Decides | Cannot |
+| --- | --- | --- |
+| The grading box | Whether the tests pass, with the original tests put back | See or use the fighter's tests |
+| Code on the referee | Which files are graded, the fouls it can prove, the points and the winner | Call an unclear change harmless or a foul |
+| Johaan | Whether a fix with other changes may count | Change a grade, a score or a winner, or lift a hold by ruling |
+
+`graded()` in `patches.py` is the only rule for which files count. The grader and the manual review both use it. `inspection.py` looks for fouls in a process of its own, with limits on time and memory and without any login, because a fighter can write a file that is slow to read. If that process fails, Johaan is asked. The raw patch stays in the run folder, so a fight can only be ruled on where that folder is.
 
 ### Upgrades
 

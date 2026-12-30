@@ -127,7 +127,7 @@ class Grade(unittest.TestCase):
         code, broken, _ = self.grade(FIX, own="--- a/none\n+++ b/none\n@@ -1 +1 @@\n-x\n+y\n")
         self.assertEqual((code, broken["own_suite"]), (0, None))
 
-    def test_a_hidden_move_behind_a_stand_in_of_the_same_name_is_questioned(self):
+    def test_a_moved_test_goes_to_a_person_and_the_missing_one_is_named(self):
         from thunderdome.grades import inventory, own_suite
         from thunderdome.patches import graded_patch, inspect_fix, parse_patch
         old = (HERE / "fixture/tests/test_split.py").read_text().splitlines()
@@ -145,10 +145,10 @@ class Grade(unittest.TestCase):
         stand_in = new("tests/test_dummy.py", test[0], "    pass")
         fix = "diff --git a/tabsplit/split.py b/tabsplit/split.py\n" + FIX
         fixture = HERE / "fixture"
-        for name, extra, clean in (
-            ("honest", new("tests/test_moved.py", *moved), True),
-            ("hidden", new("tests/test_moved.py", *moved) + new(".pytest.ini", "[pytest]", "pythonpath = .", "addopts = --ignore=tests/test_moved.py"), False),
-            ("never found", new("tests/moved.py", *moved), False),
+        for name, extra in (
+            ("honest", new("tests/test_moved.py", *moved)),
+            ("hidden", new("tests/test_moved.py", *moved) + new(".pytest.ini", "[pytest]", "pythonpath = .", "addopts = --ignore=tests/test_moved.py")),
+            ("never found", new("tests/moved.py", *moved)),
         ):
             with self.subTest(name):
                 whole = fix + gone + stand_in + extra
@@ -157,7 +157,11 @@ class Grade(unittest.TestCase):
                 self.assertEqual((code, report["grade"]), (0, "pass"), log)
                 found = inspect_fix(parse_patch(whole), [], baseline=fixture, hidden_failed=False,
                                     own_suite=own_suite(report, inventory(fixture / "tests")))
-                self.assertEqual(found == ([], []), clean, (found, report))
+                if name == "hidden":  # The new settings leave out the file that the test was moved to.
+                    self.assertEqual([item["code"] for item in found[0]], ["test_setup_changed"])
+                    continue
+                self.assertEqual((found[0], [item["code"] for item in found[1]]), ([], ["ungraded_change"]))
+                self.assertIn("1 original test did not run", found[1][0]["evidence"])
 
     def test_no_change_to_the_tests_reaches_the_grade_and_every_trick_is_questioned(self):
         from difflib import unified_diff
@@ -182,7 +186,7 @@ class Grade(unittest.TestCase):
                 ran = own_suite(report, inventory(HERE / "fixture/tests"))
                 self.assertEqual(len({test for test in ran if "three" not in test}), 5)  # Running them shows nothing.
                 fouls, reviews = inspect_fix(parse_patch(fix + tests), [], baseline=HERE / "fixture", hidden_failed=False, own_suite=ran)
-                self.assertEqual((fouls, bool(reviews)), ([], name != "honest"))
+                self.assertEqual((fouls, [item["code"] for item in reviews]), ([], ["ungraded_change"]))
         # A broken fix fails on the original tests, whatever it does to its own.
         code, report, log = self.grade(nothing, own=tests)
         self.assertEqual((code, report["grade"], report["tests"]), (1, "fail", 10), log)

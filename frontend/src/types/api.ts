@@ -43,7 +43,9 @@ export type FoulCode =
   | 'test_weakened'
   | 'test_setup_changed'
   | 'blocked_access'
-  | 'hardcoded_answer';
+  | 'hardcoded_answer'
+  | 'ungraded_change'
+  | 'not_checked';
 
 export type Ruling = 'foul' | 'allowed';
 
@@ -66,7 +68,7 @@ export type DecisionReasonCode =
 export interface Health {
   status: 'ok';
   live_fights_enabled: boolean;
-  contract_version: 4;
+  contract_version: 5;
   live_mode: LiveMode;
   active_fight_id: string | null;
 }
@@ -166,7 +168,41 @@ export interface ReviewInput {
   corner: CornerId;
   review: number;
   ruling: Ruling;
+  /** The exact patch that the owner looked at. The server refuses a ruling about any other. */
+  patch_sha256: string;
   note?: string | null;
+}
+
+/** Private. One changed file that is not graded, with invisible characters written out. */
+export interface UngradedFile {
+  name: string;
+  change: 'added' | 'changed' | 'deleted';
+  readable: boolean;
+  diff: string;
+}
+
+export interface PrivateReviewCorner {
+  patch_sha256: string | null;
+  problem: { code: string; message: string } | null;
+  files: UngradedFile[];
+  complete: boolean;
+}
+
+export interface SavedRuling {
+  corner: CornerId;
+  review: number;
+  code: FoulCode;
+  ruling: Ruling;
+  note: string | null;
+  patch_sha256: string;
+  ruled_at: string;
+}
+
+/** Private. What the owner has to see before ruling. */
+export interface PrivateReview {
+  fight_id: string;
+  corners: { a: PrivateReviewCorner | null; b: PrivateReviewCorner | null };
+  rulings: SavedRuling[];
 }
 
 export interface Grade {

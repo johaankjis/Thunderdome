@@ -300,6 +300,9 @@ export function formatOwnerError(status: number, code: string, fallbackMessage: 
     case 'not_waiting':
     case 'already_ruled':
       return 'That point has already been ruled on. Reload the fight.';
+    case 'patch_changed':
+    case 'patch_unavailable':
+      return fallbackMessage;
     case 'not_pending':
       return 'That fight has already started or ended.';
     case 'export_done':
@@ -353,6 +356,10 @@ export function foulCodeText(code: FoulCode): string {
       return 'Blocked network or control access';
     case 'hardcoded_answer':
       return 'Hardcoded test answer';
+    case 'ungraded_change':
+      return 'Changed files that are not graded';
+    case 'not_checked':
+      return 'Automatic check did not finish';
   }
 }
 

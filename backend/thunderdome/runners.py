@@ -1,6 +1,7 @@
 import json
 import re
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from typing import Protocol
 
 from .grades import grade_fix, inventory, own_suite, report_counts
@@ -8,7 +9,8 @@ from .log_events import (
     PROJECT, claude_events, codex_events, integer, json_lines, merge_corners, object_value,
 )
 from .live_results import BUG_ID, REASONS, no_contest_code, unsafe_reason
-from .patches import applies_to_fixture, inspect_fix, line_counts, parse_patch
+from .inspection import inspect
+from .patches import applies_to_fixture, line_counts, parse_patch
 from .publication import MAX_ARTIFACT, MAX_LOG, private_text, public_patch, safe_to_publish, scan
 from .scoring import SCORING_VERSION, decide
 from .storage import (
@@ -186,11 +188,11 @@ class RecordedRun:
                    for key in TOOLS}
         starts = [start for timing in timings.values() if (start := start_ms(timing)) is not None]
         opening_ms = min(starts, default=None) if live is None else live.opening_ms
-        corners, streams = {}, []
+        corners, streams, digests = {}, [], {}
         for key in TOOLS:
             corners[key], stream = self.read_corner(
                 key, kind, result, timings[key], opening_ms, [] if unsafe else logs.get(key), visible, hidden, private,
-                live.steps[key] if live else None, graded=outcome == "graded", unsafe=unsafe,
+                live.steps[key] if live else None, graded=outcome == "graded", unsafe=unsafe, digests=digests,
             )
             streams.append(stream)
 
@@ -242,11 +244,12 @@ class RecordedRun:
             "started_at": start, "ended_at": None, "scoring_version": version, "corners": corners,
             "decision": decision, "no_contest_reason": reason,
             "no_contest_code": code if reason else None,
+            "patches": digests,  # Never shown: a digest could confirm a guess about a patch that is withheld.
         }
         return fight, events
 
     def read_corner(self, key, kind, result, timing, opening_ms, log, visible, hidden, private, live_steps=None,
-                    *, graded, unsafe):
+                    *, graded, unsafe, digests):
         corner = sample_corner(key) if kind == "sample" else empty_corner(key, *TOOLS[key])
         metadata = object_value(result.get(key))
         start = start_ms(timing)
@@ -289,25 +292,28 @@ class RecordedRun:
         except TooLarge:
             patch, too_large = b"", True
         report = read_json(self.directory / f"grade-{key}.json")
+        if patch is not None and not too_large:
+            digests[key] = sha256(patch).hexdigest()
         fouls = reviews = []
         if patch is not None or report is not None or graded:
             collected = patch is not None
+            text = (patch or b"").decode("utf-8", "surrogateescape")
             try:
                 if too_large:
                     raise ValueError("The patch is too large")
-                changes = parse_patch((patch or b"").decode("utf-8", "surrogateescape"))
+                changes = parse_patch(text)
                 applied = collected and applies_to_fixture(changes, EXPERIMENT / "fixture")
                 counted = collected
             except (ValueError, IndexError):
                 # Only the fighter chose what is in it, so an odd patch is a bad fix and not a no contest.
-                changes, applied, counted = [], False, False
+                text, changes, applied, counted = "", [], False, False
             refusal = object_value(report).get("reason") if object_value(report).get("grade") == "fail" else None
             if refusal == "patch does not apply":
                 applied = False
             (_, hidden_count), usable = report_counts(report, visible, hidden)
             added, removed = line_counts(changes)
-            fouls, reviews = inspect_fix(
-                changes, commands, baseline=EXPERIMENT / "fixture",
+            fouls, reviews = inspect(
+                text, commands, baseline=EXPERIMENT / "fixture",
                 hidden_failed=hidden_count["passed"] < hidden_count["total"] if usable else None,
                 own_suite=own_suite(report, visible))
             corner.update(
@@ -322,7 +328,7 @@ class RecordedRun:
                 corner["grade"] = grade_fix(report=report, visible=visible, hidden=hidden, applied=applied,
                                             lines=added + removed if counted else None, fouls=fouls)
         elif commands:
-            fouls, reviews = inspect_fix([], commands)
+            fouls, reviews = inspect("", commands, baseline=EXPERIMENT / "fixture")
         corner["fouls"] = fouls
         corner["reviews"] = [] if fouls else [{**review, "ruling": None, "note": None} for review in reviews]
         return corner, stream

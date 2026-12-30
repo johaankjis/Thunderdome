@@ -145,12 +145,13 @@ def test_a_waiting_review_frees_the_ring(live_env, contract):
             time.sleep(0.05)
         fight = contract("Fight", client.get(url).json())
         assert (fight["status"], fight["stage"]) == ("grading", None)
-        assert [item["code"] for item in fight["corners"]["a"]["reviews"]] == ["test_weakened"]
+        assert [item["code"] for item in fight["corners"]["a"]["reviews"]] == ["ungraded_change"]
         assert client.get(url + "/replay").json()["error"]["code"] == "not_finished"
         other = create(client, scripts=("wrong", "crash"))
         start(client, other, contract)
         replay(client, other, contract)
-        body = {"corner": "a", "review": 0, "ruling": "foul", "note": "The amounts are no longer checked"}
+        body = {"corner": "a", "review": 0, "ruling": "foul", "note": "The amounts are no longer checked",
+                "patch_sha256": client.get(url.replace("/api/", "/api/owner/") + "/review", headers=AUTH).json()["corners"]["a"]["patch_sha256"]}
         assert client.post(url + "/review", headers=AUTH, json=body).status_code == 200
         assert replay(client, url, contract)["fight"]["decision"]["winner"] == "b"
 

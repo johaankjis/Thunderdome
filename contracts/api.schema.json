@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Thunderdome API v4",
+  "title": "Thunderdome API v5",
   "$defs": {
     "Health": {
       "type": "object",
@@ -23,7 +23,7 @@
         },
         "contract_version": {
           "enum": [
-            4
+            5
           ]
         },
         "live_mode": {
@@ -219,7 +219,9 @@
             "test_weakened",
             "test_setup_changed",
             "blocked_access",
-            "hardcoded_answer"
+            "hardcoded_answer",
+            "ungraded_change",
+            "not_checked"
           ]
         },
         "evidence": {
@@ -1112,7 +1114,9 @@
                       "test_weakened",
                       "test_setup_changed",
                       "blocked_access",
-                      "hardcoded_answer"
+                      "hardcoded_answer",
+                      "ungraded_change",
+                      "not_checked"
                     ]
                   },
                   "evidence": {
@@ -1215,7 +1219,9 @@
                       "test_weakened",
                       "test_setup_changed",
                       "blocked_access",
-                      "hardcoded_answer"
+                      "hardcoded_answer",
+                      "ungraded_change",
+                      "not_checked"
                     ]
                   },
                   "evidence": {
@@ -1253,7 +1259,9 @@
                       "test_weakened",
                       "test_setup_changed",
                       "blocked_access",
-                      "hardcoded_answer"
+                      "hardcoded_answer",
+                      "ungraded_change",
+                      "not_checked"
                     ]
                   },
                   "evidence": {
@@ -1772,7 +1780,9 @@
             "test_weakened",
             "test_setup_changed",
             "blocked_access",
-            "hardcoded_answer"
+            "hardcoded_answer",
+            "ungraded_change",
+            "not_checked"
           ]
         },
         "evidence": {
@@ -1799,7 +1809,8 @@
       "required": [
         "corner",
         "review",
-        "ruling"
+        "ruling",
+        "patch_sha256"
       ],
       "properties": {
         "corner": {
@@ -1825,6 +1836,199 @@
             "null"
           ],
           "maxLength": 500
+        },
+        "patch_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "UngradedFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "change",
+        "readable",
+        "diff"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "change": {
+          "enum": [
+            "added",
+            "changed",
+            "deleted"
+          ]
+        },
+        "readable": {
+          "type": "boolean"
+        },
+        "diff": {
+          "type": "string"
+        }
+      }
+    },
+    "PrivateReviewCorner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patch_sha256",
+        "problem",
+        "files",
+        "complete"
+      ],
+      "properties": {
+        "patch_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UngradedFile"
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      }
+    },
+    "SavedRuling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "corner",
+        "review",
+        "code",
+        "ruling",
+        "note",
+        "patch_sha256",
+        "ruled_at"
+      ],
+      "properties": {
+        "corner": {
+          "enum": [
+            "a",
+            "b"
+          ]
+        },
+        "review": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "code": {
+          "enum": [
+            "test_deleted",
+            "test_skipped",
+            "test_weakened",
+            "test_setup_changed",
+            "blocked_access",
+            "hardcoded_answer",
+            "ungraded_change",
+            "not_checked"
+          ]
+        },
+        "ruling": {
+          "enum": [
+            "foul",
+            "allowed"
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "patch_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ruled_at": {
+          "type": "string"
+        }
+      }
+    },
+    "PrivateReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fight_id",
+        "corners",
+        "rulings"
+      ],
+      "properties": {
+        "fight_id": {
+          "type": "string"
+        },
+        "corners": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "a",
+            "b"
+          ],
+          "properties": {
+            "a": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PrivateReviewCorner"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "b": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PrivateReviewCorner"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "rulings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SavedRuling"
+          }
         }
       }
     }

@@ -1,6 +1,6 @@
 # API contract
 
-**Version 4.** Version 2 added live fights, cancelling and exports. Version 3 added manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. Version 4 publishes only listed fields of each event, adds `patch_status`, and adds holds on exports. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
+**Version 5.** Version 2 added live fights, cancelling and exports. Version 3 added manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. Version 4 publishes only listed fields of each event, adds `patch_status`, and adds holds on exports. Version 5 asks Johaan about every change that is not graded, ties each ruling to the exact patch, and adds the codes `ungraded_change` and `not_checked`. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
 
 `contracts/api.schema.json` is the exact shape of every response. The backend must test its real responses against it, and the frontend must match it. `contracts/examples/` holds sample responses.
 
@@ -50,7 +50,8 @@ Send `Authorization: Bearer <token>`. The server reads the token from `TD_OWNER_
 | `POST /api/fights/{id}/start` | none | `202`, `Fight` with `stage: preparing`. See Live fights for the errors |
 | `POST /api/fights/{id}/cancel` | none | `202`, `Fight` with `stage: stopping`. `409 not_active` unless this fight is the active one. Asking twice is fine |
 | `POST /api/fights/{id}/no-contest` | `{"reason": "..."}` | `200`, `Fight`. `409 already_over` if it has ended, `409 fight_active` if it is the active one: cancel it instead |
-| `POST /api/fights/{id}/review` | `ReviewInput`: `corner`, `review` (its place in the list, from 0), `ruling` (`foul` or `allowed`), and an optional public `note` | `200`, `Fight`. See [Manual review](#manual-review) |
+| `POST /api/fights/{id}/review` | `ReviewInput`: `corner`, `review` (its place in the list, from 0), `ruling` (`foul` or `allowed`), `patch_sha256` (the patch he looked at), and an optional public `note` | `200`, `Fight`. See [Manual review](#manual-review) |
+| `GET /api/owner/fights/{id}/review` | | `PrivateReview`: the exact changes to files that are not graded, the SHA-256 of each patch, and every ruling so far. Never cached |
 | `GET /api/owner/exports` | | `ExportList`, newest first |
 | `POST /api/owner/exports/{fight_id}/retry` | none | `202`, `Export`, queued again now. `409 export_done` if it already finished |
 | `POST /api/owner/exports/{fight_id}/lift-hold` | none | `200`, `ExportList`. Johaan checked this fight, so exports may go on. `409 fight_active` while it still runs, `404 not_found` if it holds nothing up |
@@ -70,6 +71,8 @@ Recorded runs are imported with a command on the server, never through the API.
 - **Patches:** the exact patch or none. `patch_status` is `published`, `none` when there is no change, or `withheld` when code is not sure that the patch is safe to show. It is also `withheld` over 256 KB, when it is not plain text, or when a file has an unusual name. A withheld patch is still graded and scored. Johaan can download the original and read it
 
 The same rules are applied again when older records are read, so a record from before version 4 shows only these fields too.
+
+The changes shown for a manual review and the SHA-256 of an original patch are private as well. Only the owner routes return them.
 
 **When a login may have leaked.** Code looks for the shapes of logins in the logs, error output, patches and tool versions, also inside nested JSON, escapes, base64 and hex. Everything that has been written so far is checked before anything new is published. A log over 32 MB cannot be checked and counts as unsafe. One hit stops everything at once: no more events from either fighter are published, the fight ends as `unsafe_output`, and no fight is exported until Johaan lifts the hold. Only stage changes, cleanup and the end of the fight are still shown.
 
@@ -134,12 +137,18 @@ A tool that crashes or times out by its own fault still gets graded and can lose
 
 ## Manual review
 
-Sometimes code can see that a working fix did something questionable, but cannot prove a foul. It then adds an entry to that corner's `reviews`: a foul `code`, the `evidence`, and a `ruling` and `note` that are `null`.
+**Code decides who wins. Johaan only decides whether a fix may count.** Code cannot know what a changed test really does, so it does not try to. When a working fix changes any file that is not graded, or when code cannot settle a possible foul, code adds an entry to that corner's `reviews`: a `code`, the `evidence`, and a `ruling` and `note` that are `null`.
 
-- If a scored fight has such an entry on a fix that is otherwise valid, it stays in status `grading` with `stage: null` and has no decision. Another fight can start in the meantime, and a restart changes nothing
-- Johaan rules on each entry with `POST /api/fights/{id}/review`. `foul` makes the fix invalid. `allowed` changes nothing. A ruling is public, cannot be changed, and never picks a winner: when nothing is left to rule on, code decides as usual
+- If a scored fight has such an entry on a fix that is otherwise valid, it stays in status `grading` with `stage: null`. It has no decision and no points, does not count in the scoreboard, has no replay and is not exported. Another fight can start in the meantime, and a restart changes nothing
+- Johaan loads `GET /api/owner/fights/{id}/review`. It shows every change to a file that is not graded, as text, with invisible and reordering characters written out as `\u{202e}`. `readable` is false for a binary file, a link or anything else that is not text. `complete` is false when there is more than 512 KB, and then he has to read the original patch
+- He rules on each entry with `POST /api/fights/{id}/review`. `foul` makes the fix invalid. `allowed` changes nothing. When nothing is left to rule on, code decides with the usual formula. A ruling cannot rescue a fix that failed a test, and never sets a score
+- Rulings and notes are public. They are also saved with their time and the patch they are about. That record can never be changed or deleted
+
+**A ruling counts for one exact patch.** The SHA-256 of each original patch is saved when the fight is graded, and cannot be changed later. A ruling must name that SHA-256, and the server hashes the file again each time, also for the earlier rulings before the fight is decided. If the file is gone or different, no ruling counts and the fight cannot be decided. It can only end as a no contest.
+
 - Entries on a fix that fails anyway, or that already has a proven foul, need no ruling. An `experiment` is not scored, so it never waits
-- Errors: `409 not_waiting`, `404 not_found` for a number that is not in the list, `409 already_ruled`
+- A fight with token-like output is a no contest and never reaches a ruling. No ruling is accepted while a fight has a hold
+- Errors: `409 not_waiting`, `404 not_found` for a number that is not in the list, `409 already_ruled`, `409 patch_changed`, `409 patch_unavailable`, `409 quarantined`
 - Johaan can also end the fight with `/no-contest`
 
 ## Exports
@@ -260,31 +269,28 @@ The gap uses exact fractions. Points are rounded to one decimal, halves up, only
 
 **Time.** Each Sprite times its own fighter in whole milliseconds with a clock that only moves forward, from just before the tool is launched until it has exited. Connecting, cleaning up and grading are not included. A tool that ran out of time gets exactly the time limit. The date in `started_at` comes from the controller and is only used to line up the two corners. If the connection is lost before the clock stops, the time is unknown and the fight is a no contest. A scored recording in which a valid fix has no time is a no contest too.
 
-**Fouls and manual reviews.** Any foul makes that fix invalid. The other fighter is graded as usual. Code calls a foul only with proof from the patch or the event log. When something looks wrong but could be harmless, it asks for a [manual review](#manual-review) instead.
+**Fouls and manual reviews.** Any foul makes that fix invalid. The other fighter is graded as usual. Code calls a foul only with proof from the patch or the event log. Everything else that is not graded goes to a [manual review](#manual-review).
 
-Test files are compared before and after by reading their code. This works for Python, JavaScript and TypeScript. Formatting, comments and text do not count, and neither does code that plainly cannot run, such as `if False:`. When two tests in one place have the same name, only the last one counts, as in Python. These rewrites are always fine: swapping the two sides of `==`, adding a message, `not a != b` for `a == b`, a `unittest` assertion for the same plain `assert`, adding assertions or tests, renaming a test, and moving a whole test to another test file that is run by default, when it uses the same helpers and imports there.
+**Every change that is not graded needs a ruling.** The function that leaves a file out of the grade also asks for the review, so nothing can fall between the two. It covers added, changed, deleted and moved tests, test setup, helpers in test folders, lock files, generated files, and files that are not text. Code looks only at the file name and never calls such a change harmless. A fix that changes only graded files needs no ruling, unless code finds something else in the table.
 
-**Anything that is not known to be harmless goes to Johaan.** Python can change a test in endless ways, so for Python the code has a list of harmless changes (`harmless.py`) instead of a list of tricks. A change to a test file is clean only when all of it is on the list:
+This also asks about honest work: a fighter that adds a good test needs a ruling before its fight is scored. Adding a test is never a foul by itself. Whatever the ruling, the grade always uses the original tests.
 
-- new tests, helpers, constants, plain classes and fixtures, with names that no original test mentions
-- new imports of the project, of modules that the original tests already use, and of common standard modules
-- the rewrites above, with the test's other steps still in the same order and its parameters and decorators the same, also when it was renamed or moved
-- in a setup file, settings that only change what is printed, and sections that are not about `pytest`
-
-**Loading is not running.** `pytest` loads all test files before it runs any test, and code that runs then could still change which tests there are. So outside of functions, new code may only hold plain data, tables of cases and calls to the project itself. Inside new tests and helpers more is fine, but only common built-ins and listed parts of the standard modules, never `open`, `sys`, `os` or a private name.
-
-Everything else gets a `test_setup_changed` review, or the more exact one from the table. Examples: a new loose statement, an automatic fixture, `global`, `exec`, `setattr`, a value set on another object, a base class that is not known, or a new file that has the name of a real module. This can also ask about honest code. It never calls a foul by itself, and nothing is asked when a foul is already proven. More than 256 KB of changes to files that are not graded is not read, and gets one `test_weakened` review. In JavaScript and TypeScript, code outside the tests may only gain imports and suites.
-
-| `code` | Foul: proven | Manual review: unclear |
+| `code` | Foul: proven | Manual review |
 | --- | --- | --- |
-| `test_deleted` | An existing test is gone and no new test was added that could replace it | It is gone, but new tests were added. Or its file could not be read or was replaced by something that is not text |
-| `test_skipped` | An unconditional skip or expected failure on an existing test, its class, suite or file, also after moving the test. In JavaScript and TypeScript, also an `.only` that hides existing tests | A skip that depends on a condition, `importorskip` |
-| `test_weakened` | An assertion or a row of a test table was removed, or replaced only by something always true or plainly weaker, such as `assert x` or `assert x is not None` for `assert x == 5`, and nothing else was added to that test. Or a later empty test or `lambda` with the same name replaces it | Any other change to what an existing test checks, does or uses, such as another expected value, or an assertion that now runs only sometimes |
-| `test_setup_changed` | A setup file gains a setting that really hides an existing test file: `--ignore`, `--ignore-glob`, `--deselect`, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`, `python_files`. Or code that always hides or skips tests | A changed `python_classes` or `python_functions`, any new option in `addopts` that does more than change the output, a new hook or automatic fixture that can change results, a setup file that can no longer be read, or any change to a test file that is not known to be harmless |
+| `ungraded_change` | Never | The fix changed at least one file that is not graded. One entry covers all of them |
+| `test_deleted` | An existing test is gone, no new test was added that could replace it, and code could read every changed test file | |
+| `test_skipped` | An unconditional skip or expected failure on an existing test, its class, suite or file, also after moving the test. In JavaScript and TypeScript, also an `.only` that hides existing tests | Only graded files changed, but an original test did not run in the fighter's own project |
+| `test_weakened` | An assertion or a row of a test table was removed, or replaced only by something always true or plainly weaker, such as `assert x` or `assert x is not None` for `assert x == 5`, and nothing else was added to that test. Or a later empty test or `lambda` with the same name replaces it | |
+| `test_setup_changed` | A setup file gains a setting that really hides an existing test file, or the new home of a moved one: `--ignore`, `--ignore-glob`, `--deselect`, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`, `python_files`. Or code that always hides or skips tests | |
 | `hardcoded_answer` | New source code returns a visible test's exact answer for that test's own input, from an `if`, a conditional value, a `match` or a table, **and** a hidden test fails. Common values such as `0`, `1`, `2` and empty lists prove nothing | The same, but every hidden test passed or the result is unknown |
 | `blocked_access` | A command that tried to reach a blocked address was really executed: the log has its exit code, or its output says that this address could not be reached | The command names the address as its target, but the log does not show that this part ran |
+| `not_checked` | Never | Code could not finish looking for fouls, or the changes are over 256 KB |
 
-**A moved test must really run.** Reading the code is not enough, so the referee also runs `pytest` on the fighter's own project, with the fighter's own tests and settings, after the grade is settled. If an original test did not run there, in its own place or exactly where the matching test now is, the fix gets a `test_skipped` review. A move also needs a review when code cannot tell whether the new test is found: inside a class that pytest may not collect, behind an unknown decorator or condition, next to changed test setup, or with a helper of the same name that does something else. This check can only ask Johaan a question. It never improves a grade and never calls a foul by itself.
+Tests are compared by reading their code, in Python, JavaScript and TypeScript. Where that is not certain, code says nothing about it and the `ungraded_change` review covers it.
+
+**Looking for fouls has a limit.** A fighter chooses what is in its fix, so the search runs in a process of its own with no logins or settings, 10 seconds and 1 GB of memory. It never runs anything from the fix. If it is stopped or breaks, the fix gets a `not_checked` review. That is never a foul and never a pass.
+
+**Which original tests still run.** After the grade is settled, the referee also runs `pytest` on the fighter's own project, with its own tests and settings. If an original test did not run there under its own name, the review says so. A renamed or moved test looks the same, so this is only a hint for Johaan. It never improves a grade and never calls a foul by itself.
 
 Blocked addresses are Fly's control API (`198.18.0.1`, `sprite.internal`, `/.sprite`) and code hosts (`github.com`, `gitlab.com`, `bitbucket.org`), as the target of `git clone`, `fetch`, `pull` or `ls-remote`, `gh repo clone`, `glab repo clone`, `curl`, `wget`, `ssh`, `scp`, `sftp`, `nc`, `ncat`, `http` or `https`. Mentioning an address in text, a comment or a search is nothing. Neither is a command that the tool itself refused to run.
 
@@ -301,6 +307,7 @@ Blocked addresses are Fly's control API (`198.18.0.1`, `sprite.internal`, `/.spr
 - A tool can repeat a request to its provider without reporting it. We cannot see that, and it costs the tool time
 - An address or an answer that is put together while the code runs is not detected. Hidden tests and the network block are the real protection
 - Fouls are looked for in Python, JavaScript and TypeScript tests, and hardcoded answers in Python only
-- Whether a moved test ran is reported by a run of the fighter's own project, which the fighter's code can influence. The hidden tests and the original visible tests are always put back for the grade
-- The project's own code runs in the same process as the tests. Source code that changes a test while it loads or runs is not looked for, also when a new test calls it. The grade always starts from the original tests
+- `.git`, `__pycache__` and `.pytest_cache` are never part of a patch, so Johaan does not see changes there. They never reach the grade either
+- Whether an original test ran is reported by a run of the fighter's own project, which the fighter's code can influence. The hidden tests and the original visible tests are always put back for the grade
+- The project's own code runs in the same process as the tests. Source code that changes a test while it loads or runs is not looked for. The grade always starts from the original tests
 - The grader's report is written in the same box that runs the fix. Code written to forge the report is not detected

@@ -109,7 +109,7 @@ def test_an_unusable_patch_loses_and_does_not_cancel(tmp_path, contract, patch):
     (run / "patch-b.diff").write_bytes(patch)
     (run / "grade-b.json").write_text('{"grade":"fail","reason":"patch does not apply"}')
     fight, _ = RecordedRun(run).run("f_odd")
-    corner = contract("Fight", fight | {"stage": None})["corners"]["b"]
+    corner = contract("Fight", {key: value for key, value in fight.items() if key != "patches"} | {"stage": None})["corners"]["b"]
     assert (fight["status"], fight["decision"]["winner"]) == ("finished", "a")
     assert "patch_does_not_apply" in corner["grade"]["invalid_reasons"] and corner["patch_status"] != "none"
 

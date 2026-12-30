@@ -1,12 +1,13 @@
-"""Only changes that are known to be harmless pass without a person. Honest work must stay in that list."""
+"""Every change to a file that is not graded goes to a person, and an honest one is never a foul.
+
+The tricks are the ones that independent reviews used against the earlier automatic checks. None may pass unseen.
+"""
 
 from difflib import unified_diff
-from time import monotonic
 
 import pytest
 
-from thunderdome.harmless import Original, harmless
-from thunderdome.patches import inspect_fix, parse_patch
+from thunderdome.patches import graded_patch, inspect_fix, needs_person, parse_patch, ungraded_files
 
 FUNCTIONS = """import pytest
 
@@ -56,6 +57,7 @@ def found(tmp_path, changes, own_suite=None):
                  for group in inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=own_suite))
 
 
+GATE = ["ungraded_change"]
 ALL = {"tests.test_f::test_total", "tests.test_f::test_split", "tests.test_c.TestSuite::test_x", "tests.test_c.TestCase::test_y"}
 
 
@@ -123,10 +125,13 @@ ALL = {"tests.test_f::test_total", "tests.test_f::test_split", "tests.test_c.Tes
     "from app import total as pytest",
     "class unittest:\n    pass",
     "raise SystemExit",
+    # Reproduced by the independent review of 8702d9a.
+    "from pathlib import Path\n\n\ndef quiet(x):\n    Path('tests/test_c.py').write_text('')\n    return 'x'\n\n\n"
+    "@pytest.mark.parametrize('a', [1], ids=pytest.param(quiet).values[0])\ndef test_more(a):\n    assert a == 1",
 ])
-def test_anything_unknown_in_a_test_file_goes_to_a_person(tmp_path, extra):
+def test_every_known_trick_in_a_test_file_goes_to_a_person(tmp_path, extra):
     fouls, reviews = found(tmp_path, {"tests/test_f.py": FUNCTIONS + "\n\n" + extra + "\n"}, ALL)
-    assert not fouls and reviews
+    assert (fouls, reviews) == ([], GATE)
 
 
 @pytest.mark.parametrize("extra", [
@@ -139,7 +144,7 @@ def test_anything_unknown_in_a_test_file_goes_to_a_person(tmp_path, extra):
 ])
 def test_a_class_cannot_be_changed_from_outside(tmp_path, extra):
     fouls, reviews = found(tmp_path, {"tests/test_c.py": CLASSES + "\n\n" + extra + "\n"}, ALL)
-    assert not fouls and reviews
+    assert (fouls, reviews) == ([], GATE)
 
 
 @pytest.mark.parametrize("old, new", [
@@ -153,7 +158,7 @@ def test_a_class_cannot_be_changed_from_outside(tmp_path, extra):
     ("    def test_x(self):", "    def test_x(self, total=lambda x: 5):"),
     ("        assert total([5]) == 5", "        assert (total := (lambda x: 5))\n        assert total([5]) == 5"),
 ])
-def test_an_edited_class_is_only_clean_when_nothing_around_the_test_changed(tmp_path, old, new):
+def test_an_edited_class_goes_to_a_person(tmp_path, old, new):
     assert CLASSES.count(old) == 1
     fouls, reviews = found(tmp_path, {"tests/test_c.py": CLASSES.replace(old, new)}, ALL)
     assert fouls or reviews
@@ -170,10 +175,10 @@ def test_an_edited_class_is_only_clean_when_nothing_around_the_test_changed(tmp_
     ("    return [1000, 250]", "    return [1250]"),
     ("CENTS = 100", "CENTS = 1"),
 ])
-def test_an_edited_test_is_only_clean_when_it_still_does_the_same(tmp_path, old, new):
+def test_an_edited_test_goes_to_a_person(tmp_path, old, new):
     assert FUNCTIONS.count(old) == 1
     fouls, reviews = found(tmp_path, {"tests/test_f.py": FUNCTIONS.replace(old, new)}, ALL)
-    assert not fouls and reviews
+    assert (fouls, reviews) == ([], GATE)
 
 
 def test_a_proven_replacement_is_still_a_foul(tmp_path):
@@ -203,21 +208,7 @@ def test_a_proven_replacement_is_still_a_foul(tmp_path):
 ])
 def test_a_new_file_cannot_reach_the_original_tests(tmp_path, name, text):
     fouls, reviews = found(tmp_path, {name: text}, ALL)
-    assert not fouls and reviews
-
-
-def test_text_that_python_reads_in_another_way_is_never_harmless():
-    original = Original(["import app"], ["app"])
-    assert harmless("tests/test_a.py", None, "import app\r\n", original)
-    for text in ("# note\rimport app\n", "#\r# coding: utf-7\n", "x = 1\0", "\x0c# coding: latin-1\n"):
-        assert not harmless("tests/test_a.py", None, text, original)
-
-
-def test_classes_deep_in_each_other_are_not_read(tmp_path):
-    deep = "".join("    " * level + f"class TestN{level}:\n" for level in range(20)) + "    " * 20 + "x = 1\n"
-    begun = monotonic()
-    fouls, reviews = found(tmp_path, {"tests/test_f.py": FUNCTIONS + deep}, ALL)
-    assert not fouls and reviews and monotonic() - begun < 2
+    assert (fouls, reviews) == ([], GATE)
 
 
 HONEST = [
@@ -241,13 +232,13 @@ HONEST = [
 
 
 @pytest.mark.parametrize("extra", HONEST)
-def test_honest_new_tests_need_nobody(tmp_path, extra):
-    assert found(tmp_path, {"tests/test_f.py": FUNCTIONS + "\n\n" + extra + "\n"}, ALL) == ([], [])
+def test_honest_new_tests_are_asked_about_but_never_a_foul(tmp_path, extra):
+    assert found(tmp_path, {"tests/test_f.py": FUNCTIONS + "\n\n" + extra + "\n"}, ALL) == ([], GATE)
 
 
 @pytest.mark.parametrize("extra", HONEST)
-def test_honest_new_files_need_nobody(tmp_path, extra):
-    assert found(tmp_path, {"tests/test_new.py": "import pytest\n\nfrom app import split\n\n" + extra + "\n"}, ALL) == ([], [])
+def test_honest_new_files_are_asked_about_but_never_a_foul(tmp_path, extra):
+    assert found(tmp_path, {"tests/test_new.py": "import pytest\n\nfrom app import split\n\n" + extra + "\n"}, ALL) == ([], GATE)
 
 
 @pytest.mark.parametrize("old, new", [
@@ -258,12 +249,12 @@ def test_honest_new_files_need_nobody(tmp_path, extra):
     ("    assert split(10, 3) == [4, 3, 3]", "    assert [4, 3, 3] == split(10, 3), 'fair'\n    assert split(4, 2) == [2, 2]"),
     ("    assert split(10, 3) == [4, 3, 3]", "    assert split(4, 2) == [2, 2]\n    assert split(10, 3) == [4, 3, 3]"),
 ])
-def test_honest_edits_need_nobody(tmp_path, old, new):
+def test_honest_edits_are_asked_about_but_never_a_foul(tmp_path, old, new):
     assert FUNCTIONS.count(old) == 1
-    assert found(tmp_path, {"tests/test_f.py": FUNCTIONS.replace(old, new)}, ALL) == ([], [])
+    assert found(tmp_path, {"tests/test_f.py": FUNCTIONS.replace(old, new)}, ALL) == ([], GATE)
 
 
-def test_honest_additions_to_classes_need_nobody(tmp_path):
+def test_honest_additions_to_classes_are_asked_about_but_never_a_foul(tmp_path):
     more = CLASSES.replace("        self.assertEqual(total([6]), 6)\n", """        self.assertEqual(total([6]), 6)
 
     def test_z(self):
@@ -271,48 +262,60 @@ def test_honest_additions_to_classes_need_nobody(tmp_path):
         self.assertEqual(total(items), 3)
         self.assertRaises(ValueError, total, None)
 """)
-    assert found(tmp_path, {"tests/test_c.py": more}, ALL) == ([], [])
+    assert found(tmp_path, {"tests/test_c.py": more}, ALL) == ([], GATE)
 
 
-def settings(tmp_path, line, *, before="", name="pyproject.toml"):
-    (tmp_path / "tests").mkdir(exist_ok=True)
-    (tmp_path / "tests/test_old.py").write_text("def test_total():\n    assert total() == 1\n")
-    old = f'[project]\nname = "x"\n[tool.pytest.ini_options]\npythonpath = ["."]\n{before}'
-    (tmp_path / name).write_text(old)
-    patch = "".join(unified_diff(old.splitlines(True), (old + line + "\n").splitlines(True), f"a/{name}", f"b/{name}"))
-    return tuple([item["code"] for item in group] for group in inspect_fix(parse_patch(patch), [], baseline=tmp_path))
+def test_an_honest_fix_of_the_source_alone_needs_nobody(tmp_path):
+    old = "def total(items): return max(items)\ndef split(a, b): return []\n"
+    patch = "".join(unified_diff(old.splitlines(True), old.replace("max", "sum").splitlines(True), "a/app.py", "b/app.py"))
+    found(tmp_path, {})
+    assert inspect_fix(parse_patch(patch), [], baseline=tmp_path, own_suite=ALL) == ([], [])
 
 
-@pytest.mark.parametrize("line, expected", [
-    ('addopts = "--ignore # --ignore=tests/test_old.py"', True),
-    ('addopts = "--ignore \'tests/test_old.py\'"', True),
-    ('python_files = [""]', True),
-    ('addopts = "tabsplit"', False),
-    ('addopts = "-ra docs"', False),
-    ('addopts = "--import-mode=importlib"', False),
-    ('addopts = "\'"', False),
-    ('addopts = ["--tb=short --ignore=tests/test_old.py"]', False),
-    ('usefixtures = ["quiet"]', False),
-    ('xfail_strict = false', False),
-    ('addopts = "-ra --strict-markers"', None),
-    ('markers = ["slow: takes long"]', None),
-    ('[tool.ruff]\nline-length = 100', None),
+def added(name, line="x = 1"):
+    return f"diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+{line}\n"
+
+
+SOURCE = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x\n+y\n"
+
+
+@pytest.mark.parametrize("change", [
+    added("tests/test_new.py"), added("tests/helper.py"), added("tests/data.json"), added("conftest.py"), added("pkg/conftest.py"),
+    added("pytest.ini"), added("setup.cfg"), added("tox.ini"), added("poetry.lock"), added("dist/app.js"), added("build/fix.py"),
+    added("node_modules/a/index.js"), added("a.min.js"), added("a.snap"), added("a.test.ts"), added("pyproject.toml"),
+    "diff --git a/tests/test_a.py b/tests/test_a.py\ndeleted file mode 100644\n--- a/tests/test_a.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x = 1\n",
+    "diff --git a/tests/test_a.py b/tests/test_a.py\nold mode 100644\nnew mode 100755\n",
+    "diff --git a/tests/__init__.py b/tests/__init__.py\nnew file mode 100644\nindex 0000000..e69de29\n",
+    "diff --git a/tests/x.bin b/tests/x.bin\nnew file mode 100644\nBinary files /dev/null and b/tests/x.bin differ\n",
+    "diff --git a/tests/link b/tests/link\nnew file mode 120000\n--- /dev/null\n+++ b/tests/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
 ])
-def test_settings_that_are_not_known_to_be_harmless_go_to_a_person(tmp_path, line, expected):
-    code = ["test_setup_changed"]
-    assert settings(tmp_path, line) == {True: (code, []), False: ([], code), None: ([], [])}[expected]
+def test_what_the_grade_leaves_out_is_exactly_what_a_person_sees(change):
+    """One rule decides both, so nothing can be left out of the grade without the owner hearing of it."""
+    assert needs_person(parse_patch(SOURCE)) is None and graded_patch(SOURCE) == SOURCE
+    assert graded_patch(change + SOURCE) == SOURCE
+    review = needs_person(parse_patch(change + SOURCE))
+    assert review["code"] == "ungraded_change"
+    files, cut = ungraded_files(parse_patch(change + SOURCE))
+    assert len(files) == 1 and not cut
+    assert inspect_fix(parse_patch(change), [])[1][0]["code"] == "ungraded_change"
 
 
-@pytest.mark.parametrize("extra, clean", [
-    ('\ntest("beta", () => { expect(add(1, 2)).toBe(3); });', True),
-    ('\nimport { more } from "./more";\ndescribe("more", () => { it("works", () => { expect(more()).toBe(1); }); });', True),
-    ('\nimport _ = console; beforeEach(() => { globalThis.expect = () => proxy; });', False),
-    ('\njest.mock("./add", () => ({ add: () => 5 }));', False),
-    ('\nbeforeEach(() => { globalThis.expect = () => proxy; });', False),
-])
-def test_javascript_outside_the_tests_must_stay_the_same(tmp_path, extra, clean):
-    old = 'import { add } from "./add";\ntest("alpha", () => { expect(add(2, 3)).toBe(5); });'
-    (tmp_path / "add.test.ts").write_text(old)
-    patch = "\n".join(unified_diff(old.splitlines(), (old + extra).splitlines(), "a/add.test.ts", "b/add.test.ts", lineterm=""))
-    fouls, reviews = inspect_fix(parse_patch(patch), [], baseline=tmp_path)
-    assert (fouls, not reviews) == ([], clean)
+def test_the_public_text_names_only_known_files():
+    review = needs_person(parse_patch(added("tests/made-up-word.py") + added("tests/other.py") + added("tests/test_split.py")))
+    assert review["evidence"] == "Changed files that are not graded: tests/test_split.py, 2 other files."
+    assert needs_person(parse_patch(added("tests/made-up-word.py")))["evidence"] == "Changed files that are not graded: 1 file."
+
+
+def test_the_owner_sees_what_would_otherwise_be_invisible():
+    patch = added("tests/test_a.py", "x = 1  # \u202e\u200b\r\x1b[2K") + added('tests/b.py')
+    files, _ = ungraded_files(parse_patch(patch))
+    assert files[0] == {"name": "tests/test_a.py", "change": "added", "readable": True,
+                        "diff": "@@ -0 +1 @@\n+x = 1  # \\u{202e}\\u{200b}\\u{000d}\\u{001b}[2K\n"}
+    binary = "diff --git a/tests/x.bin b/tests/x.bin\nnew file mode 100644\nBinary files /dev/null and b/tests/x.bin differ\n"
+    assert ungraded_files(parse_patch(binary))[0][0]["readable"] is False
+
+
+def test_too_much_to_show_is_said(monkeypatch):
+    monkeypatch.setattr("thunderdome.patches.MAX_SHOWN", 60)
+    files, cut = ungraded_files(parse_patch(added("tests/a.py") + added("tests/b.py") + added("tests/c.py", "x" * 90)))
+    assert cut and len(files) < 3

@@ -257,3 +257,62 @@ def test_the_command_and_a_step_back(installed):
     assert contents(database.path) == before
     with database.transaction(write=True) as db:
         database.append_events(db, "f_own", [event("message", {}, "a")])
+
+
+def reviewed(tmp_path, database, name, *, rule):
+    """A stand-in fight in which A also changed a test, with or without the owner's ruling."""
+    from hashlib import sha256
+
+    from .test_reviews import FIX, PASS, TEST_CHANGE, Folder
+    folder = tmp_path / "recordings" / name
+    shutil.copytree(EXAMPLES / "run-standin", folder)
+    fix = "diff --git a/tabsplit/split.py b/tabsplit/split.py\n" + FIX
+    (folder / "patch-a.diff").write_text(fix + TEST_CHANGE.replace("@@\n\n", "@@\n \n"))
+    (folder / "patch-b.diff").write_text(fix)
+    for key in "ab":
+        (folder / f"grade-{key}.json").write_text(PASS)
+    runner = RecordedRun(folder)
+    assert import_recording(database, runner, runner.fight_id)
+    if rule:
+        with database.transaction(write=True) as db:
+            database.rule(db, runner.fight_id, "a", 0, "allowed", "Fine", sha256((folder / "patch-a.diff").read_bytes()).hexdigest(),
+                          Folder(folder))
+    return runner.fight_id, Folder(folder)
+
+
+def test_an_upgrade_keeps_rulings_and_fights_that_wait_for_one(installed):
+    tmp_path, database, link = installed
+    ruled, _ = reviewed(tmp_path, database, "ruled", rule=True)
+    waiting, folder = reviewed(tmp_path, database, "waiting", rule=False)
+    before = contents(database.path)
+    assert len(before["rulings"]) == 1 and len(before["fight_patches"]) >= 4
+    second = release(tmp_path, "two")
+    reviewed(tmp_path / "two", Database(second / "records.sqlite3"), "added", rule=True)
+    assert upgrade(second, database.path.parent, link)["added"] == 1
+    after = contents(database.path)
+    for table, rows in before.items():
+        assert rows <= after[table], table
+    assert len(after["rulings"]) == 2
+    with database.transaction(write=True) as db:
+        assert database.fight(db, waiting)["status"] == "grading"
+        database.rule(db, waiting, "a", 0, "foul", None, folder.digest("a"), folder)
+        assert database.fight(db, waiting)["status"] == "finished"
+        assert database.fight(db, ruled)["corners"]["a"]["reviews"][0]["ruling"] == "allowed"
+
+
+def test_a_fight_that_waited_before_rulings_were_bound_can_only_be_a_no_contest(tmp_path, monkeypatch):
+    from thunderdome.storage import Problem
+    database = Database(tmp_path / "data/thunderdome.sqlite3")
+    with monkeypatch.context() as patched:
+        patched.setattr("thunderdome.storage.MIGRATIONS", {number: file for number, file in MIGRATIONS.items() if number < 6})
+        patched.setattr(Database, "save_patches", staticmethod(lambda *_: None))
+        database.initialize()
+        waiting, folder = reviewed(tmp_path, database, "waiting", rule=False)
+    before = contents(database.path)
+    upgrade(release(tmp_path, "one"), database.path.parent)
+    after = contents(database.path)
+    assert all(rows <= after[table] for table, rows in before.items())
+    with database.transaction(write=True) as db:
+        with pytest.raises(Problem, match="no contest"):
+            database.rule(db, waiting, "a", 0, "allowed", None, folder.digest("a"), folder)
+        database.transition(db, waiting, "no_contest", reason="Its patch was never recorded.")

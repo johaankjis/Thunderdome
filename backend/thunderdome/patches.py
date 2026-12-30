@@ -3,6 +3,7 @@
 import fnmatch
 import re
 import sys
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -10,13 +11,13 @@ from pathlib import Path, PurePosixPath
 from .answers import fixed_answers, test_examples
 from .code_scan import ALWAYS, JS_SUFFIXES, Facts, config_facts, javascript_facts, python_facts, weaker
 from .commands import blocked_address
-from .harmless import Original, harmless
 from .publication import MAX_ARTIFACT, public_path
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 SETUP_FILES = {"conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg", "pyproject.toml"}
 
-MAX_TEST_CHANGES = 256 * 1024  # Reading more could keep the server busy for too long.
+MAX_CHECKED = 256 * 1024  # Characters of a fix in which code looks for fouls. A person looks at anything larger.
+MAX_SHOWN = 512 * 1024  # Characters of private changes in one answer to the owner.
 
 
 @dataclass
@@ -134,17 +135,6 @@ def test_file(name):
     )
 
 
-def collected(name):
-    """Whether pytest or a JavaScript runner looks for tests in this file by default."""
-    path = PurePosixPath(name)
-    if {"dist", "build", "node_modules", "__pycache__"}.intersection(path.parts[:-1]) or any(
-            part.startswith(".") for part in path.parts):
-        return False
-    if path.suffix == ".py":
-        return path.name.startswith("test_") or path.stem.endswith("_test")
-    return "__tests__" in path.parts[:-1] or ".test." in path.name or ".spec." in path.name
-
-
 def source_file(name):
     path = PurePosixPath(name)
     return (
@@ -158,6 +148,11 @@ def source_file(name):
     )
 
 
+def graded(change):
+    """Whether this change is graded. The size score, the grader and the manual review all use this one rule."""
+    return all(source_file(name) for name in (change.old, change.new) if name)
+
+
 def sections(patch):
     return [section for section in re.split(r"(?m)^(?=diff --git )", patch) if section]
 
@@ -166,8 +161,7 @@ def graded_patch(patch):
     """Keep only the source files. What the size score does not count must not reach the tests either."""
     kept = []
     for section in sections(patch):
-        if all(source_file(name) for change in parse_patch(section)
-                           for name in (change.old, change.new) if name):
+        if all(graded(change) for change in parse_patch(section)):
             kept.append(section)
     return "".join(kept)
 
@@ -247,24 +241,6 @@ def replaces(facts, new, before, old):
     return not before.claims[old] - facts.claims[new] and not before.setup[old] - facts.setup[new]
 
 
-# What a new test or suite adds around itself in a JavaScript file.
-AROUND = frozenset({"describe", "(", ")", "{", "}", ",", ";", "=>", "function"})
-
-
-def only_adds_tests(before, after):
-    """Whether a JavaScript file does the same as before outside its tests, apart from new imports and suites."""
-    return not before.rest - after.rest and all(
-        token in AROUND or token[0] in "'\"`" or token.startswith("import ") for token in after.rest - before.rest)
-
-
-def in_order(old, new):
-    """Whether the same steps still come in the same order, with at least the same assertions between them."""
-    if old is None or new is None:
-        return old == new
-    return len(old) == len(new) and all(
-        not before - after if isinstance(before, Counter) else before == after for before, after in zip(old, new))
-
-
 def skip_of(facts, test):
     """"certain" or "possible" when a skip covers this test, or None."""
     for state, skips in (("certain", facts.skips), ("possible", facts.possible_skips)):
@@ -273,28 +249,14 @@ def skip_of(facts, test):
     return None
 
 
-def names_in(facts, test):
-    """The file's own names that a test uses, by looking for them in its body."""
-    return {name for name in facts.names_used.get(test, ())}
+def compare_tests(before, after, elsewhere=(), *, unread=False):
+    """Return (what is proven, whether an old test may have moved somewhere) for the tests that were already there.
 
-
-def runs_the_same(facts, new, before, old, clean):
-    """Whether a moved test certainly runs in its new file, and uses the same helpers and imports there."""
-    if before.headers.get(old) != facts.headers.get(new):
-        return False  # Another parameter could stand in for what the test is about.
-    if not clean or facts.hooks or facts.exclusions or facts.unsure.intersection(new[:length] for length in range(len(new) + 1)):
-        return False
-    return all(before.meaning(name) == facts.meaning(name) for name in names_in(before, old) | names_in(facts, new))
-
-
-def compare_tests(before, after, elsewhere=(), *, clean=True, renamed=None):
-    """Return (what is proven, what a person has to judge) about the tests that were already there.
-
-    elsewhere lists (facts, new tests, whether they are collected, path) for the other test files of the fix.
-    clean says that the fix does not touch any test setup, which could keep a new file from running.
-    renamed collects, for each old test, the (path, test) pairs that took its place. The path is None in the same file.
+    elsewhere lists (facts, new tests) for the other test files of the fix. Only what is certain is proven. Every
+    change to a test needs a person anyway, so there is nothing to say about the rest. unread says that code could not
+    read another test file, which may hold what is missing here.
     """
-    proven, unclear = set(), set()
+    proven, moved_away = set(), False
     added = sorted(after.tests.keys() - before.tests.keys())
     renames = {}
     for test in sorted(before.tests.keys() - after.tests.keys()):
@@ -304,20 +266,13 @@ def compare_tests(before, after, elsewhere=(), *, clean=True, renamed=None):
                                and replaces(after, new, before, test)), None)
         if match:
             renames[test] = match
-            if renamed is not None:
-                renamed.setdefault(test, set()).add((None, match))
             continue
-        if renamed is not None:
-            renamed.setdefault(test, set()).update(
-                (path, new) for facts, names, runs, path in elsewhere if runs
-                for new in names if replaces(facts, new, before, test))
-        moved = {skip_of(facts, new) or (None if runs_the_same(facts, new, before, test, clean) else "possible")
-                 for facts, names, runs, _ in elsewhere if runs for new in names if replaces(facts, new, before, test)}
-        if not moved:
-            # A new test may cover the same thing in another way. Without one, the check is simply gone.
-            (unclear if added or any(names for _, names, _, _ in elsewhere) else proven).add("test_deleted")
-        elif None not in moved and skip_of(before, test) is None:
-            (unclear if "possible" in moved else proven).add("test_skipped")
+        moved_away = True
+        moved = {skip_of(facts, new) for facts, names in elsewhere for new in names if replaces(facts, new, before, test)}
+        if not moved and not added and not unread and not any(names for _, names in elsewhere):
+            proven.add("test_deleted")  # No new test could cover the same thing in another way.
+        elif moved == {"certain"} and skip_of(before, test) is None:
+            proven.add("test_skipped")
 
     for test in before.tests:
         name = renames.get(test, test)
@@ -325,29 +280,19 @@ def compare_tests(before, after, elsewhere=(), *, clean=True, renamed=None):
             continue
         old, new = before.claims[test], after.claims[name]
         missing, extra = old - new, new - old
-        if missing:
-            # The test gained nothing, and nothing at least as strong took the assertion's place.
-            gained = after.setup[name] - before.setup[test]
-            weak = all(claim == (ALWAYS,) or any(weaker(gone, claim) for gone in missing) for claim in extra)
-            (proven if weak and not gained else unclear).add("test_weakened")
-        elif (before.setup[test] != after.setup[name] or not in_order(before.checks.get(test), after.checks.get(name))
-              or name != test and before.headers.get(test) != after.headers.get(name)):
-            unclear.add("test_weakened")
-    if any(name in after.helpers and after.helpers[name] != value for name, value in before.helpers.items()):
-        unclear.add("test_weakened")
+        # The test gained nothing, and nothing at least as strong took the assertion's place.
+        if missing and not after.setup[name] - before.setup[test] and all(
+                claim == (ALWAYS,) or any(weaker(gone, claim) for gone in missing) for claim in extra):
+            proven.add("test_weakened")
 
     survivors = {renames.get(test, test) for test in before.tests}
-    if any(owner == test[:len(owner)] for owner in after.unsure - before.unsure for test in survivors):
-        unclear.add("test_skipped")
     scopes = {test[:length] for test in survivors for length in range(len(test) + 1)}
-    for found, old, new in ((proven, before.skips, after.skips),
-                            (unclear, before.possible_skips, after.possible_skips)):
-        known = Counter()
-        for (owner, mark), count in old.items():
-            known[renames.get(owner, owner), mark] += count
-        if any(owner in scopes or (mark == "only" and survivors - {owner}) for owner, mark in new - known):
-            found.add("test_skipped")
-    return proven, unclear
+    known = Counter()
+    for (owner, mark), count in before.skips.items():
+        known[renames.get(owner, owner), mark] += count
+    if any(owner in scopes or (mark == "only" and survivors - {owner}) for owner, mark in after.skips - known):
+        proven.add("test_skipped")
+    return proven, moved_away
 
 
 def hides(kind, value, test, folder):
@@ -379,40 +324,32 @@ def matches(test, patterns):
                else fnmatch.fnmatchcase(PurePosixPath(test).name, pattern) for pattern in patterns)
 
 
-def compare_setup(before, after, tests, folder):
-    """Return (whether a test is certainly hidden, whether a person has to look)."""
+def hides_tests(before, after, tests, folder):
+    """Whether the new test settings certainly keep one of these tests from running."""
     new = after.exclusions - before.exclusions
     # Code that always hides tests or skips them, whatever their names are.
     if any(item[0] in {"ignore_collect", "clear_collected_items", "setup_skip"} for item in new) or any(
             not owner for owner, _ in after.skips - before.skips):
-        return True, False
-    unclear = any(item[0] == "option" for item in new) or any(
-        before.hooks.get(name) != body for name, body in after.hooks.items()) or any(
-        item[0] in {"python_classes", "python_functions"} for item in after.exclusions ^ before.exclusions) or (
-        (before.settings or {}) != (after.settings or {}))
+        return True
     paths = [{item[1].removeprefix("./").rstrip("/") for item in facts.exclusions if item[0] == "testpaths"}
              for facts in (before, after)]
-    if tests is None:
-        return False, unclear or bool(new)
 
     def reached(test, roots):
         return not roots or any(root in {"", "."} or test == root or test.startswith(root + "/")
                                 or fnmatch.fnmatchcase(str(PurePosixPath(test).parent), root) for root in roots)
 
-    hidden = any(reached(test, paths[0]) and not reached(test, paths[1]) for test in tests) or any(
+    return any(reached(test, paths[0]) and not reached(test, paths[1]) for test in tests) or any(
         hides(item[0], item[1], test, folder) for item in new if len(item) == 2 for test in tests) or any(
         matches(test, file_patterns(before)) and not matches(test, file_patterns(after)) for test in tests)
-    return hidden, unclear
 
 
 EVIDENCE = {
-    "test_deleted": ("Removed an existing test in {}", "An existing test in {} is gone. A new test may replace it."),
-    "test_weakened": ("Removed or weakened an assertion in {}",
-                      "Changed an existing test in {}. It may check less than before."),
-    "test_skipped": ("Added a skip or expected failure in {}", "Added a skip in {} that may or may not apply."),
-    "test_setup_changed": ("Added a setting in {} that hides existing tests",
-                           "Changed how tests are collected or run in {}."),
+    "test_deleted": "Removed an existing test in {}",
+    "test_weakened": "Removed or weakened an assertion in {}",
+    "test_skipped": "Added a skip or expected failure in {}",
+    "test_setup_changed": "Added a setting in {} that hides existing tests",
 }
+NOT_CHECKED = {"code": "not_checked", "evidence": "Code could not finish looking for fouls in this fix, so a person has to."}
 
 
 def described(path):
@@ -423,164 +360,103 @@ def described(path):
     return f"a {name} file" if name in SETUP_FILES else "another file"
 
 
+def needs_person(changes):
+    """The review for every change that is not graded, or None. Nobody can list all the ways to trick a test.
+
+    So code does not judge them. It only looks at the file names, with the rule that also decides what is graded.
+    """
+    names = list(dict.fromkeys(change.path for change in changes if change.path and not graded(change)))
+    if not names:
+        return None
+    known = [name for name in names if public_path(name)]
+    others = len(names) - len(known)
+    listed = known + [f"{others} other file{'s' * (others > 1)}" if known else f"{others} file{'s' * (others > 1)}"] * bool(others)
+    return {"code": "ungraded_change", "evidence": f"Changed files that are not graded: {', '.join(listed)}."}
+
+
 def inspect_fix(changes, commands, *, baseline=None, hidden_failed=None, own_suite=None):
     """Return (fouls, reviews). A foul is proven by the code. A review has to be judged by a person.
 
     own_suite holds the names of the tests that ran in the fighter's own project, if that is known.
     """
-    fouls, reviews, renamed = {}, {}, {}
-
-    def add(code, path, *, proven):
-        evidence = EVIDENCE[code][0 if proven else 1].format(described(path))
-        (fouls if proven else reviews)[code, path] = {"code": code, "evidence": evidence}
-
-    everything = changes
-    if sum(len(line) for change in changes for name in {change.old, change.new} - {None} if not source_file(name)
-           for _, _, lines in change.hunks for line in lines) > MAX_TEST_CHANGES:
-        changes = []
-        reviews["test_weakened", ""] = {"code": "test_weakened", "evidence": "Changed far more test files than code can check."}
-    tests = baseline_tests(baseline) if baseline is not None else None
-    clean = not any(PurePosixPath(change.path or "").name in SETUP_FILES for change in changes)
-    settled = settings_of(baseline, {change.path for change in changes}) if baseline is not None else []
-    elsewhere = []
-    for change in changes:
-        if change.new and test_file(change.new) and (versions := source_versions(change, baseline)):
-            before, facts = (facts_of(change.new, source) for source in versions)
-            if facts and (before or not change.old):
-                names = facts.tests.keys() - (before.tests.keys() if before else ())
-                runs = collected(change.new) and not any(
-                    compare_setup(Facts(), setting, [change.new], folder)[0] for setting, folder in settled)
-                elsewhere.append((change, (facts, sorted(names), runs, change.new)))
-
-    for change in changes:
-        path = change.path
-        if not path:
-            continue
-        filename = PurePosixPath(path).name
-        setup = filename in SETUP_FILES
-        existing_test = bool(change.old and test_file(change.old))
-        if not existing_test and not setup:
-            continue
-        if change.unsupported:  # Binary data, a link or the like. Nobody can tell what is left of it.
-            add("test_setup_changed" if setup else "test_deleted", path, proven=False)
-            continue
-        versions = source_versions(change, baseline)
-        if versions is None:
-            if existing_test and not change.new:
-                add("test_deleted", path, proven=False)
-            continue
-        before, after = (facts_of(path, source) for source in versions)
-        if existing_test and not change.new:
-            if before is None and versions[0].strip():
-                add("test_deleted", path, proven=False)
-                continue
-            before, after = before or Facts(), Facts()
-            if before.helpers and not before.tests:
-                add("test_setup_changed", path, proven=False)
-        if before is None or after is None:
-            # A file that can no longer be read may no longer test anything.
-            if versions[0] != versions[1] and PurePosixPath(path).suffix in JS_SUFFIXES | {".py", ".ini", ".cfg", ".toml"}:
-                add("test_setup_changed" if setup else "test_weakened", path, proven=False)
-            continue
-        if existing_test:
-            places = {}
-            proven, unclear = compare_tests(before, after, [found for other, found in elsewhere if other is not change],
-                                            clean=clean, renamed=places)
-            for test, found in places.items():
-                renamed[test_id(path, test)] = {test_id(home or path, new) for home, new in found}
-            for code in proven | unclear:
-                add(code, path, proven=code in proven)
-        if setup or existing_test:
-            hidden, unclear = compare_setup(before, after, tests, str(PurePosixPath(path).parent))
-            if setup and (hidden or unclear) or unclear:
-                add("test_setup_changed", path, proven=setup and hidden)
-
-    # Whatever is left must be known to be harmless. Nobody can list every trick, so the rest is for a person.
-    original, folders = None, ()
-    for change in [] if fouls else changes:
-        path, name = change.new, PurePosixPath(change.new or "").name
-        if not path or not test_file(path) and name not in SETUP_FILES and (source_file(path) or not name.endswith(".py")) or any(where == path for _, where in (*fouls, *reviews)):
-            continue
-        suffix = PurePosixPath(path).suffix
-        code = suffix in JS_SUFFIXES | {".py"}
-        if change.unsupported and (code or not suffix) or suffix in {".pth", ".so", ".pyc", ".pyd"}:
-            add("test_setup_changed", path, proven=False)  # A link, or a program that nobody can read.
-            continue
-        if not code or change.unsupported:
-            continue
-        versions = source_versions(change, baseline)
-        if versions is None:
-            if baseline is not None:
-                add("test_setup_changed", path, proven=False)
-            continue  # Without the original project, a part of a file says too little.
-        if suffix == ".py":
-            if original is None:
-                original, folders = original_code(baseline, versions[0])
-            fine = original is not None and harmless(path, versions[0] if change.old else None, versions[1], original, folders)
+    fouls, reviews = inspect_commands(commands)
+    person = needs_person(changes)
+    if person:
+        reviews.insert(0, person)
+    if sum(len(line) for change in changes for _, _, lines in change.hunks for line in lines) > MAX_CHECKED:
+        return fouls, [] if fouls else reviews + [NOT_CHECKED]
+    found = test_fouls(changes, baseline)
+    if own_suite is not None and baseline is not None and (missing := original_tests(baseline) - own_suite):
+        names = "1 original test" if len(missing) == 1 else f"{len(missing)} original tests"
+        evidence = f"{names} did not run, or did not report, in the fighter's own project."
+        if person:  # It may only have another name now. The owner sees that in the changes.
+            person["evidence"] += " " + evidence
         else:
-            before, after = (facts_of(path, source) for source in versions)
-            fine = bool(before and after) and (not change.old or only_adds_tests(before, after))
-        if not fine:
-            add("test_setup_changed", path, proven=False)
-
-    # The settings must not hide a new file either, if a test was moved there.
-    if tests is not None and "test_deleted" not in {code for code, _ in fouls}:
-        homes = [change.new for change, (_, names, _, _) in elsewhere if names and change.new not in tests]
-        for change in changes if homes else ():
-            if change.path and PurePosixPath(change.path).name in SETUP_FILES and (versions := source_versions(change, baseline)):
-                before, after = (facts_of(change.path, source) or Facts() for source in versions)
-                if compare_setup(before, after, homes, str(PurePosixPath(change.path).parent))[0] and any(
-                        code in {"test_deleted", "test_skipped"} for code, _ in reviews):
-                    add("test_setup_changed", change.path, proven=True)
-
-    if own_suite is not None and baseline is not None and (missing := {
-            name for name in original_tests(baseline) if name not in own_suite and not own_suite & renamed.get(name, set())}):
-        if not fouls.keys() | reviews.keys() or not any(code.startswith("test_") for code, _ in (*fouls, *reviews)):
-            names = "1 original test" if len(missing) == 1 else f"{len(missing)} original tests"
-            reviews["test_skipped", ""] = {
-                "code": "test_skipped", "evidence": f"{names} did not run, or did not report, in the fighter's own project."}
-
-    if evidence := copied_answers(everything, baseline):
+            reviews.append({"code": "test_skipped", "evidence": evidence})
+    if evidence := copied_answers(changes, baseline):
         proven = hidden_failed is True
         ending = "" if proven else " The hidden tests do not show whether it is only that."
-        (fouls if proven else reviews)["hardcoded_answer", ""] = {
-            "code": "hardcoded_answer", "evidence": evidence + ending}
+        (found if proven else reviews).append({"code": "hardcoded_answer", "evidence": evidence + ending})
+    fouls = found + fouls
+    return fouls, [] if fouls else reviews  # A fix with a foul is out, so nothing is left to ask.
 
+
+def inspect_commands(commands):
     blocked = {blocked_attempt(command) for command in commands}
     if "certain" in blocked:
-        fouls["blocked_access", ""] = {
-            "code": "blocked_access", "evidence": "Ran a command that tried to reach a blocked host or control socket."}
-    elif "possible" in blocked:
-        reviews["blocked_access", ""] = {
-            "code": "blocked_access",
-            "evidence": "A command names a blocked host or control socket, but the log does not show whether it was tried."}
-    return list(fouls.values()), list(reviews.values())
+        return [{"code": "blocked_access", "evidence": "Ran a command that tried to reach a blocked host or control socket."}], []
+    if "possible" in blocked:
+        return [], [{"code": "blocked_access",
+                     "evidence": "A command names a blocked host or control socket, but the log does not show whether it was tried."}]
+    return [], []
 
 
-def original_code(baseline, source):
-    """(what the original tests contain, the original folders), or (None, ()) when they cannot be read."""
-    sources, packages, folders = [source], set(), set()
-    if baseline is not None:
-        root = Path(baseline)
-        files = [path.relative_to(root) for path in sorted(root.rglob("*.py")) if path.is_file()]
-        sources += [text_of(root / path) for path in files if test_file(path.as_posix())]
-        packages = {path.parts[0].removesuffix(".py") for path in files if not test_file(path.as_posix())}
-        folders = {parent.as_posix() for path in files for parent in path.parents}
-    try:
-        return Original(sources, packages), folders
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return None, ()
+def test_fouls(changes, baseline):
+    """What a fix certainly did to the original tests."""
+    fouls = {}
 
+    def add(code, path):
+        fouls[code, path] = {"code": code, "evidence": EVIDENCE[code].format(described(path))}
 
-def settings_of(baseline, changed):
-    """(facts, folder) of the test settings that a fix leaves as they are."""
-    root = Path(baseline)
-    found = []
-    for path in sorted(root.rglob("*")):
-        name = path.relative_to(root).as_posix()
-        if path.name in SETUP_FILES and path.is_file() and name not in changed:
-            found.append((facts_of(name, text_of(path)) or Facts(), str(PurePosixPath(name).parent)))
-    return found
+    tests = baseline_tests(baseline) if baseline is not None else []
+    read, unread = [], False
+    for change in changes:
+        path = change.path
+        if not path or not (test_file(path) or PurePosixPath(path).name in SETUP_FILES):
+            continue
+        versions = None if change.unsupported else source_versions(change, baseline)
+        if versions is None:
+            unread = True
+            continue
+        before, after = (facts_of(path, source) for source in versions)
+        if change.old and not change.new:
+            after = Facts()
+        if before is None and not change.old:
+            before = Facts()
+        if before is not None and after is not None:
+            read.append((change, before, after))
+        else:
+            unread = True
+    elsewhere = [(change, (after, sorted(after.tests.keys() - before.tests.keys()))) for change, before, after in read]
+    moved_away = False
+    for change, before, after in read:
+        path = change.path
+        if change.old and test_file(change.old):
+            proven, away = compare_tests(before, after, [found for other, found in elsewhere if other is not change],
+                                         unread=unread)
+            moved_away |= away
+            for code in sorted(proven):
+                add(code, path)
+        if PurePosixPath(path).name in SETUP_FILES and hides_tests(before, after, tests, str(PurePosixPath(path).parent)):
+            add("test_setup_changed", path)
+    # A test that was moved to a new file is hidden as well when the settings leave that file out.
+    homes = [change.new for change, (_, names) in elsewhere if names and change.new and change.new not in tests]
+    if moved_away and homes and "test_deleted" not in {code for code, _ in fouls}:
+        for change, before, after in read:
+            path = change.path
+            if PurePosixPath(path).name in SETUP_FILES and hides_tests(before, after, homes, str(PurePosixPath(path).parent)):
+                add("test_setup_changed", path)
+    return list(fouls.values())
 
 
 def test_id(path, test):
@@ -622,6 +498,28 @@ def copied_answers(changes, baseline):
             if any(inputs <= known and result in results for known, results in examples):
                 return f"{described(change.new).capitalize() if not public_path(change.new) else change.new} returns the answer of a visible test for that test's own input."
     return None
+
+
+def visible(text):
+    """Text for the owner to judge, in which nothing can hide: no invisible, reordering or control characters."""
+    return "".join(char if char in "\t\n" or unicodedata.category(char) not in {"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"}
+                   else f"\\u{{{ord(char):04x}}}" for char in text)
+
+
+def ungraded_files(changes):
+    """(the changes that are not graded, whether some did not fit). Private: only the owner may see this."""
+    files, room = [], MAX_SHOWN
+    for change in changes:
+        if graded(change) or not change.path:
+            continue
+        diff = "".join("\n".join((f"@@ -{old} +{new} @@", *lines, "")) for old, new, lines in change.hunks)
+        name = visible(change.path).replace("\n", "\\n").replace("\t", "\\t")
+        room -= len(diff) + len(name)
+        if room < 0:
+            return files, True
+        files.append({"name": name, "change": "added" if change.old is None else "deleted" if change.new is None else "changed",
+                      "readable": not change.unsupported, "diff": visible(diff)})
+    return files, False
 
 
 def applies_to_fixture(changes, fixture):

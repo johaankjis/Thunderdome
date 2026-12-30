@@ -11,8 +11,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import takewhile
 
-from .harmless import MAX_DEPTH, signature
-
+MAX_DEPTH = 5  # Classes in each other.
 JS_SUFFIXES = frozenset({".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".cts"})
 PY_MARKS = {"pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail", "unittest.skip",
             "unittest.skipIf", "unittest.skipUnless", "unittest.expectedFailure"}
@@ -26,20 +25,7 @@ class Facts:
     possible_skips: Counter = field(default_factory=Counter)
     assertions: Counter = field(default_factory=Counter)
     setup: dict = field(default_factory=dict)    # What each test does besides its assertions.
-    checks: dict = field(default_factory=dict)   # The assertions of each test, between its other steps.
-    headers: dict = field(default_factory=dict)  # The parameters and decorators of each test.
-    rest: Counter = field(default_factory=Counter)  # What a JavaScript file does outside its tests.
-    settings: object = None                      # The pytest settings that can change what runs.
-    helpers: dict = field(default_factory=dict)  # What the other names in a test file stand for.
     exclusions: set = field(default_factory=set)
-    hooks: dict = field(default_factory=dict)
-    imports: dict = field(default_factory=dict)      # What each imported name stands for.
-    names_used: dict = field(default_factory=dict)   # The names in the body of each test.
-    unsure: set = field(default_factory=set)         # Tests and classes that pytest may or may not collect.
-
-    def meaning(self, name):
-        """What a name in a test file stands for, as far as the file says."""
-        return self.helpers.get((name,)), self.imports.get(name)
 
     @cached_property
     def claims(self):
@@ -78,11 +64,6 @@ UNITTEST = {"assertEqual": "Eq", "assertEquals": "Eq", "assertNotEqual": "NotEq"
             "assertGreaterEqual": "GtE", "assertLess": "Lt", "assertLessEqual": "LtE"}
 NONE = dump(ast.Constant(None))
 ALWAYS = "always true"
-# Hooks that can hide a test or change its result. What they do has to be read by a person.
-HOOKS = {"pytest_collection_modifyitems", "pytest_ignore_collect", "pytest_collect_file", "pytest_pyfunc_call",
-         "pytest_runtest_call", "pytest_runtest_makereport", "pytest_runtest_protocol", "pytest_runtest_setup",
-         "pytest_pycollect_makeitem", "pytest_collection", "pytest_sessionfinish", "pytest_configure"}
-
 
 def comparison(operator, left, right):
     if operator in FLIPPED:
@@ -231,9 +212,7 @@ class PythonFacts(ast.NodeVisitor):
             isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in {"__init__", "__new__"}
             for item in node.body)
         if node.bases and not self.testcase or node.keywords:
-            # What it inherits decides whether pytest collects it, and that cannot be read here.
-            self.facts.unsure.add(self.classes)
-            found = True
+            found = True  # What it inherits decides whether pytest collects it, and that cannot be read here.
         self.collected = self.collected and found
         for decorator in node.decorator_list:
             self.mark(decorator, self.classes)
@@ -250,20 +229,12 @@ class PythonFacts(ast.NodeVisitor):
         if self.collected and (node.name.startswith("test_") or (self.testcase and node.name.startswith("test"))):
             self.test = test
             self.replace(test)
-            if node.decorator_list and any(not self.known(item) for item in node.decorator_list):
-                self.facts.unsure.add(test)  # A decorator can replace the test.
-            if self.conditional:
-                self.facts.unsure.add(test)  # It may not be there at all.
-            self.facts.names_used[test] = {item.id for item in ast.walk(node) if isinstance(item, ast.Name)} | {
-                argument.arg for argument in ast.walk(node.args) if isinstance(argument, ast.arg)}
             self.facts.tests[test] = tuple(dump(item) for item in node.body)
             reached = takewhile(lambda item: not isinstance(item, ast.Return), node.body)
             self.facts.setup[test] = Counter(
                 dump(item) for item in reached if not isinstance(item, (ast.Assert, ast.Pass))
                 and not (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant))
                 and not self.asserts(item))
-            self.facts.checks[test] = self.steps(node.body)
-            self.facts.headers[test] = signature(node)
             for decorator in node.decorator_list:
                 self.mark(decorator, test)
                 if isinstance(decorator, ast.Call) and self.resolve(decorator.func) == "pytest.mark.parametrize":
@@ -276,7 +247,6 @@ class PythonFacts(ast.NodeVisitor):
             self.in_function = False
             self.test = ()
         else:
-            self.facts.helpers[(*self.classes, node.name)] = dump(node)
             if not self.classes:
                 self.collection_hook(node)
                 if node.name in {"pytest_runtest_setup", "pytest_collection"} or any(
@@ -285,65 +255,25 @@ class PythonFacts(ast.NodeVisitor):
                             for kw in decorator.keywords) for decorator in node.decorator_list
                 ):
                     self.setup_hook = node.name
-                    self.facts.hooks[node.name] = tuple(map(dump, node.body))
             self.in_function = True
             self.scope(node.body, parameters)
             self.in_function = False
             self.setup_hook = ""
 
-    def steps(self, body):
-        """[assertions, step, assertions, step, ...]: the order matters, except between assertions that stand together."""
-        found, kept = [Counter()], self.facts.assertions
-        for item in takewhile(lambda item: not isinstance(item, ast.Return), body):
-            if isinstance(item, ast.Assert):
-                found[-1].update(assertion_parts(item.test))
-            elif self.asserts(item):
-                self.facts.assertions = Counter()
-                self.unittest_assertion(item.value)
-                found[-1].update(claim for _, claim in self.facts.assertions.elements())
-                self.facts.assertions = kept
-            elif not isinstance(item, ast.Pass) and not (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)):
-                found += [dump(item), Counter()]
-        return found
-
-    def known(self, decorator):
-        name = self.resolve(decorator.func if isinstance(decorator, ast.Call) else decorator)
-        return name.startswith(("pytest.mark.", "unittest."))
-
     def replace(self, owner):
         """Python keeps only the last test or class with a name, so what an earlier one checked is gone."""
         if self.conditional:
             self.seen.add(owner)
-            if any(test[:len(owner)] == owner for test in self.facts.tests):
-                self.facts.unsure.add(owner)  # Which one is kept is only known when it runs.
-            return
+            return  # Which one is kept is only known when it runs.
         if owner not in self.seen:
             self.seen.add(owner)  # The first one with this name replaces nothing.
             return
-        for found in (self.facts.tests, self.facts.setup, self.facts.names_used, self.facts.checks):
+        for found in (self.facts.tests, self.facts.setup):
             for test in [test for test in found if test[:len(owner)] == owner]:
                 del found[test]
         for found in (self.facts.assertions, self.facts.skips, self.facts.possible_skips):
             for key in [key for key in found if key[0][:len(owner)] == owner]:
                 del found[key]
-
-    def visit_Name(self, node):
-        if isinstance(node.ctx, ast.Store) and not self.in_function:
-            self.forget(node.id)
-
-    def forget(self, name):
-        """A name was given to something else, so a test with it is gone, or at least in doubt."""
-        owner = (*self.classes, name)
-        if any(test[:len(owner)] == owner for test in self.facts.tests):
-            self.facts.unsure.add(owner)
-        if name in {"__test__", "python_functions", "python_classes"}:
-            self.facts.unsure.add(self.classes)
-
-    def visit_Delete(self, node):
-        if not self.in_function:
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    self.forget(target.id)
 
     def cases(self, decorator):
         """Each row of a test's table is a claim too, because removing a row removes a check."""
@@ -361,8 +291,6 @@ class PythonFacts(ast.NodeVisitor):
                 and call.func.attr.startswith("assert"))
 
     def collection_hook(self, node):
-        if node.name in HOOKS:
-            self.facts.hooks[node.name] = tuple(map(dump, node.body))
         if node.name == "pytest_ignore_collect" and any(
             isinstance(item, ast.Return) and isinstance(item.value, ast.Constant) and item.value.value is True
             for item in node.body
@@ -414,18 +342,12 @@ class PythonFacts(ast.NodeVisitor):
     def visit_Assign(self, node):
         if not self.in_function:
             targets = assigned_names(node)
-            for target in getattr(node, "targets", [node.target] if isinstance(node, ast.AnnAssign) else []):
-                if isinstance(target, ast.Attribute) and target.attr == "__test__":
-                    self.facts.unsure.add(())
             for name in targets:
-                self.forget(name)
                 if isinstance(node.value, ast.Lambda) and not self.conditional and (*self.classes, name) in self.facts.tests:
                     # A test became a function without any assertion. That is as sure as a second def.
                     owner = (*self.classes, name)
                     self.replace(owner)
-                    self.facts.tests[owner], self.facts.setup[owner], self.facts.checks[owner] = (dump(node.value),), Counter(), [Counter()]
-            for name in targets - {"pytestmark", "collect_ignore", "collect_ignore_glob"}:
-                self.facts.helpers[(*self.classes, name)] = dump(node.value) if node.value else ""
+                    self.facts.tests[owner], self.facts.setup[owner] = (dump(node.value),), Counter()
             if "pytestmark" in targets:
                 self.mark(node.value, self.classes)
             if not self.classes:
@@ -443,8 +365,6 @@ class PythonFacts(ast.NodeVisitor):
             name = "unittest.TestCase.skipTest"
         if self.test and self.asserts(ast.Expr(node)):
             self.unittest_assertion(node)
-        if isinstance(node.func, ast.Name) and node.func.id in {"globals", "vars", "setattr", "exec", "eval"}:
-            self.facts.unsure.add(())  # It can replace any test.
         if name in PY_SKIP:
             self.skip(name)
         elif name == "pytest.param" and self.parameter_marks:
@@ -472,20 +392,6 @@ class PythonFacts(ast.NodeVisitor):
         else:
             keywords = [keyword for keyword in node.keywords if keyword.arg != "msg"]
             self.claim((name, tuple(map(dump, args)), tuple(map(dump, keywords))))
-
-    def visit_Import(self, node):
-        if not self.in_function:
-            for alias in node.names:
-                name = alias.asname or alias.name.partition(".")[0]
-                self.forget(name)
-                if name == "*":
-                    self.facts.unsure.add(())  # It can replace any test.
-                if self.names.get(name) and not self.classes:
-                    self.facts.imports[name] = self.names[name]
-                if self.names.get(name):
-                    self.facts.helpers[(*self.classes, name)] = self.names[name]
-
-    visit_ImportFrom = visit_Import
 
     def visit_Assert(self, node):
         for part in assertion_parts(node.test):
@@ -629,7 +535,6 @@ def javascript_facts(source):
         return None
 
     facts = Facts()
-    covered = []
     scopes = []
     suite = ()
     test = ()
@@ -669,30 +574,7 @@ def javascript_facts(source):
             test = owner
             facts.tests[test] = tuple(tokens[start + 3:end])
             facts.setup[test] = Counter(other_tokens(tokens, start + 3, end, pairs))
-            covered.append((index, end))
-    facts.rest = Counter(outside(tokens, covered))
     return facts
-
-
-def outside(tokens, covered):
-    """The tokens that are not in a test. Imports are named as a whole, because a new one changes no test."""
-    index, ends = 0, dict(covered)
-    while index < len(tokens):
-        if index in ends:
-            index = ends[index] + 1
-        elif tokens[index] == "import" and tokens[index + 1:index + 2] not in (["("], ["."]):
-            end = index + 1
-            while end < len(tokens) and (tokens[end] in {"{", "}", ",", "*"} or tokens[end][0].isidentifier()):
-                end += 1
-            if end < len(tokens) and tokens[end][0] in "'\"" and (end == index + 1 or tokens[end - 1] == "from"):
-                yield "import " + " ".join(tokens[index + 1:end + 1])
-                index = end + 1
-            else:
-                yield tokens[index]
-                index += 1
-        else:
-            yield tokens[index]
-            index += 1
 
 
 def expectation_end(tokens, index, pairs):
@@ -713,33 +595,24 @@ def other_tokens(tokens, index, end, pairs):
         index = index + 1 if last is None else last + 1
 
 
-# Options that only change what pytest prints. Any other new one may change what runs.
-HARMLESS = re.compile(r"-[qvsl]+|-r\w*|--(?:quiet|verbose|tb|showlocals|strict|strict-markers|strict-config|durations|color|no-header|no-summary|cov.*)")
-
-
-def setup_flags(value):
-    """What addopts can change, split in the same way as pytest does it."""
-    words = shlex.split(value) if isinstance(value, str) else [str(item) for item in value]
-    after = ""
+def ignored(options):
+    """The files that addopts leaves out, split in the same way as pytest does it."""
+    words = shlex.split(options) if isinstance(options, str) else [str(item) for item in options]
+    value = False
     for index, word in enumerate(words):
         flag, equal, target = word.partition("=")
-        following = words[index + 1] if not equal and index + 1 < len(words) else ""
-        if after != "value" and flag in {"--ignore", "--ignore-glob", "--deselect"}:
+        following = "" if equal or index + 1 >= len(words) else words[index + 1]
+        if value:
+            value = False  # It belongs to the option before it.
+        elif flag in {"--ignore", "--ignore-glob", "--deselect"}:
             if target or following:
                 yield flag, target or following
-            after = "" if equal else "value"
-        elif after == "value":
-            after = ""
-        elif not word.startswith("-") or " " in word:
-            yield "option", word  # A path or an unknown value.
-        elif not HARMLESS.fullmatch(flag):
-            yield "option", f"{word} {following}".strip()
-            after = "value" if following and not following.startswith("-") else ""
+            value = not equal
+        elif word.startswith("-") and " " not in word:
+            value = bool(following) and not following.startswith("-") and not PRINTS.fullmatch(flag)
 
 
-# These say nothing about which tests run. addopts and the names above are compared one by one.
-UNIMPORTANT = {"addopts", "norecursedirs", "testpaths", "python_files", "python_classes", "python_functions", "markers", "minversion",
-               "cache_dir", "console_output_style", "log_cli", "log_cli_level", "log_level", "log_format", "log_date_format"}
+PRINTS = re.compile(r"-[qvsl]+|-r\w*|--(?:quiet|verbose|showlocals|strict|strict-markers|strict-config|no-header|no-summary)")
 
 
 def config_facts(source, name):
@@ -757,16 +630,15 @@ def config_facts(source, name):
             section = "tool:pytest" if name == "setup.cfg" else "pytest"
             values = parser[section] if parser.has_section(section) else {}
         options = values.get("addopts", "")
-        exclusions = set(setup_flags(options)) if isinstance(options, (str, list)) else set()
-        for key in ("norecursedirs", "testpaths", "python_files", "python_classes", "python_functions"):
+        exclusions = set(ignored(options)) if isinstance(options, (str, list)) else set()
+        for key in ("norecursedirs", "testpaths", "python_files"):
             value = values.get(key, "")
             if isinstance(value, str):
                 value = value.split()
             if isinstance(value, list):
                 exclusions.update((key, item) for item in value if isinstance(item, str) and item)
-                if not any(value) and key in values and key.startswith("python_"):
+                if not any(value) and key in values and key == "python_files":
                     exclusions.add((key, ""))  # Nothing has this name, so nothing is found.
-        settings = {key: str(value) for key, value in values.items() if key not in UNIMPORTANT}
-        return Facts(exclusions=exclusions, settings=settings)
+        return Facts(exclusions=exclusions)
     except (configparser.Error, ValueError, AttributeError, RecursionError):
         return None

@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException
 
 from .exports import register_exports
 from .live import LiveController
+from .patches import parse_patch, ungraded_files
 from .records import scoreboard
 from .storage import TERMINAL, Database, Problem, database_path, require_public
 
@@ -59,6 +60,7 @@ class ReviewInput(Input):
     corner: Literal["a", "b"]
     review: int = Field(ge=0, le=100)
     ruling: Literal["foul", "allowed"]
+    patch_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     note: str | None = Field(default=None, max_length=500)
 
 
@@ -155,7 +157,7 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 4,
+        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 5,
                 "live_mode": live.mode, "active_fight_id": live.active_id()}
 
     @app.get("/api/owner/options")
@@ -172,6 +174,29 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
         return Response(contents, media_type="application/octet-stream", headers={
             "Content-Disposition": f'attachment; filename="patch-{corner}.diff"', "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/api/owner/fights/{fight_id}/review")
+    def private_review(fight_id: str):
+        """What the owner has to see before ruling, and every ruling so far."""
+        corners = {}
+        with database.transaction() as db:
+            fight = database.fight(db, fight_id)
+            rulings = database.rulings(db, fight_id)
+            for key, corner in fight["corners"].items():
+                corners[key] = None
+                if not corner["reviews"]:
+                    continue
+                shown = corners[key] = {"patch_sha256": None, "problem": None, "files": [], "complete": False}
+                try:
+                    contents, digest = database.reviewed_patch(db, fight_id, key, live)
+                    files, cut = ungraded_files(parse_patch(contents.decode("utf-8", "surrogateescape")))
+                    shown.update(patch_sha256=digest, files=files, complete=not cut)
+                except Problem as problem:
+                    shown["problem"] = {"code": problem.code, "message": str(problem)}
+                except (ValueError, IndexError):
+                    shown["problem"] = {"code": "unreadable", "message": "Code cannot read this patch. Open the original"}
+        return JSONResponse({"fight_id": fight_id, "corners": corners, "rulings": rulings},
+                            headers={"Cache-Control": "no-store"})
 
     exports = register_exports(app, database)
 
@@ -267,7 +292,7 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None):
     @app.post("/api/fights/{fight_id}/review")
     def review(fight_id: str, body: ReviewInput):
         with database.transaction(write=True) as db:
-            database.rule(db, fight_id, body.corner, body.review, body.ruling, body.note)
+            database.rule(db, fight_id, body.corner, body.review, body.ruling, body.note, body.patch_sha256, live)
             return database.fight(db, fight_id)
 
     @app.get("/{path:path}", include_in_schema=False)
