@@ -84,6 +84,15 @@ def model_name(name):
     return name if isinstance(name, str) and MODEL.fullmatch(name) else None
 
 
+def saved_models(path):
+    """The names that codex_models.py found. A list that did not arrive whole counts as empty."""
+    try:
+        names = json.loads(path.read_text(errors="replace"))
+    except ValueError:
+        return []
+    return [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+
+
 def same_model(names):
     """Ignore a context size such as [1m] and a release date. Those still name the same model."""
     return len({re.sub(r"\[.*?\]|-\d{8}(?=\[|$)", "", name) for name in names if name}) <= 1
@@ -113,7 +122,7 @@ def main(run):
             models = {selected, *used}
         else:
             # Codex does not name its model in its events. Its session file does.
-            saved = json.loads((run / "models-b.json").read_text() or "[]")
+            saved = saved_models(run / "models-b.json")
             problem, responded = read_codex(text)
             selected = saved[-1] if saved else None
             used = set()

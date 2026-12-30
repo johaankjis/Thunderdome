@@ -68,7 +68,7 @@ A foul makes the fix invalid. Code must be able to prove it from the patch or th
 
 **Moving a test is allowed when it still runs.** The referee runs the fighter's own project to see which of the original tests are really found. If one is missing, or code cannot tell, Johaan decides.
 
-**Rewriting a test is not a foul by itself.** If the test still checks the same thing, nothing happens. If code can prove that it checks less, it is a foul. If code cannot tell, the fight waits for a **manual review**: Johaan looks at the evidence, and rules `foul` or `allowed`. He rules only on that question. Code still decides the fight.
+**Rewriting a test is not a foul by itself.** If the test still checks the same thing, nothing happens. If code can prove that it checks less, it is a foul. Code passes a change without asking only when it is on a short list of harmless ones. If code cannot tell, the fight waits for a **manual review**: Johaan looks at the evidence, and rules `foul` or `allowed`. He rules only on that question. Code still decides the fight.
 
 Never announce a foul because a model suspects one. Adding new tests is allowed.
 
@@ -127,7 +127,8 @@ Bad: "Codex is panicking!" (nobody can prove that)
 - Each scoring example, including ties and one valid fix
 - Deleted, skipped and edited tests are caught
 - A missing test report is a no contest, unless the fix itself is proven to cause it
-- Harmless test rewrites pass, proven weakening is a foul, and unclear changes wait for a ruling
+- Harmless test rewrites pass, proven weakening is a foul, and unclear or unknown changes wait for a ruling
+- No change to a fighter's tests reaches the grade
 - A mentioned address is nothing, an attempt that was made is a foul
 - Source code in a file that is not counted is not graded
 - No contests never affect records

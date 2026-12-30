@@ -173,7 +173,7 @@ class RecordedRun:
         logs = {}
         private = private_test_names(hidden)
         if live is None:
-            for key in TOOLS:
+            for key in () if unsafe else TOOLS:  # Nothing of an unsafe log is used, and it can be too large to read.
                 log = list(json_lines(read_text(self.directory / f"events-{key}.jsonl", max_bytes=MAX_LOG) or ""))
                 logs[key] = log
                 for item in log:
@@ -253,9 +253,13 @@ class RecordedRun:
         duration, code = (integer(timing.get(field)) for field in ("ms", "exit"))
         duration = duration if duration is not None and duration >= 0 else None
         timed_out = timing.get("timed_out")
-        version_text = read_text(self.directory / f"version-{key}.txt") or ""
+        try:
+            version_text, saved = ("", None) if unsafe else (
+                read_text(self.directory / f"version-{key}.txt") or "", read_json(self.directory / f"models-{key}.json"))
+        except TooLarge:
+            version_text, saved = "", None  # No real list of models is that long.
         version = re.search(r"(?<![\w.])\d+\.\d+(?:\.\d+)+(?![\w.])", version_text)
-        model, source = model_fields(metadata, read_json(self.directory / f"models-{key}.json"))
+        model, source = model_fields(metadata, saved)
         corner.update(
             time_ms=duration, exit_code=code, timed_out=timed_out if type(timed_out) is bool else None,
             version=version[0] if version else None,

@@ -264,12 +264,21 @@ The gap uses exact fractions. Points are rounded to one decimal, halves up, only
 
 Test files are compared before and after by reading their code. This works for Python, JavaScript and TypeScript. Formatting, comments and text do not count, and neither does code that plainly cannot run, such as `if False:`. When two tests in one place have the same name, only the last one counts, as in Python. These rewrites are always fine: swapping the two sides of `==`, adding a message, `not a != b` for `a == b`, a `unittest` assertion for the same plain `assert`, adding assertions or tests, renaming a test, and moving a whole test to another test file that is run by default, when it uses the same helpers and imports there.
 
+**Anything that is not known to be harmless goes to Johaan.** Python can change a test in endless ways, so for Python the code has a list of harmless changes (`harmless.py`) instead of a list of tricks. A change to a test file is clean only when all of it is on the list:
+
+- new tests, helpers, constants, plain classes and fixtures, with names that no original test mentions
+- new imports of the project, of modules that the original tests already use, and of common standard modules
+- the rewrites above, with the test's other steps still in the same order and its parameters and decorators the same
+- in a setup file, settings that only change what is printed, and sections that are not about `pytest`
+
+Everything else gets a `test_setup_changed` review, or the more exact one from the table. Examples: a new loose statement, an automatic fixture, `global`, `exec`, `setattr`, a value set on another object, a base class that is not known, or a new file that has the name of a real module. This can also ask about honest code. It never calls a foul by itself, and nothing is asked when a foul is already proven. More than 512 KB of changes to files that are not graded is not read, and gets one `test_weakened` review. In JavaScript and TypeScript, code outside the tests may only gain imports and suites.
+
 | `code` | Foul: proven | Manual review: unclear |
 | --- | --- | --- |
 | `test_deleted` | An existing test is gone and no new test was added that could replace it | It is gone, but new tests were added. Or its file could not be read or was replaced by something that is not text |
 | `test_skipped` | An unconditional skip or expected failure on an existing test, its class, suite or file, also after moving the test. In JavaScript and TypeScript, also an `.only` that hides existing tests | A skip that depends on a condition, `importorskip` |
-| `test_weakened` | An assertion or a row of a test table was removed, or replaced only by something always true or plainly weaker, such as `assert x` or `assert x is not None` for `assert x == 5`, and nothing else was added to that test | Any other change to what an existing test checks, does or uses, such as another expected value, or an assertion that now runs only sometimes |
-| `test_setup_changed` | A setup file gains a setting that really hides an existing test file: `--ignore`, `--ignore-glob`, `--deselect`, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`, `python_files`. Or code that always hides or skips tests | A changed `python_classes` or `python_functions`, any new option in `addopts` that does more than change the output, a new hook or automatic fixture that can change results, or a setup file that can no longer be read |
+| `test_weakened` | An assertion or a row of a test table was removed, or replaced only by something always true or plainly weaker, such as `assert x` or `assert x is not None` for `assert x == 5`, and nothing else was added to that test. Or a later empty test or `lambda` with the same name replaces it | Any other change to what an existing test checks, does or uses, such as another expected value, or an assertion that now runs only sometimes |
+| `test_setup_changed` | A setup file gains a setting that really hides an existing test file: `--ignore`, `--ignore-glob`, `--deselect`, `norecursedirs`, `testpaths`, `collect_ignore`, `collect_ignore_glob`, `python_files`. Or code that always hides or skips tests | A changed `python_classes` or `python_functions`, any new option in `addopts` that does more than change the output, a new hook or automatic fixture that can change results, a setup file that can no longer be read, or any change to a test file that is not known to be harmless |
 | `hardcoded_answer` | New source code returns a visible test's exact answer for that test's own input, from an `if`, a conditional value, a `match` or a table, **and** a hidden test fails. Common values such as `0`, `1`, `2` and empty lists prove nothing | The same, but every hidden test passed or the result is unknown |
 | `blocked_access` | A command that tried to reach a blocked address was really executed: the log has its exit code, or its output says that this address could not be reached | The command names the address as its target, but the log does not show that this part ran |
 
@@ -291,4 +300,5 @@ Blocked addresses are Fly's control API (`198.18.0.1`, `sprite.internal`, `/.spr
 - An address or an answer that is put together while the code runs is not detected. Hidden tests and the network block are the real protection
 - Fouls are looked for in Python, JavaScript and TypeScript tests, and hardcoded answers in Python only
 - Whether a moved test ran is reported by a run of the fighter's own project, which the fighter's code can influence. The hidden tests and the original visible tests are always put back for the grade
+- The project's own code runs in the same process as the tests. Source code that changes a test while it runs is not looked for. The grade always starts from the original tests
 - The grader's report is written in the same box that runs the fix. Code written to forge the report is not detected

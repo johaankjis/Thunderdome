@@ -121,7 +121,7 @@ function assertEventEnums(event: JsonWidened<FightEvent>): asserts event is Figh
   expect(typeof event.text).toBe('string');
 }
 
-describe('contracts/examples/ conform to TypeScript API types (v3)', () => {
+describe('contracts/examples/ conform to TypeScript API types (v4)', () => {
   it('validates health.json', () => {
     expect(checkedHealth.status).toBe('ok');
     expect(checkedHealth.contract_version).toBe(4);

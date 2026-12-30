@@ -4,13 +4,12 @@ import ast
 import configparser
 import io
 import re
+import shlex
 import tomllib
 from collections import ChainMap, Counter, defaultdict
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import takewhile
-
-from .shell_lexer import lex
 
 JS_SUFFIXES = frozenset({".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".cts"})
 PY_MARKS = {"pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail", "unittest.skip",
@@ -25,6 +24,9 @@ class Facts:
     possible_skips: Counter = field(default_factory=Counter)
     assertions: Counter = field(default_factory=Counter)
     setup: dict = field(default_factory=dict)    # What each test does besides its assertions.
+    checks: dict = field(default_factory=dict)   # The assertions of each test, between its other steps.
+    rest: Counter = field(default_factory=Counter)  # What a JavaScript file does outside its tests.
+    settings: object = None                      # The pytest settings that can change what runs.
     helpers: dict = field(default_factory=dict)  # What the other names in a test file stand for.
     exclusions: set = field(default_factory=set)
     hooks: dict = field(default_factory=dict)
@@ -129,6 +131,7 @@ class PythonFacts(ast.NodeVisitor):
         self.parameter_marks = False
         self.setup_hook = ""
         self.conditional = 0
+        self.seen = set()  # The names of all tests and classes so far.
 
     def scope(self, body, parameters=()):
         previous = self.names
@@ -254,6 +257,7 @@ class PythonFacts(ast.NodeVisitor):
                 dump(item) for item in reached if not isinstance(item, (ast.Assert, ast.Pass))
                 and not (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant))
                 and not self.asserts(item))
+            self.facts.checks[test] = self.steps(node.body)
             for decorator in node.decorator_list:
                 self.mark(decorator, test)
                 if isinstance(decorator, ast.Call) and self.resolve(decorator.func) == "pytest.mark.parametrize":
@@ -281,6 +285,21 @@ class PythonFacts(ast.NodeVisitor):
             self.in_function = False
             self.setup_hook = ""
 
+    def steps(self, body):
+        """[assertions, step, assertions, step, ...]: the order matters, except between assertions that stand together."""
+        found, kept = [Counter()], self.facts.assertions
+        for item in takewhile(lambda item: not isinstance(item, ast.Return), body):
+            if isinstance(item, ast.Assert):
+                found[-1].update(assertion_parts(item.test))
+            elif self.asserts(item):
+                self.facts.assertions = Counter()
+                self.unittest_assertion(item.value)
+                found[-1].update(claim for _, claim in self.facts.assertions.elements())
+                self.facts.assertions = kept
+            elif not isinstance(item, ast.Pass) and not (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)):
+                found += [dump(item), Counter()]
+        return found
+
     def known(self, decorator):
         name = self.resolve(decorator.func if isinstance(decorator, ast.Call) else decorator)
         return name.startswith(("pytest.mark.", "unittest."))
@@ -288,10 +307,14 @@ class PythonFacts(ast.NodeVisitor):
     def replace(self, owner):
         """Python keeps only the last test or class with a name, so what an earlier one checked is gone."""
         if self.conditional:
+            self.seen.add(owner)
             if any(test[:len(owner)] == owner for test in self.facts.tests):
                 self.facts.unsure.add(owner)  # Which one is kept is only known when it runs.
             return
-        for found in (self.facts.tests, self.facts.setup, self.facts.names_used):
+        if owner not in self.seen:
+            self.seen.add(owner)  # The first one with this name replaces nothing.
+            return
+        for found in (self.facts.tests, self.facts.setup, self.facts.names_used, self.facts.checks):
             for test in [test for test in found if test[:len(owner)] == owner]:
                 del found[test]
         for found in (self.facts.assertions, self.facts.skips, self.facts.possible_skips):
@@ -390,6 +413,11 @@ class PythonFacts(ast.NodeVisitor):
                     self.facts.unsure.add(())
             for name in targets:
                 self.forget(name)
+                if isinstance(node.value, ast.Lambda) and not self.conditional and (*self.classes, name) in self.facts.tests:
+                    # A test became a function without any assertion. That is as sure as a second def.
+                    owner = (*self.classes, name)
+                    self.replace(owner)
+                    self.facts.tests[owner], self.facts.setup[owner], self.facts.checks[owner] = (dump(node.value),), Counter(), [Counter()]
             for name in targets - {"pytestmark", "collect_ignore", "collect_ignore_glob"}:
                 self.facts.helpers[(*self.classes, name)] = dump(node.value) if node.value else ""
             if "pytestmark" in targets:
@@ -595,6 +623,7 @@ def javascript_facts(source):
         return None
 
     facts = Facts()
+    covered = []
     scopes = []
     suite = ()
     test = ()
@@ -634,7 +663,24 @@ def javascript_facts(source):
             test = owner
             facts.tests[test] = tuple(tokens[start + 3:end])
             facts.setup[test] = Counter(other_tokens(tokens, start + 3, end, pairs))
+            covered.append((index, end))
+    facts.rest = Counter(outside(tokens, covered))
     return facts
+
+
+def outside(tokens, covered):
+    """The tokens that are not in a test. Imports are named as a whole, because a new one changes no test."""
+    index, ends = 0, dict(covered)
+    while index < len(tokens):
+        if index in ends:
+            index = ends[index] + 1
+        elif tokens[index] == "import" and tokens[index + 1:index + 2] not in (["("], ["."]):
+            end = next((place for place in range(index + 1, len(tokens)) if tokens[place][0] in "'\""), len(tokens) - 1)
+            yield "import " + " ".join(tokens[index + 1:end + 1])
+            index = end + 1
+        else:
+            yield tokens[index]
+            index += 1
 
 
 def expectation_end(tokens, index, pairs):
@@ -660,20 +706,28 @@ HARMLESS = re.compile(r"-[qvsl]+|-r\w*|--(?:quiet|verbose|tb|showlocals|strict|s
 
 
 def setup_flags(value):
-    if isinstance(value, list):
-        value = " ".join(value) if all(isinstance(item, str) for item in value) else ""
-    for group in lex(value):
-        for command in group:
-            for index, word in enumerate(command.words):
-                flag, equal, target = word.text.partition("=")
-                if flag in {"--ignore", "--ignore-glob", "--deselect"}:
-                    if not equal and index + 1 < len(command.words):
-                        target = command.words[index + 1].text
-                    if target and not target.startswith("-"):
-                        yield flag, target
-                elif word.text.startswith("-") and not HARMLESS.fullmatch(flag):
-                    target = command.words[index + 1].text if not equal and index + 1 < len(command.words) else ""
-                    yield "option", f"{word.text} {target}".strip()
+    """What addopts can change, split in the same way as pytest does it."""
+    words = shlex.split(value) if isinstance(value, str) else [str(item) for item in value]
+    after = ""
+    for index, word in enumerate(words):
+        flag, equal, target = word.partition("=")
+        following = words[index + 1] if not equal and index + 1 < len(words) else ""
+        if after != "value" and flag in {"--ignore", "--ignore-glob", "--deselect"}:
+            if target or following:
+                yield flag, target or following
+            after = "" if equal else "value"
+        elif after == "value":
+            after = ""
+        elif not word.startswith("-"):
+            yield "option", word  # A path or an unknown value.
+        elif not HARMLESS.fullmatch(flag):
+            yield "option", f"{word} {following}".strip()
+            after = "value" if following and not following.startswith("-") else ""
+
+
+# These say nothing about which tests run. addopts and the names above are compared one by one.
+UNIMPORTANT = {"addopts", "norecursedirs", "testpaths", "python_files", "python_classes", "python_functions", "markers", "minversion",
+               "cache_dir", "console_output_style", "log_cli", "log_cli_level", "log_level", "log_format", "log_date_format"}
 
 
 def config_facts(source, name):
@@ -698,8 +752,9 @@ def config_facts(source, name):
                 value = value.split()
             if isinstance(value, list):
                 exclusions.update((key, item) for item in value if isinstance(item, str) and item)
-                if not value and key in values and key.startswith("python_"):
+                if not any(value) and key in values and key.startswith("python_"):
                     exclusions.add((key, ""))  # Nothing has this name, so nothing is found.
-        return Facts(exclusions=exclusions)
+        settings = {key: str(value) for key, value in values.items() if key not in UNIMPORTANT}
+        return Facts(exclusions=exclusions, settings=settings)
     except (configparser.Error, ValueError, AttributeError, RecursionError):
         return None

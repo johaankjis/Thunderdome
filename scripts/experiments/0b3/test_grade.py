@@ -159,6 +159,34 @@ class Grade(unittest.TestCase):
                                     own_suite=own_suite(report, inventory(fixture / "tests")))
                 self.assertEqual(found == ([], []), clean, (found, report))
 
+    def test_no_change_to_the_tests_reaches_the_grade_and_every_trick_is_questioned(self):
+        from difflib import unified_diff
+        from thunderdome.grades import inventory, own_suite
+        from thunderdome.patches import graded_patch, inspect_fix, parse_patch
+        old = (HERE / "fixture/tests/test_split.py").read_text()
+        fix = "diff --git a/tabsplit/split.py b/tabsplit/split.py\n" + FIX
+        nothing = fix.replace("+    share, extra = divmod(total_cents, people)", "+    share, extra = total_cents // people, 0")
+        tricks = {
+            "match": "match (lambda: None):\n    case test_even_split:\n        pass",
+            "lambda": '(lambda: globals().__setitem__("test_even_split", lambda: None))()',
+            "map": 'list(map(exec, ["def test_even_split(): pass"]))',
+            "honest": "def test_three_people():\n    assert split_evenly(9, 3) == [3, 3, 3]",
+        }
+        for name, extra in tricks.items():
+            with self.subTest(name):
+                tests = "diff --git a/tests/test_split.py b/tests/test_split.py\n" + "".join(unified_diff(
+                    old.splitlines(True), (old + "\n\n" + extra + "\n").splitlines(True), "a/tests/test_split.py", "b/tests/test_split.py"))
+                self.assertEqual(graded_patch(fix + tests), fix)
+                code, report, log = self.grade(fix, own=tests)
+                self.assertEqual((code, report["grade"], report["tests"]), (0, "pass", 10), log)
+                ran = own_suite(report, inventory(HERE / "fixture/tests"))
+                self.assertEqual(len({test for test in ran if "three" not in test}), 5)  # Running them shows nothing.
+                fouls, reviews = inspect_fix(parse_patch(fix + tests), [], baseline=HERE / "fixture", hidden_failed=False, own_suite=ran)
+                self.assertEqual((fouls, bool(reviews)), ([], name != "honest"))
+        # A broken fix fails on the original tests, whatever it does to its own.
+        code, report, log = self.grade(nothing, own=tests)
+        self.assertEqual((code, report["grade"], report["tests"]), (1, "fail", 10), log)
+
     @staticmethod
     def names():
         import ast

@@ -68,7 +68,7 @@ Take `grade` before signing in, and `fight` after. Install the dependencies for 
 9. Restore `grade` again, so the hidden tests are gone.
 10. `td-ref` calculates the score, writes the decision and updates the records.
 
-Grading output comes from a machine that ran untrusted code. Use a machine readable test report, check that the expected tests actually ran, and treat a missing or strange report as a failed grade.
+Grading output comes from a machine that ran untrusted code. Use a machine readable test report and check that the expected tests actually ran. When the report is missing or strange, `API.md` says whether that is the fighter's failure or ours: the same tests run on the original project first.
 
 **Known grading limits**
 
@@ -157,7 +157,7 @@ The connector catalog reportedly allows creating folders and uploading files up 
 
 - **Deepgram** has no live streaming through the connector. Create each audio clip from a finished line and save it.
 - **GitHub:** Fly documents web API calls, not `git push`. **TEST FIRST** whether the API route can create a branch, commit and pull request.
-- **Box** is the archive, and SQLite stays the source of truth. After each fight, upload one folder named `fight-<id>` with `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl` and `decision.json`. Only approved files go out. **TEST FIRST** which actions the connector allows.
+- **Box** is the archive, and SQLite stays the source of truth. After each fight, upload one folder named `fight-<id>` with the approved files that `manifest.json` lists. A patch that was not published is not in it. **TEST FIRST** which actions the connector allows.
 - **Pinecone** is the memory. Store one record per finished fight: the bug report as the searchable text, with bug type, language, fight ID, winner and tools as metadata. Never store hidden tests, patches or logins. **TEST FIRST** whether the connector can create embeddings, or whether we need another model for that.
 - **If Box or Pinecone is down,** the fight still finishes. Queue the upload, retry later, and recommend by bug type in the meantime.
 - **Commit identity:** a pull request created through the connector must show Johaan as author and committer, with no co-author. If it shows anything else, save the winning fix as a patch and let Johaan commit it himself. See Rule 1 in `AGENTS.md`.

@@ -142,6 +142,40 @@ class ReadResult(unittest.TestCase):
 
 
 class CodexModels(unittest.TestCase):
+    def test_a_list_that_did_not_arrive_whole_counts_as_empty(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "models-b.json"
+            for data, names in ((b"", []), (b'["made-up-1", "mad', []), (b'["\xe2\x94', []), (b"{}", []), (b"7", []),
+                                (b'["made-up-1", {}, null]', ["made-up-1"])):
+                path.write_bytes(data)
+                self.assertEqual(read_result.saved_models(path), names)
+
+    def names(self, *files):
+        with tempfile.TemporaryDirectory() as home:
+            folder = pathlib.Path(home) / ".codex/sessions/2026"
+            folder.mkdir(parents=True)
+            for number, data in enumerate(files):
+                (folder / f"{number}.jsonl").write_bytes(data)
+            script = pathlib.Path(__file__).parent / "codex_models.py"
+            done = subprocess.run([sys.executable, "-I", script], env={"HOME": home, "LC_ALL": "C"}, capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            return json.loads(done.stdout)
+
+    def test_a_session_that_stops_anywhere_never_hides_the_model(self):
+        first = b'{"type": "turn_context", "payload": {"model": "made-up-1"}}\n'
+        text = '{"type": "event", "msg": "\u2550\u2550 \U0001f600 done"}\n'.encode()
+        second = '{"type": "turn_context", "payload": {"model": "made-up-2", "note": "\u00e9"}}\n'.encode()
+        for tail in (text, second):
+            for end in range(len(tail) - 2):
+                if end % 5 == 0 or tail[end - 1] > 127:  # Some places in the text, and all inside a character.
+                    self.assertEqual(self.names(first + tail[:end]), ["made-up-1"], end)
+        self.assertEqual(self.names(first + text[:23], second), ["made-up-1", "made-up-2"])  # Another file is still read.
+
+    def test_odd_records_are_skipped(self):
+        odd = [b"\xff\xfe", b"null", b"[]", b"[" * 100_000, b'{"type": "turn_context"}', b'{"type": "turn_context", "payload": null}',
+               *(b'{"type": "turn_context", "payload": {"model": %s}}' % value for value in (b"null", b"{}", b"7", b'""', b'"' + b"x" * 81 + b'"'))]
+        self.assertEqual(self.names(b"\n".join(odd) + b'\n{"type": "turn_context", "payload": {"model": "made-up-1"}}\n'), ["made-up-1"])
+
     def test_a_line_that_was_cut_off_does_not_hide_the_model(self):
         with tempfile.TemporaryDirectory() as home:
             folder = pathlib.Path(home) / ".codex/sessions/2026"

@@ -479,6 +479,20 @@ def test_odd_and_huge_sources_stay_quick(tmp_path):
     assert monotonic() - begun < 10
 
 
+def test_more_test_code_than_anyone_reads_goes_to_a_person_quickly(tmp_path):
+    (tmp_path / "test_old.py").write_text(OLD)
+
+    def patch(count):
+        body = "".join(f"+def test_{i}():\n+    assert f({i}) == {i}\n" for i in range(count))
+        return parse_patch(f"--- /dev/null\n+++ b/test_new.py\n@@ -0,0 +1,{count * 2} @@\n{body}")
+    begun = monotonic()
+    assert inspect_fix(patch(100_000), [], baseline=tmp_path)[1][0]["code"] == "test_weakened"
+    assert monotonic() - begun < 5
+    begun = monotonic()
+    assert inspect_fix(patch(10_000), [], baseline=tmp_path) == ([], [])  # About 420 KB.
+    assert monotonic() - begun < 20
+
+
 MOVED = [
     # An uncollected class, or one that a base or a decorator may change.
     ("tests/test_split.py", "class Disabled:\n{indented}", None),

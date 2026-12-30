@@ -100,13 +100,34 @@ def test_an_imported_leak_holds_exports_and_an_upgrade_carries_the_hold_along(in
     assert ("f_leaky", None) in {(row[0], row[2]) for row in contents(database.path)["export_holds"]}
 
 
-def test_a_recording_with_a_log_that_is_too_large_to_check_is_unsafe(tmp_path, monkeypatch):
-    from thunderdome import publication
-    folder = tmp_path / "large"
+@pytest.mark.parametrize("name", ["events-a.jsonl", "stderr-b.txt", "models-b.json"])
+def test_a_recording_with_a_file_over_the_real_limit_is_kept_unsafe_and_on_hold(tmp_path, name):
+    from thunderdome.publication import MAX_LOG
+    assert MAX_LOG == 32 * 1024 * 1024  # The real limit, on purpose. A smaller one hid a mistake once.
+    folder = tmp_path / "runs" / "20261230T010203Z"
     shutil.copytree(EXAMPLES / "run-standin", folder)
-    monkeypatch.setattr(publication, "MAX_LOG", 100_000)
-    (folder / "events-a.jsonl").write_text("{}\n" * 40_000)
-    assert RecordedRun(folder).run("f_large")[0]["no_contest_code"] == "unsafe_output"
+    line = b'{"type":"assistant","message":{"content":[{"type":"text","text":"PRIVATE-WORDS ' + b"x" * 1000 + b'"}]}}\n'
+    with open(folder / name, "wb") as file:
+        file.writelines([line] * (MAX_LOG // len(line) + 1))
+    assert (folder / name).stat().st_size > MAX_LOG
+    path = tmp_path / "records.sqlite3"
+    done = subprocess.run([sys.executable, "-m", "thunderdome.import_run", folder], cwd=ROOT / "backend", capture_output=True,
+                          text=True, env={"PATH": "/usr/bin:/bin", "TD_DB": str(path), "PYTHONDONTWRITEBYTECODE": "1"})
+    assert (done.returncode, done.stderr) == (0, "")
+    with closing(sqlite3.connect(path)) as db:
+        fight = ("f_20261230T010203Z",)
+        assert db.execute("SELECT id, status, no_contest_code FROM fights").fetchall() == [(*fight, "no_contest", "unsafe_output")]
+        assert db.execute("SELECT fight_id, lifted_at FROM export_holds").fetchall() == [(*fight, None)]
+        assert db.execute("SELECT COUNT(*) FROM export_files").fetchone() == (0,)
+        assert {json.loads(row[0])["type"] for row in db.execute("SELECT data FROM events")} <= {"fight_start", "finished", "crash", "timeout", "no_contest"}
+        assert not any("PRIVATE-WORDS" in line for line in db.iterdump())
+
+
+def test_a_list_of_models_that_is_far_too_long_names_no_model(tmp_path):
+    folder = tmp_path / "models"
+    shutil.copytree(EXAMPLES / "run-standin", folder)
+    (folder / "models-b.json").write_text("[" + '"made-up",' * 1_000_000 + '"x"]')
+    assert RecordedRun(folder).run("f_models")[0]["status"] == "finished"
 
 
 def test_unwritten_journal_entries_are_kept(installed):
