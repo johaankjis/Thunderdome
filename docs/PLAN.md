@@ -1,5 +1,7 @@
 # Plan
 
+**Feature freeze since December 31.** Only defects that would stop the demo or the submission are fixed. GitHub import, Pinecone, the announcer and pull requests are dropped from this version.
+
 **Event:** Fly.io Hack-mas, December 26, 2026 to January 1, 2027
 
 **Deadline:** Friday, January 1 at 11:59 PM Pacific, which is Saturday, January 2 at 2:59 AM Eastern
@@ -15,19 +17,19 @@ Mark tasks done with `[x]`. If a day slips, cut from the bottom of that day's li
 - [x] Set up the Fly account on Sprites 2 and check the compute credit left
 - [x] Sign in to two coding tools on two Sprites
 - [x] Run each tool once without a human, on a tiny bug
-- [ ] Control both fighters from the referee: run, restore, copy files
+- [x] Control both fighters, from ZimaOS instead of the referee: run, restore, copy files
 - [ ] Make one real call each to the GitHub, Box and Pinecone connectors
 
 **Done when:** one command starts both tools and brings back two patches. If a tool cannot run without a human, swap it for another one today.
 
 ## Tuesday, December 29: a complete fight
 
-- [ ] Import one past bug and check it against the bug rules
+- [x] Import one past bug and check it against the bug rules
 - [x] Block GitHub and web access from the fighters
 - [x] Grade with hidden tests
 - [x] Scoring and foul checks, with tests
 - [x] Save fights and events
-- [ ] Upload each finished fight to Box (queue and retries are built and tested with a mock, Box is not connected yet)
+- [ ] Upload each finished fight to Box (built, connected and tested with synthetic files. Each real export waits for Johaan's approval)
 
 **Done when:** a fight runs from start to decision with nobody touching it.
 
@@ -54,8 +56,8 @@ Mark tasks done with `[x]`. If a day slips, cut from the bottom of that day's li
 
 ## Friday, January 1: ship
 
-- [ ] Write the README, including limits and the number of fights
-- [ ] Search the repository and its history for secrets
+- [x] Write the README, including limits and the number of fights
+- [x] Search the repository and its history for secrets
 - [ ] Run the contributor check from `AGENTS.md`
 - [ ] Open the GitHub Contributors section and confirm only Johaan is there
 - [ ] Record the demo

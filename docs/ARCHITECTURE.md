@@ -1,6 +1,27 @@
 # Architecture
 
-Facts about Fly.io here were checked on December 28, 2026. Items marked **TEST FIRST** are assumptions. Prove them before building on them.
+Facts about Fly.io here were checked on December 28, 2026. Items marked **TEST FIRST** are assumptions about parts that are not built. Prove them before building on them.
+
+## Overview
+
+Thunderdome has three parts, and each holds only what its job needs.
+
+| Part | Its job | Holds | Never holds |
+| --- | --- | --- | --- |
+| **Fly.io Sprites** | `td-ref` is the referee and the website. `td-fighter-a` and `td-fighter-b` each run one coding tool | The records. On each fighter, that tool's own login | On `td-ref`: a fighter key, an AI login or the source of a private hidden test |
+| **ZimaOS**, a home server | The worker. It starts, stops, restores and grades the fighters | The keys that control the fighters, and the hidden tests | A Box login, or a say in who wins |
+| **Box** | The archive of finished fights, reached through a Sprites connector | The files Johaan approved | Raw logs, withheld patches or logins |
+
+1. Johaan approves a fight on `td-ref`. Nothing runs yet
+2. ZimaOS asks `td-ref` for work, and collects that one job. A real fight must also be named on ZimaOS
+3. ZimaOS restores both fighters to the same checkpoint, starts both tools and streams what they log to `td-ref`
+4. The tools stop. ZimaOS restores a checkpoint with no login, cuts the network, runs the hidden tests and sends back the reports
+5. `td-ref` checks for fouls, scores the fight and saves the replay
+6. Johaan reads the export files and approves them. `td-ref` sends exactly those bytes to Box and checks that they arrived
+
+**Why Sprites fit.** Checkpoints make a fair and repeatable start. Each fighter has its own network rules. `td-ref` sleeps between visits, and its spend limit is a hard stop. The connector means no Box key exists on any of our machines.
+
+**Why ZimaOS is separate.** The referee is the only part the public can reach, so it has nothing that could start a fighter. ZimaOS opens no port. It only makes outgoing calls.
 
 ## The three Sprites
 
@@ -8,12 +29,12 @@ The organization is on Fly's Developer plan since December 30. We use three Spri
 
 | Sprite | Job | Connectors | Outbound network |
 | --- | --- | --- | --- |
-| `td-ref` | Referee: API, website, database, job queue, scoring, rulings, replays | Yes, none connected yet | Connector gateway |
+| `td-ref` | Referee: API, website, database, job queue, scoring, rulings, replays | Box only | Connector gateway |
 | `td-fighter-a` | Runs one coding tool, then grades its fix | **None** | Only what that tool needs to reach its model |
 | `td-fighter-b` | Same as above | **None** | Same as above |
 
 ```
-Browser ──> td-ref (FastAPI, React, SQLite) ──> connector gateway ──> Box, others
+Browser ──> td-ref (FastAPI, React, SQLite) ──> connector gateway ──> Box
               ^
               | outgoing HTTPS only: collect a job, report progress, upload evidence
             ZimaOS worker ──> run-fight.sh ──> td-fighter-a, td-fighter-b
@@ -108,12 +129,7 @@ fly sprites file push --help
 - Creating a checkpoint from inside a Sprite works from a shell or service, but fails with a 409 error through HTTP exec
 - An idle Sprite can sleep. Hold it awake during a fight, for example with `sprite-env keep-awake --for 30m`
 
-**TEST FIRST: how the referee controls the fighters.** Try these in order:
-
-1. A scoped Fly token on `td-ref` that can control only the two fighters. Store it outside the repository and never on a fighter.
-2. A small runner service on each fighter, reached over the Sprites internal network with a service grant to `td-ref` only.
-
-Record the choice in the decisions table below.
+**Who controls the fighters.** ZimaOS does, with keys that never leave it. The referee has no way to reach a fighter. See [WORKER.md](WORKER.md).
 
 ## Connectors
 
@@ -125,6 +141,8 @@ http://sprite.internal/v1/gateway/<provider>/<connection_id>/<path>
 
 Run `sprite-env connectors find <provider>` inside `td-ref` to get the exact address. A new connector does nothing until it has an access policy.
 
+**Box is the only connector that is built.** The others were planned and are not part of this version.
+
 | Connector | Use | Priority |
 | --- | --- | --- |
 | GitHub | Read bugs and past fixes, open approved pull requests | Must have |
@@ -134,18 +152,13 @@ Run `sprite-env connectors find <provider>` inside `td-ref` to get the exact add
 | Pinecone | Find similar past fights | Must have |
 | WorkOS | Owner login | If time |
 
-**First connector: Box.** Saving each finished fight is real work, needs no change to the fight flow, and only handles files that were already approved. GitHub import comes second.
+**Box.** Tested on December 31 with synthetic files. The connector accepts only `td-ref`, and only with the label `role:referee`. It creates one folder per fight and uploads the files that were approved, never a raw run folder. An upload that fails is tried again later and never changes a result. Setup is in [DEPLOYMENT.md](DEPLOYMENT.md), and the rules are under Exports in [API.md](API.md).
 
-1. Johaan connects Box in the Fly dashboard with read and write access, and limits it to the name prefix `td-ref`. Do not use "Allow all sprites"
-2. On `td-ref`, find the address with `fly sprites connectors find box --json`. Calls only work from inside a Sprite, so this cannot be tested from Johaan's machine
-3. The backend uploads only files that were approved when the fight finished, never a raw run folder. See Exports in `API.md`
-4. Save upload status beside the fight. A failed upload is retried later and never changes a result
-
-The connector catalog reportedly allows creating folders and uploading files up to 50 MiB, but not deleting or sharing. **TEST FIRST.**
+Notes for the planned ones:
 
 - **Deepgram** has no live streaming through the connector. Create each audio clip from a finished line and save it.
 - **GitHub:** Fly documents web API calls, not `git push`. **TEST FIRST** whether the API route can create a branch, commit and pull request.
-- **Box** is the archive, and SQLite stays the source of truth. After each fight, upload one folder named `fight-<id>` with the approved files that `manifest.json` lists. A patch that was not published is not in it. **TEST FIRST** which actions the connector allows.
+- **Box** is the archive, and SQLite stays the source of truth. After each fight, upload one folder named `fight-<id>` with the approved files that `manifest.json` lists. A patch that was not published is not in it.
 - **Pinecone** is the memory. Store one record per finished fight: the bug report as the searchable text, with bug type, language, fight ID, winner and tools as metadata. Never store hidden tests, patches or logins. **TEST FIRST** whether the connector can create embeddings, or whether we need another model for that.
 - **If Box or Pinecone is down,** the fight still finishes. Queue the upload, retry later, and recommend by bug type in the meantime.
 - **Commit identity:** a pull request created through the connector must show Johaan as author and committer, with no co-author. If it shows anything else, save the winning fix as a patch and let Johaan commit it himself. See Rule 1 in `AGENTS.md`.
@@ -166,7 +179,6 @@ SQLite, in one database that stays when a new release is installed. On `td-ref` 
 | `fight_patches` | The SHA-256 of each patch that was graded. It cannot be changed |
 | `rulings` | Every ruling: when, on what, about which patch. They cannot be changed |
 | `jobs` | Every approval of a fight for the worker: its fixed content, state and file report. They cannot be deleted |
-| `calls` | Announcer line, the event it describes, audio file |
 
 Calculate records from finished fights. Never store a win count that could drift from the fights behind it.
 
@@ -206,23 +218,18 @@ Three parts share the judging, and none can do the work of another.
 ## Folder layout
 
 ```
-AGENTS.md
-CLAUDE.md
 README.md
-.githooks/commit-msg
+AGENTS.md         rules for coding agents, read by CLAUDE.md
 docs/
-contracts/      API schema and sample responses
+contracts/        API schema and sample responses
 backend/
-  thunderdome/
-    api/          routes
-    fighters/     one adapter per tool
-    arena/        Sprite control and fight steps
-    referee/      grading, scoring, fouls
-    announcer/    lines and audio
-    records/      scoreboard and recommendations
+  thunderdome/    API, scoring, fouls, records, exports, worker
   tests/
-frontend/
-scripts/          project-only tool setup, and the 0B.3 experiment
+frontend/         website, ring and sound
+scripts/
+  dev/            project-only tool setup, tests and releases
+  worker/         starts the ZimaOS worker
+  experiments/    the fight controller and the demonstration bug
 ```
 
 ## When things go wrong

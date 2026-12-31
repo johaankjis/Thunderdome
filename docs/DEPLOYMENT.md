@@ -1,6 +1,6 @@
 # Deployment plan for `td-ref`
 
-**Done on December 30:** the Developer plan, `td-ref` with its $0.50 limit, and the first private release (`a34aa7f`). No connector, and nothing is public. An owner token is in `~/thunderdome/owner-token` on `td-ref`. Every further step that changes Fly.io, a connector or the public site waits for Johaan. Fly's pages were read on December 29, 2026. Amounts are Fly's list prices.
+**State on December 31:** the Developer plan, `td-ref` with its $0.50 limit, the worker link in stand-in mode and the Box connector are in use. The site is private and real fights are off. Every further step that changes Fly.io, a connector or the public site waits for Johaan. Fly's pages were read on December 29, 2026. Amounts are Fly's list prices.
 
 ## What Fly says today
 
@@ -164,7 +164,7 @@ The rules above still apply: build from a clean commit, and stop if anything loo
 
 Backups are never deleted automatically. Johaan decides when to remove old ones.
 
-This was tested on Johaan's machine only, not on a Sprite.
+Every release on `td-ref` was installed this way, after a rehearsal on a copy.
 
 ## Turn on the worker
 

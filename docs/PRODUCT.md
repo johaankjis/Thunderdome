@@ -1,5 +1,7 @@
 # Product
 
+This is the original plan. **Built:** fights, hidden tests, scoring, fouls, live view, replays, scoreboard and the Box connector. **Not built:** GitHub import, Pinecone, recommendations, the announcer and pull requests.
+
 ## One sentence
 
 Thunderdome makes AI coding tools fight over your real bugs, so you find out which one deserves your money.
