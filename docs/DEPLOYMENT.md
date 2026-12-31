@@ -209,7 +209,7 @@ A fight stops as a no contest when Claude's plan limit is full, even if the acco
 
 ## Before anything is public
 
-- Johaan decides on a higher `td-ref` limit for judging, and the same day decides on the alert. About $4 covers December 30 to January 5 awake without a break
+- Johaan approved a `td-ref` limit of **$5** for the public launch, to be set at launch: `$F sprites spend-limit set -o personal -s td-ref 5`. That covers about 70 hours fully busy or 165 hours mostly idle. Both fighters stay at $0.18
 - Johaan makes the address public himself: `$F sprites config update -o personal td-ref --url-auth public`
 - The `tabsplit` bug is a **demonstration only**. Its hidden tests are in this repository, so once the repository is public it can never be a blind test. The server refuses to run or import it as an official fight. Keep hidden tests for real fights outside the repository
 - The fighters need new checkpoints with the shared test runner and `td-clock`. See `scripts/experiments/0b3/README.md`

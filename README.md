@@ -95,9 +95,11 @@ cd ../frontend && ../scripts/dev/npm test
 - A patch that might contain private text is withheld, even when that is a false alarm
 - Importing bugs from GitHub, finding similar fights and a spoken announcer were planned but are not built
 
-## Credits
+## License and credits
+
+The original code and artwork are under the [MIT license](LICENSE). Third-party items keep their own licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md):
 
 - Music: [Christmas Snowball Fight Loop](https://pixabay.com/music/christmas-christmas-snowball-fight-loop-125954/) from Pixabay, under the Pixabay Content License
-- Font: [Jersey 15](https://fonts.google.com/specimen/Jersey+15), SIL Open Font License
+- Font: [Jersey 15](https://fonts.google.com/specimen/Jersey+15), under the SIL Open Font License
 
 Claude Code and Codex are products of Anthropic and OpenAI. This project is not affiliated with or endorsed by either company.
