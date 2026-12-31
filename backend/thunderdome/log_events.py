@@ -132,7 +132,8 @@ def claude_step(block, result, corner, cwd, time):
         path = path_value(args.get("file_path") if tool == "Read" else args.get("path"), cwd)
         yield step("file_read", {"action": action, "path": path}, corner, time)
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        path = path_value(args.get("file_path") or args.get("notebook_path"), cwd)
+        # Newer versions of the tool call the edited file "path".
+        path = path_value(args.get("file_path") or args.get("notebook_path") or args.get("path"), cwd)
         yield step("file_edit", {"paths": [path] if path else []}, corner, time)
     elif tool == "Bash" and isinstance(args.get("command"), str):
         _, output, details = result or (None, {}, {})

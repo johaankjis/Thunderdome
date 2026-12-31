@@ -25,7 +25,7 @@ def test_wording_matches_the_contract_samples(entry):
     ("file_edit", {"paths": [], "other_files": 1}, "Edited a file"),
     ("file_edit", {"paths": [], "other_files": 3}, "Edited 3 files"),
     ("file_edit", {"paths": ["a", "b"], "other_files": 2}, "Edited a, b and 2 other files"),
-    ("command", {"programs": ["ls"], "exit_code": None}, "Ran ls"),
+    ("command", {"programs": ["ls"], "exit_code": None}, "Command: ls"),
     ("command", {"programs": ["other"], "exit_code": 2}, "Ran a command (exit 2)"),
     ("command", {"programs": ["cd", "other", "pytest"], "exit_code": 0}, "Ran cd, pytest and another command (exit 0)"),
     ("timeout", {"time_ms": 600000, "exit_code": 124}, "Ran out of time after 10:00.0"),

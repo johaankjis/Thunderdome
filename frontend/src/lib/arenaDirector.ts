@@ -117,6 +117,31 @@ function isTerminal(event: FightEvent): boolean {
   return event.type === 'finished' || event.type === 'timeout' || event.type === 'crash';
 }
 
+/** Programs that only ever look things up. */
+const SEARCH_PROGRAMS: readonly string[] = ['rg', 'grep'];
+
+/**
+ * Some tools do all their work through shell commands, so a command is activity like any other.
+ * Only the names of its programs are known. They prove a search, but not a read or an edit
+ * ("cat" can also write a file), so everything else is shown as the command that it was.
+ */
+function moveForCommand(
+  programs: readonly string[],
+  exitCode: number | null,
+): { move: FighterMove; why: string; tag: string } {
+  const searched = exitCode === 0 || exitCode === 1; // 1 means that nothing was found.
+  if (searched && programs.length > 0 && programs.every((name) => SEARCH_PROGRAMS.includes(name))) {
+    return { move: 'guard', why: 'it searched the code', tag: 'SEARCH' };
+  }
+  const known = programs.filter((name) => name !== 'other');
+  const more = programs.length - 1;
+  return {
+    move: 'guard',
+    why: known.length > 0 ? `its log has the command ${known.join(', ')}` : 'its log has a command',
+    tag: known[0] ? `COMMAND: ${known[0].toUpperCase()}${more > 0 ? ` +${more}` : ''}` : 'COMMAND',
+  };
+}
+
 /** The move for one event of a corner, or null when the event says nothing about the ring. */
 function moveForEvent(event: FightEvent): { move: FighterMove; why: string; tag: string | null } | null {
   switch (event.type) {
@@ -149,7 +174,7 @@ function moveForEvent(event: FightEvent): { move: FighterMove; why: string; tag:
     case 'message':
       return { move: 'idle', why: 'it wrote a message', tag: null };
     case 'command':
-      return { move: 'idle', why: 'it ran a command', tag: null };
+      return moveForCommand(event.data.programs, event.data.exit_code);
     case 'finished':
       return { move: 'corner', why: 'it finished', tag: 'FINISHED' };
     case 'timeout':

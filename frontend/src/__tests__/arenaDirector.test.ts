@@ -89,7 +89,7 @@ describe('each real event becomes one move', () => {
     ['a test run that all passed is a cheer', () => tests('a', 4, 0), 'cheer'],
     ['a test run that ran nothing is neutral', () => tests('a', 0, 0), 'idle'],
     ['a message is neutral', () => message('a'), 'idle'],
-    ['any other command is neutral', () => command('a'), 'idle'],
+    ['a command is a raised guard', () => command('a'), 'guard'],
     ['finishing walks back to the corner', () => finished('a'), 'corner'],
     ['running out of time walks back to the corner', () => timeout('a'), 'corner'],
   ];
@@ -102,6 +102,21 @@ describe('each real event becomes one move', () => {
     // The other corner did nothing, so it only stands ready.
     expect(direction.fighters.b.move).toBe('idle');
     expect(direction.fighters.b.eventId).toBeNull();
+  });
+
+  it('shows what Codex really logged: commands, named only as far as the record proves', () => {
+    const shell = (programs: string[], exit_code: number | null = 0) => {
+      const { tag, move } = live(running(), [bell(), ev('b', { type: 'command', data: { programs, exit_code } })]).fighters.b;
+      return [move, tag];
+    };
+    expect(shell(['rg'])).toEqual(['guard', 'SEARCH']);
+    expect(shell(['rg'], 1)).toEqual(['guard', 'SEARCH']);
+    expect(shell(['cat'])).toEqual(['guard', 'COMMAND: CAT']); // "cat" can also write a file.
+    expect(shell(['python', 'other'])).toEqual(['guard', 'COMMAND: PYTHON +1']);
+    expect(shell(['other'])).toEqual(['guard', 'COMMAND']);
+    // A refused command has no exit code, so nothing says that the search happened.
+    expect(shell(['rg'], null)).toEqual(['guard', 'COMMAND: RG']);
+    expect(shell(['rg', 'cat'])).toEqual(['guard', 'COMMAND: RG +1']);
   });
 
   it('a failed test makes that fighter stumble, never the other one', () => {
@@ -312,6 +327,7 @@ describe('the tag at a fighter', () => {
     expect(tagOf(tests('a', 4, 0))).toBe('4 TESTS PASSED');
     expect(tagOf(read('a'))).toBe('READ');
     expect(tagOf(search('a'))).toBe('SEARCH');
+    expect(tagOf(command('a'))).toBe('COMMAND: GIT');
     expect(tagOf(finished('a'))).toBe('FINISHED');
     expect(tagOf(timeout('a'))).toBe('TIME UP');
   });
@@ -319,7 +335,6 @@ describe('the tag at a fighter', () => {
   it('gives no tag to a fighter without a recorded move', () => {
     expect(tagOf(edit('a'), 'b')).toBeNull();
     expect(tagOf(message('a'))).toBeNull();
-    expect(tagOf(command('a'))).toBeNull();
     const direction = live(running(), []);
     expect(direction.fighters.a.tag).toBeNull();
     expect(direction.fighters.b.tag).toBeNull();

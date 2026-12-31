@@ -56,7 +56,9 @@ def describe(kind, data):
     elif kind == "command":
         ending = "" if data["exit_code"] is None else f" (exit {data['exit_code']})"
         known = [name for name in data["programs"] if name != "other"]
-        line = f"Ran {listed(known + ['another command'] * (len(known) < len(data['programs'])) if known else ['a command'])}{ending}"
+        # Without an exit code the log does not say that it ran. A tool can also have refused it.
+        verb = "Command:" if data["exit_code"] is None else "Ran"
+        line = f"{verb} {listed(known + ['another command'] * (len(known) < len(data['programs'])) if known else ['a command'])}{ending}"
     elif kind == "test_run":
         line = f"Its own test run: {data['passed']} passed, {data['failed']} failed"
     elif kind == "finished":

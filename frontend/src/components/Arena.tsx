@@ -475,6 +475,15 @@ export function Arena({
           </div>
         </div>
 
+        {fight.corners.a.tool === 'codex' || fight.corners.b.tool === 'codex' ? (
+          <p className="ring-legend">
+            Each tool keeps its own kind of log. Claude Code names every search, read and edit, with
+            a time. Codex works mostly through shell commands, such as rg to search, cat to read and
+            python to edit, and records no times, so a replay spreads its steps evenly. Fewer lines
+            do not mean less work.
+          </p>
+        ) : null}
+
         <div className={`corners-grid corners-grid--show-${mobileCornerFilter}`}>
           {(['a', 'b'] as const).map((cornerKey) => {
             const corner = fight.corners[cornerKey];

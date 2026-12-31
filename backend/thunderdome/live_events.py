@@ -2,7 +2,7 @@ from itertools import count
 
 from .materials import benchmark
 from .live_results import unsafe_reason
-from .log_events import ToolLog, integer, json_object, merge_corners, object_value
+from .log_events import ToolLog, json_object, merge_corners, object_value
 from .publication import MAX_LOG, OVERLAP, has_credential
 from .runners import (
     SCANNED, private_session_ids, public_step, read_json, start_ms,
@@ -108,10 +108,11 @@ class LiveEvents:
             return []
         streams = []
         for key, parser in self.parsers.items():
-            duration = integer(timings[key].get("ms"))
             batch = list(parser.drain(
                 opening=self.opening_ms, start=self.starts.get(key),
-                duration=duration if duration is not None and duration >= 0 else None,
+                # The time limit, not the time taken, which is only known at the end. Waiting for it would hold
+                # back every step that has a time, and the tool would look idle until it stopped.
+                duration=self.limit_ms,
                 final=final, budget=None if final or complete else 128,
             ))
             self.steps[key].extend(batch)

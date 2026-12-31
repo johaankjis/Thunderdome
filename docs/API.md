@@ -223,7 +223,9 @@ Scores are calculated exactly, compared exactly, and rounded to one decimal plac
 | `decision` | `outcome`, `winner`, `reason` |
 | `no_contest` | `reason` |
 
-**Missing times.** `t_ms` counts from the opening bell. If neither tool started, there is no `fight_start` event. Some tools do not record when each step happened. Those events have `t_ms: null`, and only their order is known. A replay may space them evenly, but must say `Order recorded, exact times not recorded` for that corner. If only some steps lack a time, it says `Order recorded, some exact times not recorded`. Never invent a time.
+**Missing times.** `t_ms` counts from the opening bell. If neither tool started, there is no `fight_start` event. Some tools do not record when each step happened. Those events have `t_ms: null`, and only their order is known. A replay may space them evenly, but must say `Order recorded, exact times not recorded` for that corner. If only some steps lack a time, it says `Order recorded, some exact times not recorded`. Never invent a time. During a live fight a step with a time is sent as soon as its result is in the log. A time before the tool started, or later than the time limit after that, is not trusted and becomes `null`.
+
+**What each tool reports.** Claude Code names each search, read and edit, with a time. Codex works mostly through shell commands (`rg`, `cat`, `python`) and its log has no times, so most of its work is `command` events with `t_ms: null`. An edit made by a script inside a command stays a `command`: the program names do not prove an edit. The text of a command without an exit code starts with `Command:` instead of `Ran`, because the log does not say that it ran.
 
 ## Scoreboard
 
