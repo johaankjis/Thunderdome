@@ -130,10 +130,15 @@ export interface WorkerStatus {
   job: WorkerJob | null;
 }
 
+/** A bug the owner can start, with the kind of fight it gives on this server. */
+export interface OwnerBug extends BugRef {
+  kind: FightKind;
+}
+
 export interface OwnerOptions {
   live_mode: LiveMode;
   kind: 'experiment' | 'sample' | null;
-  bugs: BugRef[];
+  bugs: OwnerBug[];
   a: FighterInput | null;
   b: FighterInput | null;
   standin_scripts: StandinScript[];

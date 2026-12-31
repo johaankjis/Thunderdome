@@ -5,7 +5,8 @@
     {
       "id": "b_tabsplit",
       "title": "Splitting a bill loses money",
-      "type": "python"
+      "type": "python",
+      "kind": "sample"
     }
   ],
   "a": {

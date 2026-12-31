@@ -301,8 +301,6 @@ export function formatOwnerError(status: number, code: string, fallbackMessage: 
       return 'Another fight is already running on this server. Wait for it to finish or cancel it before starting a new one.';
     case 'wrong_mode':
       return 'These fight settings do not match the server mode. Check the fight kind, tools, bug, and time limit.';
-    case 'rules_not_approved':
-      return 'Official fights cannot start yet because the fight rules have not been approved.';
     case 'live_fights_disabled':
       return 'Live fights are turned off on this server.';
     case 'not_active':

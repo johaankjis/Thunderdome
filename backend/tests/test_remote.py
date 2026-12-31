@@ -11,11 +11,12 @@ from fastapi.testclient import TestClient
 from thunderdome import materials, packages
 from thunderdome.app import create_app
 from thunderdome.live import LiveController
-from thunderdome.materials import digest, materials_sha256
+from thunderdome.materials import benchmark, digest, materials_sha256
 from thunderdome.remote import MAX_CHUNK, RemoteController, WorkerTiming
 from thunderdome.upgrade import UpgradeError, copy, preserved
 from .conftest import EXAMPLES
 from .test_api import AUTH, OWNER
+from .test_benchmarks import BUG as PRIVATE_BUG, make_benchmark, recording as bug_recording
 from .test_live import create, replay, start, wait_for
 from .test_reviews import TEST_CHANGE
 
@@ -252,10 +253,45 @@ def test_only_real_worker_authorized_for_that_fight_gets_it(worker_env, monkeypa
         assert result["fight"]["corners"]["a"]["score"] is None
 
 
-def test_official_and_unsupported_standins_are_rejected(worker_env):
+def test_an_official_fight_on_a_private_bug_is_scored(worker_env, monkeypatch, contract, tmp_path):
+    monkeypatch.setenv("TD_LIVE_FIGHTS", "worker-real")
+    monkeypatch.setenv("TD_BENCHMARKS", str(tmp_path / "bugs"))
+    make_benchmark(tmp_path / "bugs")
+    digest = benchmark(PRIVATE_BUG).sha256
+    folder = bug_recording(tmp_path / "recording", PRIVATE_BUG, digest)
+    files = {path.name: path.read_bytes() for path in folder.iterdir()}
+    files["meta.json"] = json.dumps(json.loads(files["meta.json"]) | {"limit_s": 600}).encode()
+    # Both fixes are valid and the same size. B is slower.
+    files |= {"patch-b.diff": files["patch-a.diff"], "grade-b.json": files["grade-a.json"],
+              "time-b.json": json.dumps(json.loads(files["time-b.json"]) | {"ms": 300}).encode()}
+    with server() as client:
+        options = contract("OwnerOptions", client.get("/api/owner/options", headers=OWNER_AUTH).json())
+        assert {bug["id"]: bug["kind"] for bug in options["bugs"]} == {
+            "b_tabsplit": "experiment", PRIVATE_BUG: "official"}
+        fighters = {"a": options["a"], "b": options["b"], "limit_ms": 600_000, "kind": "official"}
+        demo = client.post("/api/fights", headers=OWNER_AUTH, json={**fighters, "bug_id": "b_tabsplit"}).json()
+        fail(client.post(f"/api/fights/{demo['id']}/start", headers=OWNER_AUTH), 409, "wrong_mode")
+        fight = client.post("/api/fights", headers=OWNER_AUTH, json={**fighters, "bug_id": PRIVATE_BUG}).json()
+        url = "/api/fights/" + fight["id"]
+        start(client, url, contract)
+        assert claim(client, accept=("real",)).json() == {"job": None}  # The worker must name the approved fight.
+        runner = worker(client, accept=("real",), real_fight_id=fight["id"])
+        assert runner.job["spec"]["mode"] == "real"
+        runner.send(files)
+        assert runner.finish(files).status_code == 200
+        result = replay(client, url, contract)["fight"]
+        assert (result["kind"], result["status"], result["scoring_version"]) == ("official", "finished", 1)
+        assert (result["decision"]["outcome"], result["decision"]["winner"]) == ("win", "a")
+        assert [result["corners"][key]["score"]["total"] for key in "ab"] == [100, 75]
+        assert result["corners"]["a"]["patch_status"] == "withheld"
+        board = contract("Scoreboard", client.get("/api/scoreboard?kind=official").json())
+        assert "Claude" in json.dumps(board)
+
+
+def test_unsupported_kinds_and_standins_are_rejected(worker_env):
     with server() as client:
         for args, code in (
-            ({"kind": "official", "limit": 60_000}, "rules_not_approved"),
+            ({"kind": "official", "limit": 60_000}, "wrong_mode"),
             ({"scripts": ("setup_failure", "good"), "limit": 60_000}, "wrong_mode"),
             ({"limit": 60_001}, "wrong_mode"),
         ):

@@ -1,6 +1,6 @@
 # API contract
 
-**Version 7.** Version 2 added live fights, cancelling and exports. Version 3 added manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. Version 4 publishes only listed fields of each event, adds `patch_status`, and adds holds on exports. Version 5 asks Johaan about every change that is not graded, ties each ruling to the exact patch, and adds the codes `ungraded_change` and `not_checked`. Version 6 adds the worker link and the `worker` field in `OwnerOptions`. Version 7 adds owner approval for Box exports. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
+**Version 7.** Version 2 added live fights, cancelling and exports. Version 3 added manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. Version 4 publishes only listed fields of each event, adds `patch_status`, and adds holds on exports. Version 5 asks Johaan about every change that is not graded, ties each ruling to the exact patch, and adds the codes `ungraded_change` and `not_checked`. Version 6 adds the worker link and the `worker` field in `OwnerOptions`. Version 7 adds owner approval for Box exports and lets official fights start: each bug in `OwnerOptions` has the `kind` of fight it gives. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
 
 `contracts/api.schema.json` is the exact shape of every response. The backend must test its real responses against it, and the frontend must match it. `contracts/examples/` holds sample responses.
 
@@ -96,7 +96,7 @@ One server runs at most one fight at a time. The database enforces it, not only 
 
 Local modes run on Johaan's machine. Worker modes let the referee queue a fight for Johaan's worker. They report `live_mode` as `standin` or `real` and require a separate `TD_WORKER_KEY` of at least 32 characters.
 
-**Starting.** In this order: `404 not_found`, `409 live_fights_disabled`, `409 not_pending`, `409 rules_not_approved` for `official`, `409 wrong_mode` when the kind, tools, bug or time limit do not fit the mode, `409 fight_in_progress`. A real fight must have `limit_ms` 600000 and the tools `claude` and `codex`. `standin` in `FightInput` picks the scripts and is only allowed for `sample`; the default is `good` against `wrong`. `review` is a working fix that needs a manual review.
+**Starting.** In this order: `404 not_found`, `409 live_fights_disabled`, `409 not_pending`, `409 wrong_mode` when the kind, tools, bug or time limit do not fit the mode, `409 fight_in_progress`. A real fight must have `limit_ms` 600000 and the tools `claude` and `codex`. It may be `official` only for a bug whose hidden tests are private, so never for `b_tabsplit`. `standin` in `FightInput` picks the scripts and is only allowed for `sample`; the default is `good` against `wrong`. `review` is a working fix that needs a manual review.
 
 **Stage.** `stage` says what an active fight is doing. It is `null` when nothing is running for it.
 

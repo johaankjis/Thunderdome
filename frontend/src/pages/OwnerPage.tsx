@@ -129,6 +129,8 @@ export function OwnerPage() {
 
   // Stand-in form state
   const [selectedBugId, setSelectedBugId] = useState('');
+  const selectedBug = options?.bugs.find((bug) => bug.id === selectedBugId) ?? null;
+  const officialBug = selectedBug?.kind === 'official';
   const [scriptA, setScriptA] = useState<StandinScript>('good');
   const [scriptB, setScriptB] = useState<StandinScript>('wrong');
   const [limitSeconds, setLimitSeconds] = useState('60');
@@ -589,8 +591,8 @@ export function OwnerPage() {
       setActionError('Real fighter settings are missing from the server options.');
       return;
     }
-    if (!selectedBugId) {
-      setActionError('Pick a bug before starting a setup test.');
+    if (!selectedBug) {
+      setActionError('Pick a bug before starting a real fight.');
       return;
     }
 
@@ -602,8 +604,8 @@ export function OwnerPage() {
 
     try {
       const created = await createFight(token, {
-        bug_id: selectedBugId,
-        kind: 'experiment',
+        bug_id: selectedBug.id,
+        kind: selectedBug.kind,
         limit_ms: REAL_LIMIT_MS,
         a: options.a,
         b: options.b,
@@ -627,7 +629,7 @@ export function OwnerPage() {
         }
         setActionError(message);
       } else {
-        setActionError('Could not start the setup test. Try again.');
+        setActionError('Could not start the real fight. Try again.');
       }
       setRealConfirmOpen(false);
       loadOfficeData(token);
@@ -734,7 +736,6 @@ export function OwnerPage() {
   };
 
   const isUnlocked = sampleMode || token !== null;
-  const selectedBug = options?.bugs.find((bug) => bug.id === selectedBugId) ?? null;
   const activeStage = activeFight ? fightStageInfo(activeFight.stage, activeFight.status) : null;
   const isActiveFightExpiredApproval =
     activeFight !== null && activeFight.status === 'pending' && activeFight.stage === null;
@@ -1181,14 +1182,17 @@ export function OwnerPage() {
                   </div>
                 ) : (
                   <div className="owner-mode-real">
-                    <KindBanner kind="experiment" />
+                    <KindBanner kind={officialBug ? 'official' : 'experiment'} />
 
                     <div className="owner-warning-box" role="note">
-                      <strong>Real mode: unscored setup test</strong>
+                      <strong>
+                        {officialBug ? 'Real mode: official fight' : 'Real mode: unscored setup test'}
+                      </strong>
                       <p>
-                        This runs real coding tools using Johaan's AI subscriptions. It is an
-                        unscored setup test, not an official fight, and does not count on the
-                        official scoreboard.
+                        This runs real coding tools using Johaan's AI subscriptions.{' '}
+                        {officialBug
+                          ? 'It is scored under scoring version 1 and counts on the official scoreboard.'
+                          : 'It is an unscored setup test, not an official fight, and does not count on the official scoreboard.'}
                       </p>
                     </div>
 
@@ -1215,14 +1219,16 @@ export function OwnerPage() {
                       </div>
                       <div className="metric-list__row">
                         <dt>Fight kind</dt>
-                        <dd>Unscored setup test (experiment)</dd>
+                        <dd>
+                          {officialBug ? 'Official fight (scored)' : 'Unscored setup test (experiment)'}
+                        </dd>
                       </div>
                     </dl>
 
                     <div className="owner-form">
                       <div className="form-field">
                         <label htmlFor="owner-real-bug-select" className="form-label">
-                          Bug for setup test
+                          {officialBug ? 'Bug for official fight' : 'Bug for setup test'}
                         </label>
                         <select
                           id="owner-real-bug-select"
@@ -1258,7 +1264,7 @@ export function OwnerPage() {
                               options.bugs.length === 0
                             }
                           >
-                            Start real setup test
+                            {officialBug ? 'Start official fight' : 'Start real setup test'}
                           </button>
                         </div>
                       ) : (
@@ -1268,10 +1274,11 @@ export function OwnerPage() {
                           aria-labelledby="real-confirm-heading"
                         >
                           <h3 id="real-confirm-heading" className="owner-confirm-box__title">
-                            Confirm real setup test
+                            {officialBug ? 'Confirm official fight' : 'Confirm real setup test'}
                           </h3>
                           <p className="owner-confirm-box__text">
-                            Confirm that you want to start an unscored setup test on{' '}
+                            Confirm that you want to start{' '}
+                            {officialBug ? 'a scored official fight' : 'an unscored setup test'} on{' '}
                             <strong>{selectedBug?.title ?? selectedBugId}</strong> with{' '}
                             <strong>{options.a?.tool_name ?? 'Corner A'}</strong> vs{' '}
                             <strong>{options.b?.tool_name ?? 'Corner B'}</strong> and a fixed 10
@@ -1288,8 +1295,10 @@ export function OwnerPage() {
                               disabled={startingFight}
                             >
                               {startingFight
-                                ? 'Starting setup test...'
-                                : 'Confirm and start setup test'}
+                                ? 'Starting...'
+                                : officialBug
+                                  ? 'Confirm and start official fight'
+                                  : 'Confirm and start setup test'}
                             </button>
                             <button
                               type="button"

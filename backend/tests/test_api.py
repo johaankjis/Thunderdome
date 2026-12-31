@@ -153,7 +153,7 @@ def test_live_switch_and_validation(api, monkeypatch, setting):
         fight = add_fight(client, api)
         url = "/api/fights/" + fight["id"]
         response = client.post(url + "/start", headers=AUTH)
-        error(api, response, 409, "live_fights_disabled" if mode == "off" else "rules_not_approved")
+        error(api, response, 409, "live_fights_disabled" if mode == "off" else "wrong_mode")
         assert api(client.get(url), "Fight") == fight
         for path, body in (
             ("/api/bugs", "{"),

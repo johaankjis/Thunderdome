@@ -192,7 +192,9 @@ class LiveController:
             limits = {"min": 1000, "max": 600000, "default": 60000}
         else:
             kind = "sample" if self.mode == "standin" else "experiment"
-            bugs = [{key: bug.bug[key] for key in ("id", "title", "type")} for bug in self.benchmarks.values()
+            bugs = [{key: bug.bug[key] for key in ("id", "title", "type")}
+                    | {"kind": "official" if kind == "experiment" and bug.bug["id"] != BUILTIN else kind}
+                    for bug in self.benchmarks.values()
                     if self.mode != "standin" or self.supports_other_standins() or bug.bug["id"] == BUILTIN]
             fighters = self.fighters()
             a, b = fighters["a"], fighters["b"]
@@ -239,13 +241,13 @@ class LiveController:
             raise Problem(409, "live_fights_disabled", "Live fights are disabled")
         if row["status"] != "pending":
             raise Problem(409, "not_pending", "This fight is no longer pending")
-        if row["kind"] == "official":
-            raise Problem(409, "rules_not_approved", "Official fights are not approved")
         real = self.mode == "real"
         fight = self.database.materialize(db, row)
         tools = (json.loads(row["requested_tools"]) if row["requested_tools"] else
                  {key: corner["tool"] for key, corner in fight["corners"].items()})
-        if (row["kind"] != ("experiment" if real else "sample")
+        # The hidden tests of the demonstration bug are public, so its fights are never scored.
+        kinds = ("sample",) if not real else ("experiment",) if row["bug_id"] == BUILTIN else ("experiment", "official")
+        if (row["kind"] not in kinds
                 or not 1000 <= row["limit_ms"] <= 600000 or (real and row["limit_ms"] != 600000)
                 or any(tools[key] != fighter["tool"]
                        for key, fighter in self.fighters().items())):
@@ -608,7 +610,8 @@ class LiveController:
             self.end(db, run.fight_id, code)
             return
         try:
-            recording = RecordedRun(live.directory).run(run.fight_id, live=live) if exit_code in (0, 3) else None
+            recorded = RecordedRun(live.directory, official=self.database.require_fight(db, run.fight_id)["kind"] == "official")
+            recording = recorded.run(run.fight_id, live=live) if exit_code in (0, 3) else None
         except (OSError, ValueError, RecursionError):
             recording = None
         row = self.database.require_fight(db, run.fight_id)

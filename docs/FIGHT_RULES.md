@@ -32,6 +32,8 @@ Default time limit: **10 minutes**.
 
 ## Scoring
 
+**Johaan approved scoring version 1 on December 31, 2026 (UTC).** Real fights can be official on a bug whose hidden tests are private. Each one still needs his approval before it starts.
+
 **Step 1: does the fix work?** A fix is valid when it applies cleanly, every hidden test passes, every test that passed before still passes, and there is no foul. If it changed files that are not graded, Johaan also has to allow it. See [Fouls](#fouls).
 
 - One valid fix: that fighter wins

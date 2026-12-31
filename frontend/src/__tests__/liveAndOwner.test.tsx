@@ -371,11 +371,14 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     expect(screen.getByRole('button', { name: 'Cancel fight' })).toBeInTheDocument();
   });
 
-  it('requires a second explicit confirmation step in real mode and sends experiment with 600000ms limit', async () => {
+  it.each([
+    ['experiment', 'Start real setup test', 'Confirm real setup test', 'Confirm and start setup test'],
+    ['official', 'Start official fight', 'Confirm official fight', 'Confirm and start official fight'],
+  ] as const)('requires a second explicit confirmation step in real mode and sends %s with 600000ms limit', async (kind, startName, headingName, confirmName) => {
     const realOptions: OwnerOptions = {
       live_mode: 'real',
       kind: 'experiment',
-      bugs: [{ id: 'b_tabsplit', title: 'Splitting a bill loses money', type: 'python' }],
+      bugs: [{ id: 'b_tabsplit', title: 'Splitting a bill loses money', type: 'python', kind }],
       a: { tool: 'claude', tool_name: 'Claude Code' },
       b: { tool: 'codex', tool_name: 'Codex' },
       standin_scripts: [],
@@ -385,7 +388,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     };
     const createdReal = makeActiveFight({
       id: 'f_real_exp_1',
-      kind: 'experiment',
+      kind,
       limit_ms: 600000,
     });
     let createCalls = 0;
@@ -429,14 +432,14 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     expect(screen.getByText(/fixed 10 minutes/i)).toBeInTheDocument();
 
     // First click opens confirmation only; zero POST requests sent.
-    await user.click(screen.getByRole('button', { name: 'Start real setup test' }));
+    await user.click(screen.getByRole('button', { name: startName }));
     expect(createCalls).toBe(0);
     expect(
-      screen.getByRole('heading', { name: 'Confirm real setup test' }),
+      screen.getByRole('heading', { name: headingName }),
     ).toBeInTheDocument();
 
-    // Second explicit confirmation starts the experiment fight without standin field.
-    const confirmBtn = screen.getByRole('button', { name: 'Confirm and start setup test' });
+    // Second explicit confirmation starts the fight without standin field.
+    const confirmBtn = screen.getByRole('button', { name: confirmName });
     await user.click(confirmBtn);
     await user.click(confirmBtn);
 
@@ -445,7 +448,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     });
     expect(createPayload).toEqual({
       bug_id: 'b_tabsplit',
-      kind: 'experiment',
+      kind,
       limit_ms: 600000,
       a: { tool: 'claude', tool_name: 'Claude Code' },
       b: { tool: 'codex', tool_name: 'Codex' },
@@ -631,11 +634,10 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     });
     expect(liftCalls).toBe(1);
 
-    // Check plain error words for fight_in_progress, wrong_mode, rules_not_approved, live_fights_disabled
+    // Check plain error words for fight_in_progress, wrong_mode, live_fights_disabled
     const errorCases: Array<[string, RegExp]> = [
       ['fight_in_progress', /another fight is already running/i],
       ['wrong_mode', /do not match the server mode/i],
-      ['rules_not_approved', /fight rules have not been approved/i],
       ['live_fights_disabled', /live fights are turned off/i],
     ];
 
@@ -1282,7 +1284,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     let currentOptions: OwnerOptions = {
       live_mode: 'real',
       kind: 'experiment',
-      bugs: [{ id: 'b_tabsplit', title: 'Splitting a bill loses money', type: 'python' }],
+      bugs: [{ id: 'b_tabsplit', title: 'Splitting a bill loses money', type: 'python', kind: 'experiment' }],
       a: { tool: 'claude', tool_name: 'Claude Code' },
       b: { tool: 'codex', tool_name: 'Codex' },
       standin_scripts: [],

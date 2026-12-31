@@ -1571,6 +1571,41 @@
         }
       }
     },
+    "OwnerBug": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "type",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^b_[A-Za-z0-9_-]{1,64}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "python",
+            "frontend",
+            "data",
+            "config",
+            "other"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "official",
+            "experiment",
+            "sample"
+          ]
+        }
+      }
+    },
     "OwnerOptions": {
       "type": "object",
       "additionalProperties": false,
@@ -1603,7 +1638,7 @@
         "bugs": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/BugRef"
+            "$ref": "#/$defs/OwnerBug"
           }
         },
         "a": {

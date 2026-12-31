@@ -547,7 +547,7 @@ def test_start_check_order_and_ineligible_sample_names(live_env, contract):
         unknown = client.post("/api/fights/f_unknown/start", headers=AUTH)
         assert unknown.json()["error"]["code"] == "not_found"
         official = create(client, kind="official")
-        assert client.post(official + "/start", headers=AUTH).json()["error"]["code"] == "rules_not_approved"
+        assert client.post(official + "/start", headers=AUTH).json()["error"]["code"] == "wrong_mode"
         real_tool = {"tool": "claude", "tool_name": "Claude Code"}
         reply = client.post("/api/fights", headers=AUTH, json={
             "bug_id": BUG_ID, "limit_ms": 60000, "kind": "sample", "a": real_tool, "b": real_tool,
