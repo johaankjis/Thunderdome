@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .storage import Database
 
+# Export approvals stay in the database where the owner reviewed the files.
 MERGED = ("fights", "corners", "events", "export_files", "export_holds", "fight_patches", "rulings")
 NAME = "thunderdome.sqlite3"
 

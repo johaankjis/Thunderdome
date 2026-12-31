@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Thunderdome API v6",
+  "title": "Thunderdome API v7",
   "$defs": {
     "Health": {
       "type": "object",
@@ -23,7 +23,7 @@
         },
         "contract_version": {
           "enum": [
-            6
+            7
           ]
         },
         "live_mode": {
@@ -1696,7 +1696,8 @@
         "last_error",
         "files_done",
         "files_total",
-        "finished_at"
+        "finished_at",
+        "approved"
       ],
       "properties": {
         "fight_id": {
@@ -1749,6 +1750,9 @@
               "type": "null"
             }
           ]
+        },
+        "approved": {
+          "type": "boolean"
         }
       }
     },
@@ -2410,6 +2414,70 @@
       "properties": {
         "accepted": {
           "const": true
+        }
+      }
+    },
+    "ExportApprovalInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest_sha256"
+      ],
+      "properties": {
+        "manifest_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "ExportFiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fight_id",
+        "manifest_sha256",
+        "approved",
+        "files"
+      ],
+      "properties": {
+        "fight_id": {
+          "type": "string"
+        },
+        "manifest_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "size",
+              "sha256",
+              "text"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     }

@@ -68,7 +68,7 @@ export type DecisionReasonCode =
 export interface Health {
   status: 'ok';
   live_fights_enabled: boolean;
-  contract_version: 6;
+  contract_version: 7;
   live_mode: LiveMode;
   active_fight_id: string | null;
 }
@@ -151,12 +151,20 @@ export type ExportStatus = 'queued' | 'uploading' | 'done' | 'failed';
 export interface Export {
   fight_id: string;
   status: ExportStatus;
+  approved: boolean;
   attempts: number;
   next_attempt_at: string | null;
   last_error: string | null;
   files_done: number;
   files_total: number;
   finished_at: string | null;
+}
+
+export interface ExportFiles {
+  fight_id: string;
+  manifest_sha256: string;
+  approved: boolean;
+  files: { name: string; size: number; sha256: string; text: string }[];
 }
 
 export interface ExportList {

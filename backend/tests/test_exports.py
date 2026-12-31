@@ -1,5 +1,9 @@
 import json
+import os
+import subprocess
+import sys
 import socket
+import sqlite3
 from collections import Counter, deque
 from datetime import UTC, datetime
 from email.parser import BytesParser
@@ -32,6 +36,7 @@ class MockBox:
         self.errors = deque()
         self.drop = set()
         self.conflict_fields = ("sha1", "size")
+        self.rename_conflict_status = 409
         self.block = None
         self.errors_seen = []
 
@@ -55,11 +60,23 @@ class MockBox:
                 return 409, self.conflict({"type": "folder", "id": self.folders[name], "name": name}), {}
             self.folders[name] = str(len(self.folders) + 1)
             return 201, {"id": self.folders[name]}, {}
+        if request.command == "GET" and request.path.startswith("/gateway/2.0/folders/"):
+            folder_id, query = request.path.removeprefix("/gateway/2.0/folders/").split("/items?")
+            assert query == "fields=name,size,sha1"
+            if folder_id == "42":
+                entries = [{"name": name, "id": value} for name, value in self.folders.items()]
+            else:
+                entries = [
+                    {"name": name, "size": len(contents), "sha1": sha1(contents).hexdigest()}
+                    for name in FILES if (contents := self.files.get(f"{folder_id}-{name}")) is not None
+                ]
+            return 200, {"entries": entries, "total_count": len(entries), "limit": 100}, {}
         if request.path.startswith("/gateway/2.0/folders/"):
             assert request.command == "PUT"
             folder_id, name = request.path.rsplit("/", 1)[1], json.loads(body)["name"]
             if self.folders.get(name, folder_id) != folder_id:
-                return 409, self.conflict({"type": "folder", "id": self.folders[name], "name": name}), {}
+                return self.rename_conflict_status, self.conflict(
+                    {"type": "folder", "id": self.folders[name], "name": name}), {}
             # The final name appears only on a complete folder.
             assert all(f"{folder_id}-{file}" in self.files for file in FILES)
             self.folders = {key: value for key, value in self.folders.items() if value != folder_id} | {name: folder_id}
@@ -168,7 +185,7 @@ def database(tmp_path, monkeypatch):
     return database
 
 
-def fight(database, fight_id="f_one", *, approve=True, corner_b=None, kind="official", status="finished", report="Fix the split.\n", day=1):
+def fight(database, fight_id="f_one", *, approve=True, owner_approval=True, corner_b=None, kind="official", status="finished", report="Fix the split.\n", day=1):
     stamp = f"2026-12-{day:02d}T01:00:00Z"
     decision = {"outcome": "unscored", "winner": None, "reason": "Setup test."} if kind == "experiment" else {
         "outcome": "win", "winner": "a", "reason": "Only A submitted a valid fix.",
@@ -188,7 +205,14 @@ def fight(database, fight_id="f_one", *, approve=True, corner_b=None, kind="offi
         database.append_events(db, fight_id, [event("command", {"command": "pytest", "exit_code": 0}, "a", 2)])
         if approve and status == "finished" and kind != "sample":
             assert packages.approve(database, db, fight_id)
+    if approve and owner_approval and status == "finished" and kind != "sample":
+        approve_export(ExportWorker(database), fight_id)
     return fight_id
+
+
+def approve_export(exporter, fight_id):
+    review = exporter.review_files(fight_id)
+    assert exporter.approve(fight_id, review["manifest_sha256"])["approved"]
 
 
 def worker(database, clock, **kwargs):
@@ -375,8 +399,8 @@ def test_an_attempt_that_outlives_its_lease_still_counts(database, box, clock, m
     exporter = worker(database, clock)
     upload = exporter.box.upload
 
-    def slow_upload(folder_id, name, data):
-        upload(folder_id, name, data)
+    def slow_upload(folder_id, name, data, **kwargs):
+        upload(folder_id, name, data, **kwargs)
         clock.now += LEASE_SECONDS + 1
         if fails:
             raise export_box.ExportError("Box network request failed", retry=True)
@@ -395,8 +419,8 @@ def test_retry_leaves_a_running_upload_alone(database, box, clock, monkeypatch):
     exporter = worker(database, clock)
     upload = exporter.box.upload
 
-    def upload_then_retry(folder_id, name, data):
-        upload(folder_id, name, data)
+    def upload_then_retry(folder_id, name, data, **kwargs):
+        upload(folder_id, name, data, **kwargs)
         assert exporter.retry(fight_id)["status"] == "uploading"
 
     monkeypatch.setattr(exporter.box, "upload", upload_then_retry)
@@ -452,10 +476,9 @@ def test_a_leak_is_never_approved(database, box, clock, leak, place):
         contents = b"".join(row[0] for row in db.execute("SELECT contents FROM export_files"))
     assert leak.encode() not in contents
     assert not saved or place == "event" and "test_" not in leak
-    assert worker(database, clock).tick()
-    if not saved:
-        assert box.requests == []
-        assert (row(database)["status"], row(database)["last_error"]) == ("failed", "This fight has no approved files")
+    assert not worker(database, clock).tick()
+    assert box.requests == []
+    assert (row(database)["status"], row(database)["attempts"], row(database)["last_error"]) == ("queued", 0, None)
 
 
 def test_nothing_is_approved_or_exported_without_the_hidden_tests(database, box, clock, monkeypatch, tmp_path):
@@ -469,18 +492,20 @@ def test_nothing_is_approved_or_exported_without_the_hidden_tests(database, box,
     while exporter.tick():
         pass
     assert {item["fight_id"]: item["status"] for item in exporter.list_exports()["exports"]} == {
-        "f_before": "done", "f_after": "failed"}
+        "f_before": "done", "f_after": "queued"}
     assert list(box.folders) == ["fight-f_before"]
     assert exporter.retry(fight_id)["status"] == "queued"  # Asking again does not help here.
-    assert exporter.tick() and exporter.list_exports()["exports"][0]["status"] == "failed"
+    assert not exporter.tick() and exporter.list_exports()["exports"][0]["files_total"] == 0
     monkeypatch.undo()
 
 
-def test_retry_approves_an_older_fight_where_the_hidden_tests_are(database, box, clock):
+def test_retry_saves_files_for_an_older_fight_where_the_hidden_tests_are(database, box, clock):
     fight_id = fight(database, approve=False)
     exporter = worker(database, clock)
-    assert exporter.tick() and row(database)["status"] == "failed"
+    assert not exporter.tick() and row(database)["status"] == "queued"
     assert exporter.retry(fight_id)["files_total"] == 7
+    assert not exporter.tick()
+    approve_export(exporter, fight_id)
     assert exporter.tick() and row(database)["status"] == "done"
 
 
@@ -527,8 +552,8 @@ def test_a_hold_stops_pending_and_running_exports_until_the_owner_lifts_it(datab
     exporter = worker(database, clock)
     upload, sent = exporter.box.upload, []
 
-    def upload_then_hold(folder_id, name, data):
-        upload(folder_id, name, data)
+    def upload_then_hold(folder_id, name, data, **kwargs):
+        upload(folder_id, name, data, **kwargs)
         sent.append(name)
         if len(sent) == after:
             hold()
@@ -560,6 +585,28 @@ def test_redirect_refused(database, box, clock):
     assert (record["status"], record["last_error"]) == ("failed", "Box returned HTTP 307")
 
 
+def test_hold_prevents_file_conflict_lookup(database, box, clock, monkeypatch):
+    fight_id = fight(database)
+    unsafe = fight(database, "f_unsafe", status="no_contest")
+    box.folders["uploading-fight-" + fight_id] = "1"
+    box.files["1-bug.md"] = b"Fix the split.\n"
+    box.conflict_fields = ()
+    exporter = worker(database, clock)
+    original = exporter.box.request
+
+    def request_then_hold(address, method, path, *args, **kwargs):
+        status, data = original(address, method, path, *args, **kwargs)
+        if path == "/api/2.0/files/content" and status == 409:
+            with database.transaction(write=True) as db:
+                database.hold_exports(db, unsafe)
+        return status, data
+
+    monkeypatch.setattr(exporter.box, "request", request_then_hold)
+    assert exporter.tick()
+    assert box.requests == [("POST", "/gateway/2.0/folders"), ("file", "bug.md")]
+    assert (row(database)["status"], row(database)["attempts"]) == ("queued", 0)
+
+
 @pytest.mark.parametrize("address", [
     "https://sprite.internal/v1/gateway/box/c", "http://sprite.internal/v1/gateway/github/c",
     "http://sprite.internal/v1/gateway/box/", "http://sprite.internal:9000/v1/gateway/box/c",
@@ -579,7 +626,7 @@ def test_offline_discovery_restart_and_owner_routes(database, clock, contract):
     fight(database, "f_sample", kind="sample")
     fight(database, "f_cancelled", status="no_contest")
     fight(database, "f_pending", status="pending")
-    official = fight(database, "f_official")
+    official = fight(database, "f_official", owner_approval=False)
     experiment = fight(database, "f_experiment", kind="experiment", day=2)
     with database.transaction() as db:
         first_package = packages.approved(db, experiment)
@@ -603,6 +650,27 @@ def test_offline_discovery_restart_and_owner_routes(database, clock, contract):
         records = contract("ExportList", listing.json())
         assert not records["connected"]
         assert [record["fight_id"] for record in records["exports"]] == [experiment, official]
+        assert records["exports"][0]["approved"] and not records["exports"][1]["approved"]
+        response = client.get(f"{url}/{official}/files")
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        review = contract("ExportFiles", response.json())
+        assert review["fight_id"] == official and not review["approved"]
+        with database.transaction() as db:
+            files = packages.approved(db, official)
+        assert review["files"] == [{"name": name, "size": len(data), "sha256": sha256(data).hexdigest(),
+                                    "text": data.decode()} for name, data in files.items()]
+        assert review["manifest_sha256"] == sha256(files["manifest.json"]).hexdigest()
+        approve = f"{url}/{official}/approve"
+        response = client.post(approve, json={"manifest_sha256": "0" * 64})
+        assert response.status_code == 409
+        assert contract("Error", response.json())["error"]["code"] == "export_manifest_changed"
+        for _ in range(2):
+            response = client.post(approve, json={"manifest_sha256": review["manifest_sha256"]})
+            assert response.status_code == 200
+            assert contract("Export", response.json())["approved"]
+        assert client.get(f"{url}/{official}/files").json()["approved"]
+        assert client.get(f"{url}/f_sample/files").status_code == 404
+        assert client.post(f"{url}/f_sample/approve", json={"manifest_sha256": "0" * 64}).status_code == 404
         response = client.post(f"{url}/{official}/retry")
         assert response.status_code == 202
         queued = contract("Export", response.json())
@@ -618,3 +686,90 @@ def test_offline_discovery_restart_and_owner_routes(database, clock, contract):
         response = client.post(f"{url}/{experiment}/retry")
         assert response.status_code == 409
         assert contract("Error", response.json())["error"]["code"] == "export_done"
+
+
+def test_waiting_export_does_not_block_an_approved_fight(database, box, clock):
+    waiting = fight(database, "f_waiting", owner_approval=False)
+    ready = fight(database, "f_ready", day=2)
+    exporter = worker(database, clock)
+    assert exporter.tick() and not exporter.tick()
+    assert list(box.folders) == ["fight-" + ready]
+    queued = next(item for item in exporter.list_exports()["exports"] if item["fight_id"] == waiting)
+    assert (queued["status"], queued["approved"], queued["attempts"], queued["last_error"]) == (
+        "queued", False, 0, None)
+    approve_export(exporter, waiting)
+    assert exporter.tick()
+    assert set(box.folders) == {"fight-" + ready, "fight-" + waiting}
+
+
+@pytest.mark.parametrize("after_claim", [False, True])
+def test_manifest_change_blocks_box_requests(database, box, clock, monkeypatch, after_claim):
+    fight(database)
+    exporter = worker(database, clock)
+    original = exporter.box.create_folder
+
+    def change_manifest():
+        with database.transaction(write=True) as db:
+            db.execute("DROP TRIGGER export_files_no_update")
+            db.execute("UPDATE export_files SET contents = x'00' WHERE name = 'manifest.json'")
+
+    def create_then_change(name):
+        result = original(name)
+        change_manifest()
+        return result
+
+    if after_claim:
+        monkeypatch.setattr(exporter.box, "create_folder", create_then_change)
+    else:
+        change_manifest()
+    assert exporter.tick() is after_claim
+    assert box.requests == ([("POST", "/gateway/2.0/folders")] if after_claim else [])
+    assert (row(database)["status"], row(database)["attempts"], row(database)["last_error"]) == ("queued", 0, None)
+
+
+def test_approval_cannot_be_changed_replaced_or_deleted(database):
+    fight(database)
+    with database.transaction(write=True) as db:
+        for statement in (
+            "UPDATE export_approvals SET manifest_sha256 = 'other'",
+            "DELETE FROM export_approvals",
+            "INSERT OR REPLACE INTO export_approvals SELECT fight_id, 'other', approved_at FROM export_approvals",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="never changed"):
+                db.execute(statement)
+
+
+@pytest.mark.parametrize("failure", [None, "upload", "duplicate"])
+def test_box_check_uses_only_synthetic_files(database, box, tmp_path, failure):
+    unrelated = tmp_path / "unrelated.sqlite"
+    unrelated.write_bytes(b"unchanged")
+    if failure == "upload":
+        box.errors.append((403, {}, {}))
+    if failure == "duplicate":
+        box.rename_conflict_status = 500
+    done = subprocess.run(
+        [sys.executable, "-m", "thunderdome.box_check", "--gateway", os.environ["TD_BOX_GATEWAY"],
+         "--upload-gateway", os.environ["TD_BOX_UPLOAD_GATEWAY"], "--folder", "42"],
+        env={**os.environ, "TD_DB": str(unrelated), "TD_BOX_GATEWAY": "ignored"},
+        capture_output=True, text=True, timeout=15,
+    )
+    assert unrelated.read_bytes() == b"unchanged"
+    assert done.returncode == int(failure is not None), done.stderr
+    results = [json.loads(line) for line in done.stdout.splitlines()]
+    assert [item["step"] for item in results] == list(range(1, 8))
+    expected = {
+        None: [True] * 7,
+        "upload": [True, False, False, False, False, True, False],
+        "duplicate": [True, True, True, True, False, True, True],
+    }
+    assert [item["ok"] for item in results] == expected[failure]
+    name = results[1]["folder"]
+    assert name.startswith("fight-f_box-check-")
+    if failure != "upload":
+        assert len(box.folders) == 2 and len(box.files) == 14
+        assert results[4]["staging_folder_may_remain"] == "uploading-" + name
+        assert b"Synthetic Box check" in box.files[box.folders[name] + "-bug.md"]
+    if failure == "duplicate":
+        assert results[4]["error"] == "Box returned HTTP 500"
+    if failure is None:
+        assert "already has this fight's name" in results[4]["reason"]

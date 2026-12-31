@@ -9,6 +9,7 @@ from contextlib import closing
 import pytest
 
 from thunderdome import upgrade as module
+from thunderdome.exports import ExportWorker
 from thunderdome.runners import RecordedRun, import_recording
 from thunderdome.seed_samples import seed
 from thunderdome.storage import MIGRATIONS, Database, event
@@ -83,6 +84,19 @@ def test_an_upgrade_keeps_every_record_and_adds_new_fights(installed):
     assert (again["added"], contents(database.path)) == (0, after)
     with database.transaction(write=True) as db, pytest.raises(sqlite3.IntegrityError, match="append only"):
         db.execute("DELETE FROM events")
+
+
+def test_export_approval_stays_on_the_machine_where_it_was_given(installed):
+    tmp_path, database, _ = installed
+    release_folder = release(tmp_path, "two", "new")
+    for source, fight_id in ((database, "f_own"), (Database(release_folder / "records.sqlite3"), "f_new")):
+        worker = ExportWorker(source)
+        manifest = worker.review_files(fight_id)["manifest_sha256"]
+        assert worker.approve(fight_id, manifest)["approved"]
+    approvals = contents(database.path)["export_approvals"]
+    upgrade(release_folder, database.path.parent)
+    assert contents(database.path)["export_approvals"] == approvals
+    assert ExportWorker(database).review_files("f_new")["approved"] is False
 
 
 def test_an_imported_leak_holds_exports_and_an_upgrade_carries_the_hold_along(installed):

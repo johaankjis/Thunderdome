@@ -86,4 +86,4 @@ The release therefore holds `scripts/experiments/0b3/BUG.md`, `fixture/` and `hi
 
 `OwnerOptions` has a field `worker`, `null` when the server has no worker mode:
 
-`{"connected": bool, "last_seen_at": string|null, "job": null | {"job_id", "fight_id", "state": "queued"|"claimed"|"reported", "approved_at", "expires_at", "claimed_at": string|null}}`. `connected` means heard from in the last 30 seconds. `job` is the open job. The contract version is 6.
+`{"connected": bool, "last_seen_at": string|null, "job": null | {"job_id", "fight_id", "state": "queued"|"claimed"|"reported", "approved_at", "expires_at", "claimed_at": string|null}}`. `connected` means heard from in the last 30 seconds. `job` is the open job. The contract version is 7.

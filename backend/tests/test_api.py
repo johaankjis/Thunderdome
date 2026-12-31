@@ -130,9 +130,9 @@ def test_all_owner_routes_require_auth(api, monkeypatch, configured, header, sta
         monkeypatch.setenv("TD_OWNER_TOKEN", configured)
     with TestClient(create_app()) as client:
         for path in ("/api/bugs", "/api/fights", "/api/fights/missing/start", "/api/fights/missing/no-contest",
-                     "/api/fights/missing/cancel", "/api/unknown", "/api/owner/exports/f_missing/retry"):
+                     "/api/fights/missing/cancel", "/api/unknown", "/api/owner/exports/f_missing/retry", "/api/owner/exports/f_missing/approve"):
             error(api, client.post(path, headers=header, content="{"), status, code)
-        for path in ("/api/owner", "/api/owner/options", "/api/owner/exports", "/api/owner/unknown"):
+        for path in ("/api/owner", "/api/owner/options", "/api/owner/exports", "/api/owner/exports/f_missing/files", "/api/owner/unknown"):
             error(api, client.get(path, headers=header), status, code)
         error(api, client.delete("/api/unknown", headers=header), status, code)
 

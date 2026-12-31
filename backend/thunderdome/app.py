@@ -181,7 +181,7 @@ def create_app(*, live_directory=None, live_command=None, live_timing=None, work
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 6,
+        return {"status": "ok", "live_fights_enabled": live.mode != "off", "contract_version": 7,
                 "live_mode": live.mode, "active_fight_id": live.active_id()}
 
     if remote:

@@ -5,6 +5,7 @@ import type {
   EventList,
   CornerId,
   Export,
+  ExportFiles,
   ExportList,
   Fight,
   FightEvent,
@@ -334,6 +335,18 @@ export async function getOwnerExports(
     return samples.getSampleOwnerExports();
   }
   return requestJson<ExportList>('/api/owner/exports', { token, signal });
+}
+
+export function getExportFiles(token: string, fightId: string): Promise<ExportFiles> {
+  return requestJson<ExportFiles>(`/api/owner/exports/${encodeURIComponent(fightId)}/files`, { token });
+}
+
+export function approveExport(token: string, fightId: string, manifestSha256: string): Promise<Export> {
+  return requestJson<Export>(`/api/owner/exports/${encodeURIComponent(fightId)}/approve`, {
+    method: 'POST',
+    token,
+    body: { manifest_sha256: manifestSha256 },
+  });
 }
 
 /** The exact patch from the referee's private run folder. */

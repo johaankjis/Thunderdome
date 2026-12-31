@@ -135,7 +135,15 @@ $F sprites connectors find box -o personal -s td-ref --json          # connected
 $F sprites connectors find box -o personal -s td-fighter-a --json    # must be restricted. This wakes the fighter briefly
 ```
 
-Then register the service again with `--env TD_BOX_GATEWAY=<gateway address>`, and prove one export: the folder, its files as listed in `manifest.json` (seven, or fewer when a patch was withheld), and their SHA-1. Before connecting, check that the owner page shows no hold and that each waiting fight has approved files. `td-ref` approves the files of each fight that finishes there. It checks them against the names of the hidden tests in `hidden.json` and does not have their source. **So once Box is connected, a finished genuine fight is uploaded without a further question.** Sample fights never are. If Box needs its separate upload address, set `TD_BOX_UPLOAD_GATEWAY` too. Uploading through the connector has never been tried.
+On `td-ref`, set `BOX_GATEWAY` to the gateway address for the referee. From the deployed `backend/` directory, check it with a synthetic fight in a temporary database.
+
+```bash
+~/thunderdome/venv/bin/python -m thunderdome.box_check --gateway "$BOX_GATEWAY"
+```
+
+If Box uses a separate upload gateway, pass `--upload-gateway <upload-address>`. Pass `--folder <id>` to use a specific Box folder. The command prints one JSON line per check and exits with an error if any check fails. It prints the names of the synthetic folders so Johaan can remove them in Box. The duplicate check can leave an `uploading-` folder.
+
+Once the connection checks pass, register the service with `--env TD_BOX_GATEWAY=<gateway-address>` and set `TD_BOX_UPLOAD_GATEWAY` if needed. Open **Review files** for a waiting fight on the owner page. Read the files and choose **Approve export**. The server uploads the approved files when the connector is available and the queue is clear of holds.
 
 **Stop at once** if a bill shows anything unexpected, the limit cannot be set, the address is not private, or a step needs another resource.
 

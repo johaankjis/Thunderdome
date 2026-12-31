@@ -149,7 +149,7 @@ class BoxClient:
         if body.get("name") != name:
             raise ExportError("Box did not confirm the folder name", retry=True)
 
-    def upload(self, folder_id, name, data):
+    def upload(self, folder_id, name, data, *, before_lookup):
         boundary = uuid4().hex
         attributes = json_bytes({"name": name, "parent": {"id": folder_id}})
         body = (
@@ -172,7 +172,26 @@ class BoxClient:
         item = conflict_item(response, name, "file")
         if item:
             if not item.get("sha1"):
+                before_lookup()
                 _, item = self.request(self.gateway, "GET", f'/2.0/files/{item["id"]}?fields=sha1')
             if item.get("sha1") == sha1(data).hexdigest():
                 return
         raise ExportError(f"Box file conflict for {name}: could not verify matching content")
+
+    def list_items(self, folder_id):
+        if not BOX_ID.fullmatch(folder_id):
+            raise ValueError("Invalid Box folder ID")
+        items, offset = [], 0
+        while True:
+            path = f"/2.0/folders/{folder_id}/items?fields=name,size,sha1"
+            if offset:
+                path += f"&offset={offset}"
+            _, body = self.request(self.gateway, "GET", path)
+            entries, total, limit = body.get("entries"), body.get("total_count"), body.get("limit")
+            if (not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries)
+                    or type(total) is not int or total < 0 or type(limit) is not int or limit <= 0):
+                raise ExportError("Box returned an invalid folder listing")
+            items.extend(entries)
+            offset += limit
+            if offset >= total:
+                return items

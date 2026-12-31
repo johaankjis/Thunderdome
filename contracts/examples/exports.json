@@ -5,6 +5,7 @@
     {
       "fight_id": "f_example",
       "status": "queued",
+      "approved": false,
       "attempts": 0,
       "next_attempt_at": null,
       "last_error": null,

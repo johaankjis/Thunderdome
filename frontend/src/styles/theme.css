@@ -2266,6 +2266,12 @@ a:hover {
   font-size: 0.88rem;
 }
 
+.owner-export-review pre {
+  width: min(25rem, 65vw);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 760px) {
   .owner-form-row {
     grid-template-columns: 1fr;

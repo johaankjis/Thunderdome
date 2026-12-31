@@ -1,6 +1,6 @@
 # API contract
 
-**Version 6.** Version 2 added live fights, cancelling and exports. Version 3 added manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. Version 4 publishes only listed fields of each event, adds `patch_status`, and adds holds on exports. Version 5 asks Johaan about every change that is not graded, ties each ruling to the exact patch, and adds the codes `ungraded_change` and `not_checked`. Version 6 adds the worker link and the `worker` field in `OwnerOptions`. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
+**Version 7.** Version 2 added live fights, cancelling and exports. Version 3 added manual reviews, the `hardcoded_answer` foul and the `connection_lost` code. Version 4 publishes only listed fields of each event, adds `patch_status`, and adds holds on exports. Version 5 asks Johaan about every change that is not graded, ties each ruling to the exact patch, and adds the codes `ungraded_change` and `not_checked`. Version 6 adds the worker link and the `worker` field in `OwnerOptions`. Version 7 adds owner approval for Box exports. The manager owns this file and `contracts/`. If something here is wrong or missing, stop and report it. Do not work around it.
 
 `contracts/api.schema.json` is the exact shape of every response. The backend must test its real responses against it, and the frontend must match it. `contracts/examples/` holds sample responses.
 
@@ -53,6 +53,8 @@ Send `X-Thunderdome-Owner: <token>` or `Authorization: Bearer <token>`. If both 
 | `POST /api/fights/{id}/review` | `ReviewInput`: `corner`, `review` (its place in the list, from 0), `ruling` (`foul` or `allowed`), `patch_sha256` (the patch he looked at), and an optional public `note` | `200`, `Fight`. See [Manual review](#manual-review) |
 | `GET /api/owner/fights/{id}/review` | | `PrivateReview`: the exact changes to files that are not graded, the SHA-256 of each patch, and every ruling so far. Never cached |
 | `GET /api/owner/exports` | | `ExportList`, newest first |
+| `GET /api/owner/exports/{fight_id}/files` | | `ExportFiles`, with each saved file as text and its byte size and SHA-256. `404 not_found` if there are no saved files. Never cached |
+| `POST /api/owner/exports/{fight_id}/approve` | `ExportApprovalInput` with `manifest_sha256` | `200`, `Export`. `409 export_manifest_changed` if the hash differs. Approving the same hash twice is safe |
 | `POST /api/owner/exports/{fight_id}/retry` | none | `202`, `Export`, queued again now. `409 export_done` if it already finished |
 | `POST /api/owner/exports/{fight_id}/lift-hold` | none | `200`, `ExportList`. Johaan checked this fight, so exports may go on. `409 fight_active` while it still runs, `404 not_found` if it holds nothing up |
 | `GET /api/owner/fights/{id}/patch/{corner}` | | The original patch, byte for byte, as a download. `404 not_found` if this server does not have the run folder, `413 too_large` over 8 MB |
@@ -159,11 +161,13 @@ A tool that crashes or times out by its own fault still gets graded and can lose
 
 ## Exports
 
-Each finished genuine fight (`official` or `experiment`) is saved to Box as one folder, `fight-<id>`. While files are still going up, it is called `uploading-fight-<id>`. Sample fights and no contests are not exported.
+Each approved export of a finished genuine fight (`official` or `experiment`) is saved to Box as one folder, `fight-<id>`. While files are still going up, it is called `uploading-fight-<id>`. Sample fights and no contests are not exported.
 
-**Only approved files go out.** When a fight finishes, the server builds its files from the public record: `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl`, `decision.json` and `manifest.json`. It checks each one for logins, private text and the names of the hidden tests, and then saves exactly those bytes with their SHA-256. `manifest.json` lists the size and SHA-256 of the others, says which kind of fight it was, and says for each patch whether it was published. A patch that is not published is left out. The upload sends only the saved bytes, and refuses if one differs from its hash or from the manifest.
+When a fight finishes, the server builds its files from the public record: `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl`, `decision.json` and `manifest.json`. It checks each one for logins, private text and the names of the hidden tests, and then saves exactly those bytes with their SHA-256. `manifest.json` lists the size and SHA-256 of the others, says which kind of fight it was, and says for each patch whether it was published. A patch that is not published is left out. The upload sends only the saved bytes, and refuses if one differs from its hash or from the manifest.
 
-Approval needs the names of the hidden tests, to check that none of them slipped in. A release has them in the private `hidden.json`, never the source of the tests, so `td-ref` approves the files of the fights that finish there. The approval of a fight that was recorded on Johaan's machine travels with its record. Without the names nothing is approved, and a fight without approved files is never uploaded. Approving sends nothing: that also needs the connector's address and no hold. `files_total` is the number of approved files, and 0 means that there are none.
+File preparation needs the names of the hidden tests. A release has their names in the private `hidden.json`. Prepared files travel with imported fights. `files_total` counts saved files. On an older fight without files, Retry asks this server to prepare them.
+
+Johaan opens **Review files** in the owner queue, reads the saved files, then selects **Approve export**. Approval records the SHA-256 of `manifest.json`. `approved` is true when the saved manifest matches that approval. The worker checks approval before taking an attempt and again before every Box request. An unapproved export waits in the queue without taking an attempt. This also applies to exports queued before the upgrade. Approval survives upgrades of the same database and stays on the machine where it was given.
 
 **Holds.** `held_by` lists the fights with token-like output that Johaan has not checked yet. While it is not empty, no fight is exported, and an upload that is running stops before its next request. `lift-hold` clears one of them. Holds survive restarts and upgrades.
 

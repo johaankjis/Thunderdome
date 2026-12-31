@@ -453,6 +453,59 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
     expect(createPayload).not.toHaveProperty('standin');
   });
 
+  it('asks the owner to review the complete export before approving its manifest', async () => {
+    const item = { ...sampleExports.exports[0]!, files_total: 2 };
+    const manifest = 'a'.repeat(64);
+    const report = '<img src=x onerror=alert(1)>';
+    const files = [
+      { name: 'bug.md', size: report.length, sha256: 'b'.repeat(64), text: report },
+      { name: 'manifest.json', size: 2, sha256: manifest, text: '{}' },
+    ];
+    let loadCount = 0;
+    let approval: unknown;
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      switch (String(input)) {
+        case '/api/owner/options':
+          return jsonResponse({ ...sampleOwnerOptions, active_fight_id: null });
+        case '/api/owner/exports':
+          return jsonResponse({ connected: true, held_by: [], exports: [item] });
+        case `/api/owner/exports/${item.fight_id}/files`:
+          return jsonResponse({
+            fight_id: item.fight_id,
+            approved: false,
+            manifest_sha256: manifest,
+            files: ++loadCount === 1 ? files.slice(1) : files,
+          });
+        case `/api/owner/exports/${item.fight_id}/approve`:
+          expect(init?.method).toBe('POST');
+          approval = JSON.parse(String(init?.body));
+          return jsonResponse({ ...item, approved: true });
+        default:
+          return jsonResponse({ error: { code: 'not_found', message: 'Not found' } }, 404);
+      }
+    }));
+
+    const user = userEvent.setup();
+    render(<App initialPath="/owner" />);
+    await user.type(screen.getByLabelText('Owner token'), SECRET_TOKEN);
+    await user.click(screen.getByRole('button', { name: 'Unlock office' }));
+    expect(await screen.findByText('Waiting for your approval')).toBeInTheDocument();
+
+    const review = screen.getByRole('button', { name: 'Review files' });
+    await user.click(review);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load all the files');
+    expect(screen.queryByRole('button', { name: 'Approve export' })).not.toBeInTheDocument();
+    await user.click(review);
+    const approve = await screen.findByRole('button', { name: 'Approve export' });
+    expect(screen.getByText(report).tagName).toBe('PRE');
+    expect(screen.getByText('bug.md')).toBeInTheDocument();
+    expect(approval).toBeUndefined();
+    await user.click(approve);
+    await waitFor(() => expect(approval).toEqual({ manifest_sha256: manifest }));
+    expect(await screen.findByText('Queued')).toBeInTheDocument();
+  });
+
   it('shows active fight with link and confirmed cancel, plain error codes, and exports with Retry on failed items', async () => {
     const activeFight = makeActiveFight({
       id: 'f_active_99',
@@ -466,6 +519,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
         {
           fight_id: 'f_failed_export',
           status: 'failed',
+          approved: true,
           attempts: 3,
           next_attempt_at: null,
           last_error: 'Box returned 502',
@@ -476,6 +530,7 @@ describe("Promoter's Office (/owner) and Live Fight Controls", () => {
         {
           fight_id: 'f_done_export',
           status: 'done',
+          approved: true,
           attempts: 1,
           next_attempt_at: null,
           last_error: null,

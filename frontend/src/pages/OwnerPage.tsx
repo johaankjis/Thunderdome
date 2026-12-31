@@ -3,8 +3,10 @@ import { KindBanner } from '../components/KindBanner';
 import { LoadingState } from '../components/StatusViews';
 import {
   ApiError,
+  approveExport,
   cancelFight,
   createFight,
+  getExportFiles,
   getFight,
   getOwnerExports,
   getOwnerOptions,
@@ -25,10 +27,84 @@ import {
 } from '../lib/format';
 import { useOwnerToken } from '../lib/ownerAuth';
 import { Link, useRouter } from '../router';
-import type { ExportList, Fight, OwnerOptions, StandinScript } from '../types/api';
+import type { Export, ExportFiles, ExportList, Fight, OwnerOptions, StandinScript } from '../types/api';
 
 const REAL_LIMIT_MS = 600000;
 const OWNER_POLL_INTERVAL_MS = 5000;
+
+function ExportReview({ item, token, onApproved, onUnauthorized }: {
+  item: Export;
+  token: string | null;
+  onApproved: (item: Export) => void;
+  onUnauthorized: (message: string) => void;
+}) {
+  const [review, setReview] = useState<ExportFiles | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const complete = review?.files.length === item.files_total;
+
+  async function reviewOrApprove() {
+    if (!token || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (review && complete) {
+        onApproved(await approveExport(token, item.fight_id, review.manifest_sha256));
+      } else {
+        setReview(null);
+        const loaded = await getExportFiles(token, item.fight_id);
+        if (loaded?.fight_id !== item.fight_id || !Array.isArray(loaded.files) ||
+            loaded.files.length !== item.files_total ||
+            new Set(loaded.files.map((file) => file.name)).size !== item.files_total ||
+            !/^[0-9a-f]{64}$/.test(loaded.manifest_sha256) ||
+            !loaded.files.some((file) => file.name === 'manifest.json' && file.sha256 === loaded.manifest_sha256) ||
+            !loaded.files.every((file) => typeof file.name === 'string' && typeof file.text === 'string' &&
+              new TextEncoder().encode(file.text).length === file.size)) {
+          throw new Error('Incomplete export files');
+        }
+        setReview(loaded);
+      }
+    } catch (err: unknown) {
+      setReview(null);
+      if (err instanceof ApiError) {
+        const message = formatOwnerError(err.status, err.code, err.message);
+        if (err.status === 401) {
+          onUnauthorized(message);
+          return;
+        }
+        setError(message);
+      } else {
+        setError(review && complete ? 'Could not approve the export. Review the files again.' : 'Could not load all the files. Try again.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="owner-export-review">
+      {review && complete ? review.files.map((file) => (
+        <div key={file.name}>
+          <p><strong>{file.name}</strong> ({file.size} bytes)</p>
+          <pre>{file.text}</pre>
+        </div>
+      )) : null}
+      {error ? <p role="alert">{error}</p> : null}
+      {item.files_total === 0 ? <p>No files are saved yet.</p> : (
+        <button
+          type="button"
+          className="btn btn--small btn--secondary"
+          disabled={!token || busy || review?.approved === true}
+          onClick={reviewOrApprove}
+        >
+          {review?.approved ? 'Already approved' : review && complete
+            ? (busy ? 'Approving...' : 'Approve export')
+            : (busy ? 'Loading files...' : 'Review files')}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function OwnerPage() {
   const { navigate } = useRouter();
@@ -1254,7 +1330,7 @@ export function OwnerPage() {
                     ) : (
                       <p className="owner-card__note">
                         Box export connector is connected. Finished official fights and setup tests
-                        are uploaded automatically.
+                        upload after you approve their files.
                       </p>
                     )}
 
@@ -1294,6 +1370,10 @@ export function OwnerPage() {
                           <tbody>
                             {exportsData.exports.map((item) => {
                               const isRetrying = Boolean(retryingExports[item.fight_id]);
+                              const waitingForApproval = !item.approved &&
+                                (item.status === 'queued' || item.status === 'failed');
+                              const canRetry = item.status === 'failed' ||
+                                (item.status === 'queued' && item.files_total === 0);
                               return (
                                 <tr key={item.fight_id}>
                                   <th scope="row" className="mono">
@@ -1303,7 +1383,7 @@ export function OwnerPage() {
                                   </th>
                                   <td>
                                     <span className={`export-pill export-pill--${item.status}`}>
-                                      {exportStatusLabel(item.status)}
+                                      {waitingForApproval ? 'Waiting for your approval' : exportStatusLabel(item.status)}
                                     </span>
                                   </td>
                                   <td className="tabular mono">
@@ -1319,7 +1399,18 @@ export function OwnerPage() {
                                       : 'Not finished'}
                                   </td>
                                   <td>
-                                    {item.status === 'failed' ? (
+                                    {waitingForApproval ? (
+                                      <ExportReview
+                                        item={item}
+                                        token={sampleMode ? null : token}
+                                        onUnauthorized={handleUnauthorized}
+                                        onApproved={(updated) => setExportsData((prev) => prev && ({
+                                          ...prev,
+                                          exports: prev.exports.map((row) => row.fight_id === updated.fight_id ? updated : row),
+                                        }))}
+                                      />
+                                    ) : null}
+                                    {canRetry ? (
                                       <button
                                         type="button"
                                         className="btn btn--small btn--secondary"
@@ -1328,9 +1419,9 @@ export function OwnerPage() {
                                       >
                                         {isRetrying ? 'Retrying...' : 'Retry'}
                                       </button>
-                                    ) : (
+                                    ) : !waitingForApproval ? (
                                       <span className="export-action-none">None</span>
-                                    )}
+                                    ) : null}
                                   </td>
                                 </tr>
                               );
