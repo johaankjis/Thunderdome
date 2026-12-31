@@ -71,10 +71,7 @@ class ExportWorker:
     @staticmethod
     def _configured_box():
         gateway = os.environ.get("TD_BOX_GATEWAY")
-        upload = os.environ.get("TD_BOX_UPLOAD_GATEWAY")
-        if upload and not gateway:
-            raise ValueError("TD_BOX_UPLOAD_GATEWAY requires TD_BOX_GATEWAY")
-        return BoxClient(gateway, upload, os.environ.get("TD_BOX_FOLDER_ID", "0")) if gateway else None
+        return BoxClient(gateway, os.environ.get("TD_BOX_FOLDER_ID", "0")) if gateway else None
 
     def start(self):
         with self._lifecycle:

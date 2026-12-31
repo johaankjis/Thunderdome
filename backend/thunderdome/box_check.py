@@ -192,7 +192,6 @@ def main(argv=None):
                         help="when the synthetic fight took place, such as 2026-12-31T00:00:00Z")
     parser.add_argument("--manifest", help="SHA-256 of the manifest the owner approved")
     parser.add_argument("--gateway")
-    parser.add_argument("--upload-gateway")
     parser.add_argument("--folder", default="0")
     args = parser.parse_args(argv)
     if args.time.tzinfo is None or args.time.microsecond:
@@ -204,7 +203,7 @@ def main(argv=None):
         if not args.gateway:
             return show(Path(folder), timestamp)
         try:
-            box = CountingBox(args.gateway, args.upload_gateway, args.folder)
+            box = CountingBox(args.gateway, args.folder)
         except ValueError as error:
             parser.error(str(error))
         return check(Path(folder), box, timestamp, args.manifest)

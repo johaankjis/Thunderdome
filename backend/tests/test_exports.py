@@ -89,7 +89,7 @@ class MockBox:
             folder_id, index = file_id.split("-")
             contents = self.files[folder_id + "-" + FILES[int(index)]]
             return 200, {"sha1": sha1(contents).hexdigest()}, {}
-        assert request.path == "/upload/api/2.0/files/content"
+        assert request.path == "/gateway/upload/files/content"
         assert request.command == "POST"
         content_type = request.headers["Content-Type"]
         message = BytesParser(policy=default).parsebytes(
@@ -155,7 +155,6 @@ def box(monkeypatch):
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
         monkeypatch.setenv("TD_BOX_GATEWAY", base + "/gateway")
-        monkeypatch.setenv("TD_BOX_UPLOAD_GATEWAY", base + "/upload")
         monkeypatch.setenv("TD_BOX_FOLDER_ID", "42")
         try:
             yield box
@@ -179,7 +178,7 @@ def clock():
 
 @pytest.fixture
 def database(tmp_path, monkeypatch):
-    for key in ("TD_BOX_GATEWAY", "TD_BOX_UPLOAD_GATEWAY", "TD_BOX_FOLDER_ID"):
+    for key in ("TD_BOX_GATEWAY", "TD_BOX_FOLDER_ID"):
         monkeypatch.delenv(key, raising=False)
     database = Database(tmp_path / "queue.sqlite")
     database.initialize()
@@ -598,7 +597,7 @@ def test_hold_prevents_file_conflict_lookup(database, box, clock, monkeypatch):
 
     def request_then_hold(address, method, path, *args, **kwargs):
         status, data = original(address, method, path, *args, **kwargs)
-        if path == "/api/2.0/files/content" and status == 409:
+        if path == "/upload/files/content" and status == 409:
             with database.transaction(write=True) as db:
                 database.hold_exports(db, unsafe)
         return status, data
@@ -616,10 +615,8 @@ def test_hold_prevents_file_conflict_lookup(database, box, clock, monkeypatch):
     "http://box.example.com/v1/gateway/box/c", "http://127.0.0.1@box.example.com/",
     "http://127.0.0.1:65536", "http://127.0.0.1/?redirect=yes", "http://0.0.0.0",
 ])
-@pytest.mark.parametrize("variable", ["TD_BOX_GATEWAY", "TD_BOX_UPLOAD_GATEWAY"])
-def test_invalid_gateway_refused(database, monkeypatch, clock, address, variable):
-    monkeypatch.setenv("TD_BOX_GATEWAY", "http://sprite.internal/v1/gateway/box/connection-id")
-    monkeypatch.setenv(variable, address)
+def test_invalid_gateway_refused(database, monkeypatch, clock, address):
+    monkeypatch.setenv("TD_BOX_GATEWAY", address)
     with pytest.raises(ValueError, match="Invalid Box gateway address"):
         worker(database, clock)
 
@@ -755,7 +752,7 @@ def test_box_check_uses_only_synthetic_files(database, box, tmp_path, failure):
     assert not box.folders
     done = subprocess.run(
         [*command, "--manifest", manifest, "--gateway", os.environ["TD_BOX_GATEWAY"],
-         "--upload-gateway", os.environ["TD_BOX_UPLOAD_GATEWAY"], "--folder", "42"],
+         "--folder", "42"],
         env={**os.environ, "TD_DB": str(unrelated), "TD_BOX_GATEWAY": "ignored"},
         capture_output=True, text=True, timeout=15,
     )

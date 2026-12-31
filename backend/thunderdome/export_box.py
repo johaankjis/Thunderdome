@@ -80,10 +80,8 @@ def close_request(sock):
 
 
 class BoxClient:
-    def __init__(self, gateway, upload_gateway=None, parent_id="0"):
+    def __init__(self, gateway, parent_id="0"):
         self.gateway = gateway_address(gateway)
-        # The Sprites gateway's mapping for Box's separate upload host still needs verification.
-        self.upload_gateway = gateway_address(upload_gateway) if upload_gateway else self.gateway
         if not BOX_ID.fullmatch(parent_id):
             raise ValueError("Invalid Box parent folder ID")
         self.parent_id = parent_id
@@ -160,7 +158,7 @@ class BoxClient:
             'Content-Type: application/octet-stream\r\n\r\n'
         ).encode() + data + f"\r\n--{boundary}--\r\n".encode()
         status, response = self.request(
-            self.upload_gateway, "POST", "/api/2.0/files/content", body,
+            self.gateway, "POST", "/upload/files/content", body,  # Fly sends /upload/ to Box's upload host.
             f"multipart/form-data; boundary={boundary}", allow_conflict=True,
         )
         if status != 409:
