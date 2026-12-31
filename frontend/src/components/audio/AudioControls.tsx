@@ -16,7 +16,35 @@ function SleighBellIcon() {
   );
 }
 
-/** Music, sound effects and volume. Everything starts off, and nothing plays before a click. */
+/** A click that opens an arena in this tab. */
+function opensArena(event: MouseEvent): boolean {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    return false;
+  }
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  const to = link?.getAttribute('href') ?? '';
+  return to.startsWith('/fights/') || to === '/preview';
+}
+
+/** Shown only when an arena should have sound and the browser is holding it back. */
+export function EnableSound({ engine }: { engine?: AudioEngine }) {
+  const audio = engine ?? sharedAudio;
+  const { blocked } = useSyncExternalStore(audio.subscribe, audio.getSnapshot, audio.getSnapshot);
+  if (!blocked) {
+    return null;
+  }
+  return (
+    <button type="button" className="enable-sound" onClick={() => audio.begin()}>
+      <SleighBellIcon />
+      <span>
+        <strong>Enable Sound</strong>
+        <small>Christmas music and the ring bell</small>
+      </span>
+    </button>
+  );
+}
+
+/** Music, sound effects and volume. Sound starts on entering an arena, unless switched off here. */
 export function AudioControls({ engine }: { engine?: AudioEngine }) {
   const audio = engine ?? sharedAudio;
   const { prefs, music, supported } = useSyncExternalStore(audio.subscribe, audio.getSnapshot, audio.getSnapshot);
@@ -26,6 +54,17 @@ export function AudioControls({ engine }: { engine?: AudioEngine }) {
 
   // A visitor who chose sound on an earlier visit gets it back with their first click or key.
   useEffect(() => audio.arm(), [audio]);
+
+  // The click that opens an arena is also the click that lets its sound start.
+  useEffect(() => {
+    const onClick = (event: MouseEvent) => {
+      if (opensArena(event)) {
+        audio.begin();
+      }
+    };
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
+  }, [audio]);
 
   // Shown as steps, not as a percentage: percentages on this site are only ever real rates.
   const step = Math.round(prefs.volume * 10);

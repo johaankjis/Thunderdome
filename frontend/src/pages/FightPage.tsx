@@ -11,6 +11,7 @@ import {
   getFightReplay,
   subscribeFightStream,
 } from '../lib/api';
+import { audio } from '../lib/audio';
 import { formatOwnerError, isWaitingForReview } from '../lib/format';
 import { useOwnerToken } from '../lib/ownerAuth';
 import { Link } from '../router';
@@ -134,6 +135,9 @@ export function FightPage({ fightId }: { fightId: string }) {
     wasPreparingRef.current = null;
     setApprovalExpired(false);
   }, [fightId]);
+
+  // This page is an arena, however the visitor got here.
+  useEffect(() => audio.begin(), []);
 
   // Load fight and either replay or initial live events.
   useEffect(() => {
@@ -459,7 +463,9 @@ export function FightPage({ fightId }: { fightId: string }) {
   }
 
   if (isReplayMode && timeline) {
-    const visibleEvents = getVisibleEvents(timeline, currentMs);
+    // Until Play is pressed the bell has not rung, so that viewers see and hear it when it does.
+    const beforeBell = !isPlaying && currentMs === 0 && timeline.durationMs > 0;
+    const visibleEvents = beforeBell ? [] : getVisibleEvents(timeline, currentMs);
     const revealed = isDecisionRevealed(timeline, currentMs);
     const fightClockMs = getFightClockMs(timeline, currentMs);
     const cornerClockMs: Record<CornerId, number | null> = {

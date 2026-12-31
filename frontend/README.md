@@ -61,17 +61,17 @@ The ring, the characters and the knit patterns are pixel art that is drawn by co
 
 ### Sound
 
-Sound is off until a visitor switches it on in the header, and the site works the same without it.
+Music and sound effects start when a visitor enters an arena: by starting a fight, opening a replay or opening the demonstration at `/preview`. That click is what lets the browser play sound. On an arena page that was opened directly there was no click yet, so an "Enable Sound" button appears, and any other click or key press on the page works too. A visitor who switched music or effects off in the header stays without them on every visit. The site works the same without sound.
 
 - Sound effects are made in the browser with Web Audio in `src/lib/audio.ts`. They are original and add no files. The pre-fight jingle is the opening of "Jingle Bells" (James Pierpont, 1857, public domain). Each one follows a real event, with the same rules as the ring animation.
-- The music is downloaded only when music is switched on. One player loops the whole track until the visitor switches it off or leaves. Changing pages, fight stages and hidden tabs never stop or restart it, and switching it on again goes on from the same place.
+- The music is downloaded only when it starts. One player loops the whole track until the visitor switches it off or leaves. Changing pages, fight stages and hidden tabs never stop or restart it, and switching it on again goes on from the same place.
 - The track is not in Git. Download it from its Pixabay page (below), then install it. The script accepts only the approved file, and `scripts/dev/make-release.sh` refuses to build without it. Without the track everything else works, and the music control says that it could not be loaded.
 
   ```bash
   scripts/dev/install-music.sh ~/Downloads/freegroove-christmas-snowball-fight-loop-125954.mp3
   ```
 
-- The choices for music, sound effects and volume are kept in `localStorage` under `thunderdome.audio.v1`. That is the only thing the site stores in the browser.
+- The visitor's own choices for music, sound effects and volume are kept in `localStorage` under `thunderdome.audio.v2`. A switch that was never touched is saved as `null`. An "off" in the older `v1` format is ignored, because that format also wrote "off" for untouched switches. That is the only thing the site stores in the browser.
 
 ### Third-party assets and licences
 

@@ -151,6 +151,13 @@ describe('Thunderdome screens, honesty rules, and states', () => {
     expect(screen.queryByText('WINNER')).not.toBeInTheDocument();
     expect(screen.queryByText('90.0 / 100.0')).not.toBeInTheDocument();
 
+    // The bell rings when Play is pressed, not silently while the page waits for the viewer.
+    expect(document.querySelector('.ring-callout')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(document.querySelector('.ring-callout')).toHaveAttribute('data-label', 'FIGHT!');
+    await userEvent.click(screen.getByRole('button', { name: 'Restart' }));
+    expect(document.querySelector('.ring-callout')).toBeNull();
+
     // Speed buttons exist: 1x, 4x, 16x.
     await userEvent.click(screen.getByRole('button', { name: '16x' }));
     expect(screen.getByRole('button', { name: '16x' })).toHaveAttribute('aria-pressed', 'true');

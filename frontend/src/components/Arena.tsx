@@ -238,7 +238,7 @@ export function Arena({
         limitLabel={`${formatLimitMs(fight.limit_ms)} limit`}
         seed={fight.id}
         seekCount={seeks}
-        playing={mode === 'replay' && replayControls ? replayControls.isPlaying : true}
+        playing={mode === 'replay' && replayControls ? replayControls.isPlaying || replayControls.currentMs === 0 : true}
       />
       <p className="ring-legend">
         The sparring is for show and means nothing. A move with a tag is a recorded event: EDIT

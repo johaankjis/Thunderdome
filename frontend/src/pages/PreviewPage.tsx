@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Arena } from '../components/Arena';
 import { DecisionPanel } from '../components/DecisionPanel';
 import { ReviewPanel } from '../components/ReviewPanel';
+import { audio } from '../lib/audio';
 import type { ScheduledEvent } from '../lib/replayTiming';
 import { Link } from '../router';
 import type { Corner, CornerId, Decision, Fight, FightEvent, Grade } from '../types/api';
@@ -311,6 +312,8 @@ export function PreviewPage() {
 
   useEffect(() => clearTimers, [clearTimers]);
 
+  useEffect(() => audio.begin(), []);
+
   const showRing = useCallback(() => {
     const ring = document.querySelector('.preview-page .ring-stage');
     if (ring && typeof ring.scrollIntoView === 'function') {
@@ -389,8 +392,8 @@ export function PreviewPage() {
           Press a state to see how the ring shows it. <Link to="/owner">Back to the owner office</Link>
         </p>
         <p className="page-intro">
-          To test the sound, switch on Music or Sound effects in the header. Each state then plays
-          the same sound that a real event would, and still nothing real is started.
+          Each state plays the same sound that a real event would, and still nothing real is
+          started. Music, sound effects and volume are in the header.
         </p>
       </header>
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isSampleModeEnabled } from '../lib/api';
 import { Link, useRouter } from '../router';
-import { AudioControls } from './audio/AudioControls';
+import { AudioControls, EnableSound } from './audio/AudioControls';
 import { RingsideBellIcon, SpotlightBackdrop } from './RingsideArt';
 import { SnowControls, SnowLayer } from './snow/SnowLayer';
 
@@ -94,6 +94,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
           />
         </div>
       </header>
+
+      <EnableSound />
 
       <main id="main-content" className={`main-content container${turning ? ' main-content--turning' : ''}`}>
         {children}

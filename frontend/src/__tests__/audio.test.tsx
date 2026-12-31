@@ -1,15 +1,16 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AudioControls } from '../components/audio/AudioControls';
+import { AudioControls, EnableSound } from '../components/audio/AudioControls';
 import {
   AUDIO_PREFS_KEY,
   AudioEngine,
-  DEFAULT_AUDIO_PREFS,
+  DEFAULT_AUDIO_CHOICE,
+  OLD_AUDIO_PREFS_KEY,
   loopPoints,
   musicLevelForPhase,
   musicPosition,
-  parseAudioPrefs,
+  parseAudioChoice,
   soundForMove,
   soundForPhase,
 } from '../lib/audio';
@@ -25,18 +26,23 @@ afterEach(() => {
 });
 
 describe('saved sound preferences', () => {
-  it('are silent when nothing was saved or the saved text is broken', () => {
-    expect(DEFAULT_AUDIO_PREFS).toEqual({ music: false, sfx: false, volume: 0.6 });
-    expect(parseAudioPrefs(null)).toEqual(DEFAULT_AUDIO_PREFS);
-    expect(parseAudioPrefs('not json')).toEqual(DEFAULT_AUDIO_PREFS);
-    expect(parseAudioPrefs('"on"')).toEqual(DEFAULT_AUDIO_PREFS);
-    expect(parseAudioPrefs('{"music":"yes","sfx":1}')).toEqual(DEFAULT_AUDIO_PREFS);
+  it('count as not chosen when nothing was saved or the saved text is broken', () => {
+    expect(DEFAULT_AUDIO_CHOICE).toEqual({ music: null, sfx: null, volume: 0.8 });
+    expect(parseAudioChoice(null)).toEqual(DEFAULT_AUDIO_CHOICE);
+    expect(parseAudioChoice('not json')).toEqual(DEFAULT_AUDIO_CHOICE);
+    expect(parseAudioChoice('"on"')).toEqual(DEFAULT_AUDIO_CHOICE);
+    expect(parseAudioChoice('{"music":"yes","sfx":1}')).toEqual(DEFAULT_AUDIO_CHOICE);
+  });
+
+  it('keep a real "off", but not the "off" that the older format wrote for untouched switches', () => {
+    expect(parseAudioChoice('{"music":false,"sfx":true,"volume":0.5}')).toEqual({ music: false, sfx: true, volume: 0.5 });
+    expect(parseAudioChoice('{"music":false,"sfx":true,"volume":0.5}', true)).toEqual({ music: null, sfx: true, volume: 0.5 });
   });
 
   it('are read back and kept inside safe limits', () => {
-    expect(parseAudioPrefs('{"music":true,"sfx":true,"volume":0.3}')).toEqual({ music: true, sfx: true, volume: 0.3 });
-    expect(parseAudioPrefs('{"music":true,"volume":9}').volume).toBe(1);
-    expect(parseAudioPrefs('{"volume":-2}').volume).toBe(0);
+    expect(parseAudioChoice('{"music":true,"sfx":true,"volume":0.3}')).toEqual({ music: true, sfx: true, volume: 0.3 });
+    expect(parseAudioChoice('{"music":true,"volume":9}').volume).toBe(1);
+    expect(parseAudioChoice('{"volume":-2}').volume).toBe(0);
   });
 });
 
@@ -100,7 +106,7 @@ describe('the sound controls', () => {
     expect(screen.getByRole('group', { name: 'Sound' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Music: off' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByRole('button', { name: 'Sound effects: off' })).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getByRole('slider', { name: 'Volume 6 of 10' })).toHaveValue('6');
+    expect(screen.getByRole('slider', { name: 'Volume 8 of 10' })).toHaveValue('8');
     expect(window.localStorage.length).toBe(0);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -110,18 +116,18 @@ describe('the sound controls', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Sound effects: off' }));
     expect(screen.getByRole('button', { name: 'Sound effects: on' })).toHaveAttribute('aria-pressed', 'true');
-    expect(parseAudioPrefs(window.localStorage.getItem(AUDIO_PREFS_KEY))).toEqual({ music: false, sfx: true, volume: 0.6 });
+    expect(parseAudioChoice(window.localStorage.getItem(AUDIO_PREFS_KEY))).toEqual({ music: null, sfx: true, volume: 0.8 });
 
     fireEvent.change(screen.getByRole('slider'), { target: { value: '3' } });
     expect(screen.getByRole('slider', { name: 'Volume 3 of 10' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'Music: off' }));
     expect(screen.getByRole('button', { name: 'Music: on' })).toBeInTheDocument();
-    expect(parseAudioPrefs(window.localStorage.getItem(AUDIO_PREFS_KEY))).toEqual({ music: true, sfx: true, volume: 0.3 });
+    expect(parseAudioChoice(window.localStorage.getItem(AUDIO_PREFS_KEY))).toEqual({ music: true, sfx: true, volume: 0.3 });
 
     await userEvent.click(screen.getByRole('button', { name: 'Music: on' }));
     await userEvent.click(screen.getByRole('button', { name: 'Sound effects: on' }));
-    expect(parseAudioPrefs(window.localStorage.getItem(AUDIO_PREFS_KEY))).toEqual({ music: false, sfx: false, volume: 0.3 });
+    expect(parseAudioChoice(window.localStorage.getItem(AUDIO_PREFS_KEY))).toEqual({ music: false, sfx: false, volume: 0.3 });
   });
 
   it('show a saved choice again on the next visit', () => {
@@ -228,5 +234,118 @@ describe('the looping music', () => {
     const [ended] = sources[1]!.stop.mock.calls[0] as [number];
     expect(when).toBeGreaterThanOrEqual(ended);
     expect(fetchSpy.mock.calls[0]![0]).toBe('/audio/christmas-snowball-fight-loop.mp3');
+  });
+});
+
+describe('sound on entering an arena', () => {
+  /** A browser that holds sound back until a click, as real ones do. */
+  function strictBrowser(clicked: boolean) {
+    const contexts: { state: string; sources: number }[] = [];
+    const gesture = { hasBeenActive: clicked };
+    vi.stubGlobal('navigator', Object.create(window.navigator, { userActivation: { value: gesture } }));
+    const param = () => ({ value: 1, setTargetAtTime: vi.fn(), setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), cancelScheduledValues: vi.fn() });
+    class StrictContext {
+      state = 'suspended';
+      sources = 0;
+      currentTime = 0;
+      destination = {};
+      onstatechange: (() => void) | null = null;
+      constructor() {
+        contexts.push(this);
+      }
+      resume = () => {
+        if (!gesture.hasBeenActive) {
+          return new Promise<void>(() => undefined);
+        }
+        this.state = 'running';
+        this.onstatechange?.();
+        return Promise.resolve();
+      };
+      createGain = () => ({ gain: param(), connect: vi.fn(), disconnect: vi.fn() });
+      createBufferSource = () => {
+        this.sources += 1;
+        return { buffer: null, loop: false, loopStart: 0, loopEnd: 0, connect: vi.fn(), start: vi.fn(), stop: vi.fn() };
+      };
+      decodeAudioData = () =>
+        Promise.resolve({ numberOfChannels: 1, sampleRate: 10, getChannelData: () => new Float32Array(500).fill(0.2) });
+    }
+    vi.stubGlobal('AudioContext', StrictContext);
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: true, arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) })));
+    return { contexts, gesture };
+  }
+
+  const playing = (engine: AudioEngine) => vi.waitFor(() => expect(engine.getSnapshot().music).toBe('playing'));
+
+  it('starts music and effects from the click that opens a replay, with one player', async () => {
+    const { contexts } = strictBrowser(true);
+    const engine = new AudioEngine();
+    render(
+      <>
+        <AudioControls engine={engine} />
+        <EnableSound engine={engine} />
+        <a href="/replays">Replays</a>
+        <a href="/fights/f_1" onClick={(event) => event.preventDefault()}>
+          Watch replay
+        </a>
+      </>,
+    );
+    fireEvent.click(screen.getByText('Replays'));
+    expect(contexts).toHaveLength(0);
+    fireEvent.click(screen.getByText('Watch replay'));
+    await playing(engine);
+    engine.begin(); // The fight page asks again when it opens.
+    engine.begin();
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0]!.sources).toBe(1);
+    expect(await screen.findByRole('button', { name: 'Music: on' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sound effects: on' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Enable Sound/ })).not.toBeInTheDocument();
+    // Nothing was chosen, so nothing is saved.
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it('asks with a button when the browser holds sound back, and the button starts it', async () => {
+    const { contexts, gesture } = strictBrowser(false);
+    const engine = new AudioEngine();
+    render(<EnableSound engine={engine} />);
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    engine.begin();
+    const button = await screen.findByRole('button', { name: /Enable Sound/ });
+    expect(contexts).toHaveLength(0);
+    gesture.hasBeenActive = true;
+    fireEvent.click(button);
+    await playing(engine);
+    expect(contexts[0]!.sources).toBe(1);
+    await vi.waitFor(() => expect(screen.queryByRole('button')).not.toBeInTheDocument());
+  });
+
+  it('respects music that was switched off, and stays silent without asking when all is off', () => {
+    const { contexts } = strictBrowser(true);
+    window.localStorage.setItem(AUDIO_PREFS_KEY, '{"music":false,"sfx":false,"volume":0.8}');
+    const engine = new AudioEngine();
+    engine.begin();
+    expect(engine.getSnapshot()).toMatchObject({ prefs: { music: false, sfx: false }, music: 'off', blocked: false });
+    expect(contexts).toHaveLength(0);
+
+    window.localStorage.setItem(AUDIO_PREFS_KEY, '{"music":false,"sfx":null,"volume":0.8}');
+    const second = new AudioEngine();
+    second.begin();
+    expect(second.getSnapshot()).toMatchObject({ prefs: { music: false, sfx: true }, music: 'off' });
+    expect(contexts[0]!.sources).toBe(0);
+  });
+
+  it('does not take a moved volume slider for a choice to be silent', async () => {
+    strictBrowser(true);
+    const engine = new AudioEngine();
+    engine.change({ volume: 0.5 });
+    engine.begin();
+    await playing(engine);
+    expect(parseAudioChoice(window.localStorage.getItem(AUDIO_PREFS_KEY))).toEqual({ music: null, sfx: null, volume: 0.5 });
+
+    window.localStorage.clear();
+    window.localStorage.setItem(OLD_AUDIO_PREFS_KEY, '{"music":false,"sfx":false,"volume":0.4}');
+    const returning = new AudioEngine();
+    returning.begin();
+    expect(returning.getSnapshot().prefs).toEqual({ music: true, sfx: true, volume: 0.4 });
   });
 });

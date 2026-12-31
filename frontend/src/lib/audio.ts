@@ -1,8 +1,9 @@
-// Music and sound effects. Everything here is optional decoration: the site is silent until a
-// visitor switches sound on, and it works the same with no sound at all.
+// Music and sound effects. Everything here is optional decoration: the site works the same with
+// no sound at all. Sound starts when a visitor enters an arena, by starting a fight, opening a
+// replay or opening the demonstration, unless that visitor has switched it off before.
 //
 // Sound effects are made in the browser with Web Audio, so they are original and add no files.
-// The music is one local file that is only downloaded when music is switched on.
+// The music is one local file that is only downloaded when music starts.
 //
 // Sounds follow the same real events as the ring animation. A victory sound can only come from
 // the "winner" phase, which the arena director only reaches from the recorded decision.
@@ -18,27 +19,37 @@ export interface AudioPrefs {
   volume: number;
 }
 
-export const DEFAULT_AUDIO_PREFS: AudioPrefs = { music: false, sfx: false, volume: 0.6 };
-export const AUDIO_PREFS_KEY = 'thunderdome.audio.v1';
+/** What the visitor chose with the switches. Null means that they never touched that switch. */
+export interface AudioChoice {
+  music: boolean | null;
+  sfx: boolean | null;
+  volume: number;
+}
 
-/** Reads saved preferences. Anything missing or odd falls back to silence. */
-export function parseAudioPrefs(raw: string | null): AudioPrefs {
+export const DEFAULT_AUDIO_CHOICE: AudioChoice = { music: null, sfx: null, volume: 0.8 };
+export const AUDIO_PREFS_KEY = 'thunderdome.audio.v2';
+/** The older format saved "off" for a switch nobody had touched, so its "off" means nothing. */
+export const OLD_AUDIO_PREFS_KEY = 'thunderdome.audio.v1';
+
+/** Reads a saved choice. Anything missing or odd counts as not chosen. */
+export function parseAudioChoice(raw: string | null, old = false): AudioChoice {
   if (!raw) {
-    return { ...DEFAULT_AUDIO_PREFS };
+    return { ...DEFAULT_AUDIO_CHOICE };
   }
   try {
     const data: unknown = JSON.parse(raw);
     if (typeof data !== 'object' || data === null) {
-      return { ...DEFAULT_AUDIO_PREFS };
+      return { ...DEFAULT_AUDIO_CHOICE };
     }
     const saved = data as Record<string, unknown>;
     const volume =
       typeof saved.volume === 'number' && Number.isFinite(saved.volume)
         ? Math.min(1, Math.max(0, saved.volume))
-        : DEFAULT_AUDIO_PREFS.volume;
-    return { music: saved.music === true, sfx: saved.sfx === true, volume };
+        : DEFAULT_AUDIO_CHOICE.volume;
+    const choice = (value: unknown) => (value === true ? true : value === false && !old ? false : null);
+    return { music: choice(saved.music), sfx: choice(saved.sfx), volume };
   } catch {
-    return { ...DEFAULT_AUDIO_PREFS };
+    return { ...DEFAULT_AUDIO_CHOICE };
   }
 }
 
@@ -164,6 +175,8 @@ export interface AudioSnapshot {
   music: MusicState;
   /** False where the browser has no Web Audio, such as the test environment. */
   supported: boolean;
+  /** True when an arena should have sound and the browser is holding it back. */
+  blocked: boolean;
 }
 
 type ContextCtor = typeof AudioContext;
@@ -176,8 +189,20 @@ function contextCtor(): ContextCtor | null {
   return w.AudioContext ?? w.webkitAudioContext ?? null;
 }
 
+/** False only when the browser is sure that nobody has clicked or pressed a key here yet. */
+function hadGesture(): boolean {
+  const activation = (navigator as { userActivation?: { hasBeenActive: boolean } }).userActivation;
+  return activation?.hasBeenActive !== false;
+}
+
 export class AudioEngine {
-  private prefs: AudioPrefs = { ...DEFAULT_AUDIO_PREFS };
+  private choice: AudioChoice = { ...DEFAULT_AUDIO_CHOICE };
+  private prefs: AudioPrefs = { music: false, sfx: false, volume: DEFAULT_AUDIO_CHOICE.volume };
+  /** True once an arena was entered: from then on, a switch nobody touched counts as on. */
+  private begun = false;
+  private blocked = false;
+  private blockedTimer = 0;
+  private waking: Promise<void> | null = null;
   private loaded = false;
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -202,7 +227,7 @@ export class AudioEngine {
   private musicState: MusicState = 'off';
   private listeners = new Set<() => void>();
   private snapshot: AudioSnapshot | null = null;
-  private armed = false;
+  private disarm: (() => void) | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -215,17 +240,28 @@ export class AudioEngine {
     if (!this.loaded) {
       this.loaded = true;
       try {
-        this.prefs = parseAudioPrefs(window.localStorage.getItem(AUDIO_PREFS_KEY));
+        const saved = window.localStorage.getItem(AUDIO_PREFS_KEY);
+        this.choice =
+          saved !== null
+            ? parseAudioChoice(saved)
+            : parseAudioChoice(window.localStorage.getItem(OLD_AUDIO_PREFS_KEY), true);
       } catch {
-        this.prefs = { ...DEFAULT_AUDIO_PREFS };
+        this.choice = { ...DEFAULT_AUDIO_CHOICE };
       }
+      this.settle();
       this.musicState = this.prefs.music ? 'waiting' : 'off';
     }
     if (!this.snapshot) {
-      this.snapshot = { prefs: this.prefs, music: this.musicState, supported: contextCtor() !== null };
+      this.snapshot = { prefs: this.prefs, music: this.musicState, supported: contextCtor() !== null, blocked: this.blocked };
     }
     return this.snapshot;
   };
+
+  /** What is on right now: the visitor's own choice, and otherwise on inside an arena. */
+  private settle() {
+    const { music, sfx, volume } = this.choice;
+    this.prefs = { music: music ?? this.begun, sfx: sfx ?? this.begun, volume };
+  }
 
   private emit() {
     this.snapshot = null;
@@ -242,35 +278,102 @@ export class AudioEngine {
   }
 
   /**
-   * Saved preferences cannot start sound by themselves: browsers need a click or a key press
-   * first. This waits for the visitor's first one, and only when they had switched sound on.
+   * An arena was entered: a fight was started, or a replay or the demonstration was opened.
+   * Called inside the visitor's click where there is one. On a page that was opened directly
+   * the browser allows no sound yet, so the visitor is asked for a click instead.
    */
-  arm(): () => void {
-    const { prefs } = this.getSnapshot();
-    if (this.armed || (!prefs.music && !prefs.sfx) || contextCtor() === null) {
-      return () => undefined;
+  begin() {
+    this.getSnapshot();
+    if (!this.begun) {
+      this.begun = true;
+      this.settle();
+      if (this.prefs.music && !this.source) {
+        this.musicState = 'waiting';
+      }
+      this.emit();
     }
-    this.armed = true;
-    const start = () => {
-      disarm();
+    if ((!this.prefs.music && !this.prefs.sfx) || contextCtor() === null) {
+      return;
+    }
+    if (hadGesture()) {
       this.unlock();
-    };
-    const disarm = () => {
-      this.armed = false;
-      window.removeEventListener('pointerdown', start);
-      window.removeEventListener('keydown', start);
-    };
-    window.addEventListener('pointerdown', start);
-    window.addEventListener('keydown', start);
-    return disarm;
+    }
+    this.arm();
+    this.checkBlocked();
   }
+
+  /**
+   * Sound cannot start by itself: browsers need a click, a tap or a key press first. This
+   * tries again on each one until the sound really runs. It does nothing while sound is off.
+   */
+  arm() {
+    const { prefs } = this.getSnapshot();
+    if (this.disarm || (!prefs.music && !prefs.sfx) || contextCtor() === null || this.ctx?.state === 'running') {
+      return;
+    }
+    // A finger only counts when it is lifted, so the press alone is not enough on a phone.
+    const kinds = ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'];
+    const start = () => {
+      if (this.ctx?.state !== 'running' && hadGesture() && (this.prefs.music || this.prefs.sfx)) {
+        this.unlock();
+      }
+    };
+    for (const kind of kinds) {
+      window.addEventListener(kind, start, true);
+    }
+    this.disarm = () => {
+      this.disarm = null;
+      for (const kind of kinds) {
+        window.removeEventListener(kind, start, true);
+      }
+    };
+  }
+
+  /** Shows the "Enable Sound" button when an arena should have sound and still has none. */
+  private checkBlocked() {
+    window.clearTimeout(this.blockedTimer);
+    const held = () =>
+      this.begun && (this.prefs.music || this.prefs.sfx) && contextCtor() !== null && this.ctx?.state !== 'running';
+    const show = () => {
+      const blocked = held();
+      if (blocked !== this.blocked) {
+        this.blocked = blocked;
+        this.emit();
+      }
+    };
+    if (held() && hadGesture()) {
+      // The browser needs a moment to start its sound. Ask only if it does not.
+      this.blockedTimer = window.setTimeout(show, 700);
+    } else {
+      show();
+    }
+  }
+
+  /** The browser started, paused or resumed the sound. */
+  private onState = () => {
+    if (this.ctx?.state === 'running') {
+      this.disarm?.();
+      if (this.source) {
+        this.setMusicState('playing');
+      }
+      this.apply();
+    } else {
+      if (this.source) {
+        this.setMusicState('waiting');
+      }
+      this.arm();
+    }
+    this.checkBlocked();
+  };
 
   /** Called from the visitor's own click on a sound control. */
   change(next: Partial<AudioPrefs>) {
     this.getSnapshot();
-    this.prefs = { ...this.prefs, ...next };
+    this.choice = { ...this.choice, ...next };
+    this.settle();
     try {
-      window.localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(this.prefs));
+      window.localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(this.choice));
+      window.localStorage.removeItem(OLD_AUDIO_PREFS_KEY);
     } catch {
       // Private browsing may refuse storage. The choice still holds for this visit.
     }
@@ -279,6 +382,7 @@ export class AudioEngine {
       this.unlock();
     }
     this.apply();
+    this.checkBlocked();
   }
 
   private unlock() {
@@ -288,8 +392,14 @@ export class AudioEngine {
     }
     if (!this.ctx) {
       try {
+        // An iPhone with its ringer off mutes sound that does not say it is for listening.
+        const session = (navigator as { audioSession?: { type: string } }).audioSession;
+        if (session) {
+          session.type = 'playback';
+        }
         const ctx = new Ctor();
         this.ctx = ctx;
+        ctx.onstatechange = this.onState;
         this.master = ctx.createGain();
         this.musicGain = ctx.createGain();
         this.sfxGain = ctx.createGain();
@@ -304,7 +414,7 @@ export class AudioEngine {
       }
     }
     if (this.ctx.state !== 'running') {
-      void this.ctx.resume().then(() => this.apply());
+      this.waking = this.ctx.resume().then(this.onState, () => undefined);
     }
     this.apply();
   }
@@ -335,14 +445,17 @@ export class AudioEngine {
     this.applyMusicLevel();
   }
 
+  private musicTarget(): number {
+    const ducked = this.ctx && this.ctx.currentTime < this.duckUntil ? 0.7 : 1;
+    return this.prefs.music && this.source ? MUSIC_LEVEL * this.level * ducked : 0;
+  }
+
   private applyMusicLevel(timeConstant = 0.45) {
     const { ctx, musicGain } = this;
     if (!ctx || !musicGain) {
       return;
     }
-    const ducked = ctx.currentTime < this.duckUntil ? 0.7 : 1;
-    const target = this.prefs.music && this.source ? MUSIC_LEVEL * this.level * ducked : 0;
-    musicGain.gain.setTargetAtTime(target, ctx.currentTime, timeConstant);
+    musicGain.gain.setTargetAtTime(this.musicTarget(), ctx.currentTime, timeConstant);
   }
 
   private startMusic() {
@@ -368,7 +481,6 @@ export class AudioEngine {
             this.loading = null;
             if (this.prefs.music) {
               this.startMusic();
-              this.applyMusicLevel(0.8);
             }
           })
           .catch(() => {
@@ -391,14 +503,12 @@ export class AudioEngine {
     source.start(this.startedAt, this.position);
     this.source = source;
     this.fade = fade;
+    // The track opens gently by itself, so a slow fade on top would hide its first seconds.
+    fade.gain.setValueAtTime(0, this.startedAt);
+    fade.gain.linearRampToValueAtTime(1, this.startedAt + 0.05);
+    musicGain.gain.cancelScheduledValues(ctx.currentTime);
+    musicGain.gain.setValueAtTime(this.musicTarget(), ctx.currentTime);
     this.setMusicState(ctx.state === 'running' ? 'playing' : 'waiting');
-    if (ctx.state !== 'running') {
-      void ctx.resume().then(() => {
-        if (this.source) {
-          this.setMusicState('playing');
-        }
-      });
-    }
   }
 
   private stopMusic() {
@@ -439,6 +549,16 @@ export class AudioEngine {
   /** Plays one effect, if effects are on. Asking twice at once plays it once. */
   play(name: SoundName) {
     const { ctx, sfxGain } = this;
+    if (ctx && this.waking && ctx.state !== 'running' && this.prefs.sfx) {
+      // The click that asked for this sound is still waking the browser's sound up.
+      const asked = performance.now();
+      void this.waking.then(() => {
+        if (ctx.state === 'running' && performance.now() - asked < 500) {
+          this.play(name);
+        }
+      });
+      return;
+    }
     if (!ctx || !sfxGain || !this.prefs.sfx || ctx.state !== 'running' || document.hidden) {
       return;
     }

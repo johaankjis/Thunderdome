@@ -15,6 +15,7 @@ import {
   retryOwnerExport,
   startFight,
 } from '../lib/api';
+import { audio } from '../lib/audio';
 import {
   bugTypeLabel,
   exportStatusLabel,
@@ -547,6 +548,8 @@ export function OwnerPage() {
       return;
     }
 
+    // This click also lets the sound of the fight start. After the wait below it would be too late.
+    audio.begin();
     startInFlightRef.current = true;
     setStartingFight(true);
     setActionError(null);
@@ -596,6 +599,8 @@ export function OwnerPage() {
       return;
     }
 
+    // This click also lets the sound of the fight start. After the wait below it would be too late.
+    audio.begin();
     startInFlightRef.current = true;
     setStartingFight(true);
     setActionError(null);
