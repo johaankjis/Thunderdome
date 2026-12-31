@@ -4,21 +4,20 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Protocol
 
-from .grades import grade_fix, inventory, own_suite, report_counts
+from .grades import grade_fix, own_suite, report_counts
 from .log_events import (
     PROJECT, claude_events, codex_events, integer, json_lines, merge_corners, object_value,
 )
-from .live_results import BUG_ID, REASONS, no_contest_code, unsafe_reason
+from .live_results import REASONS, no_contest_code, unsafe_reason
 from .inspection import inspect
-from .materials import hidden_tests
+from .materials import BUILTIN, EXPERIMENT, contains_names, recording_benchmark
 from .patches import applies_to_fixture, line_counts, parse_patch
-from .publication import MAX_ARTIFACT, MAX_LOG, private_text, public_patch, safe_to_publish, scan
+from .publication import MAX_ARTIFACT, MAX_LOG, PROJECT_PATHS, private_text, public_patch, safe_to_publish, scan
 from .scoring import SCORING_VERSION, decide
 from .storage import (
-    ROOT, empty_corner, event, needs_review, no_contest_event, now, public_event, sample_corner, start_event,
+    empty_corner, event, needs_review, no_contest_event, now, sample_corner, start_event,
 )
 
-EXPERIMENT = ROOT / "scripts" / "experiments" / "0b3"
 CANDIDATE_FAILURES = {"patch does not apply", "the fix stops the tests from reporting"}
 TOOLS = {"a": ("claude", "Claude Code"), "b": ("codex", "Codex")}
 
@@ -102,23 +101,14 @@ def start_ms(timing):
     return value if value is not None and timestamp(value) is not None else None
 
 
-def fixture_bug():
-    return {"id": BUG_ID, "type": "python", "title": "Splitting a bill loses money",
-            "report": (EXPERIMENT / "BUG.md").read_text()}
-
-
-def private_test_names(hidden):
-    return set(hidden) | {f"{module}.py" for module, _ in hidden.values()}
-
-
 def private_session_ids(item):
     # Codex's thread.started uses thread_id. Both formats can also add IDs to later records.
     return {value for field in SESSION_FIELDS
             if isinstance(value := item.get(field), str) and len(value) >= 4}
 
 
-def public_step(step):
-    return event(step["type"], step["data"], step["corner"], step["t_ms"])
+def public_step(step, paths=PROJECT_PATHS):
+    return event(step["type"], step["data"], step["corner"], step["t_ms"], paths=paths)
 
 
 def folder_date(name):
@@ -171,10 +161,9 @@ class RecordedRun:
             outcome = "no contest"
         kind = "sample" if mode == "standin" else "official" if self.official else "experiment"
 
-        visible = inventory(EXPERIMENT / "fixture" / "tests")
-        hidden = hidden_tests()
+        bug = recording_benchmark(meta)
         logs = {}
-        private = private_test_names(hidden)
+        private = set(bug.private)
         if live is None:
             for key in () if unsafe else TOOLS:  # Nothing of an unsafe log is used, and it can be too large to read.
                 log = list(json_lines(read_text(self.directory / f"events-{key}.jsonl", max_bytes=MAX_LOG) or ""))
@@ -182,7 +171,8 @@ class RecordedRun:
                 for item in log:
                     private.update(private_session_ids(item))
         else:
-            if live.mode != mode or live.limit_ms != limit:
+            if (live.mode != mode or live.limit_ms != limit or live.bug.bug["id"] != bug.bug["id"]
+                    or live.bug.sha256 != bug.sha256):
                 raise ValueError("Recording metadata does not match the fight")
             private.update(live.private)
         timings = {key: object_value(result.get(key)) | object_value(read_json(self.directory / f"time-{key}.json"))
@@ -192,7 +182,7 @@ class RecordedRun:
         corners, streams, digests = {}, [], {}
         for key in TOOLS:
             corners[key], stream = self.read_corner(
-                key, kind, result, timings[key], opening_ms, [] if unsafe else logs.get(key), visible, hidden, private,
+                key, kind, result, timings[key], opening_ms, [] if unsafe else logs.get(key), bug, private,
                 live.steps[key] if live else None, graded=outcome == "graded", unsafe=unsafe, digests=digests,
             )
             streams.append(stream)
@@ -241,7 +231,7 @@ class RecordedRun:
             events.append(event("decision", {k: v for k, v in decision.items() if k != "reason_code"}))
         fight = {
             "id": fight_id, "kind": kind, "status": status,
-            "bug": fixture_bug(), "limit_ms": limit, "created_at": created,
+            "bug": bug.bug, "limit_ms": limit, "created_at": created,
             "started_at": start, "ended_at": None, "scoring_version": version, "corners": corners,
             "decision": decision, "no_contest_reason": reason,
             "no_contest_code": code if reason else None,
@@ -249,8 +239,9 @@ class RecordedRun:
         }
         return fight, events
 
-    def read_corner(self, key, kind, result, timing, opening_ms, log, visible, hidden, private, live_steps=None,
+    def read_corner(self, key, kind, result, timing, opening_ms, log, bug, private, live_steps=None,
                     *, graded, unsafe, digests):
+        visible, hidden = bug.visible, bug.hidden
         corner = sample_corner(key) if kind == "sample" else empty_corner(key, *TOOLS[key])
         metadata = object_value(result.get(key))
         start = start_ms(timing)
@@ -282,7 +273,7 @@ class RecordedRun:
             stream = live_steps
         commands = [{**entry["data"], "ran": entry.get("ran"), "attempt_shown": entry.get("attempt_shown")}
                     for entry in stream if entry["type"] == "command"]
-        stream = [public_step(entry) for entry in stream]
+        stream = [public_step(entry, bug.public_paths) for entry in stream]
         delay = start - opening_ms if start is not None and opening_ms is not None and start >= opening_ms else None
         stream += terminal_event(key, corner, delay)
         if unsafe:
@@ -303,7 +294,7 @@ class RecordedRun:
                 if too_large:
                     raise ValueError("The patch is too large")
                 changes = parse_patch(text)
-                applied = collected and applies_to_fixture(changes, EXPERIMENT / "fixture")
+                applied = collected and applies_to_fixture(changes, bug.fixture)
                 counted = collected
             except (ValueError, IndexError):
                 # Only the fighter chose what is in it, so an odd patch is a bad fix and not a no contest.
@@ -314,7 +305,7 @@ class RecordedRun:
             (_, hidden_count), usable = report_counts(report, visible, hidden)
             added, removed = line_counts(changes)
             fouls, reviews = inspect(
-                text, commands, baseline=EXPERIMENT / "fixture",
+                text, commands, baseline=bug.fixture,
                 hidden_failed=hidden_count["passed"] < hidden_count["total"] if usable else None,
                 own_suite=own_suite(report, visible))
             corner.update(
@@ -323,13 +314,20 @@ class RecordedRun:
                 lines_changed=added + removed if counted else None,
             )
             corner["patch"], corner["patch_status"] = public_patch(patch, private) if counted or not collected else (None, "withheld")
+            if not bug.publish_code:
+                corner["patch"], corner["patch_status"] = None, "withheld"
             # A missing or impossible report is our failure, not the fighter's. The grader says so when
             # a fix does not apply or when the fix itself keeps the tests from reporting.
             if not graded or collected and (usable or refusal in CANDIDATE_FAILURES or not applied and object_value(report)):
                 corner["grade"] = grade_fix(report=report, visible=visible, hidden=hidden, applied=applied,
                                             lines=added + removed if counted else None, fouls=fouls)
         elif commands:
-            fouls, reviews = inspect("", commands, baseline=EXPERIMENT / "fixture")
+            fouls, reviews = inspect("", commands, baseline=bug.fixture)
+        if bug.bug["id"] != BUILTIN:
+            unavailable = PROJECT_PATHS - bug.public_paths - {"."}
+            for finding in (*fouls, *reviews):
+                if not bug.publish_code or contains_names(finding["evidence"], bug.private | unavailable):
+                    finding["evidence"] = "See the private fight evidence."
         corner["fouls"] = fouls
         corner["reviews"] = [] if fouls else [{**review, "ruling": None, "note": None} for review in reviews]
         return corner, stream

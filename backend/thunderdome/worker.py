@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from . import materials
 from .live import process_start, process_stat, run_members, signal_process
-from .live_results import BUG_ID, unsafe_reason
+from .live_results import unsafe_reason
 from .publication import MAX_ARTIFACT, MAX_LOG, OVERLAP, has_credential
 from .runners import SCANNED
 
@@ -74,7 +74,8 @@ os.close(int(fd))
 if not ready or stopping:
     sys.exit(0)
 try:
-    env = {name: os.environ[name] for name in ("HOME", "PATH", "LANG", "TD_RUN_ID")}
+    env = {name: os.environ[name] for name in ("HOME", "PATH", "LANG", "TD_RUN_ID",
+                                               "TD_BENCHMARKS", "TD_MATERIALS_SHA256") if name in os.environ}
     child = subprocess.Popen(command, env=env, close_fds=True)
 except OSError:
     sys.exit(1)
@@ -250,10 +251,11 @@ class Referee:
 
 def controller_command(root, spec):
     script = str(root / EXPERIMENT / "run-fight.sh")
+    bug_args = [] if spec.get("bug_id", materials.BUILTIN) == materials.BUILTIN else ["--bug", spec["bug_id"]]
     if spec["mode"] == "real":
-        return [script, "--approved-by-johaan"]
+        return [script, "--approved-by-johaan", *bug_args]
     a, b = (SCRIPTS[spec["standin"][corner]][index] for index, corner in enumerate("ab"))
-    return [script, "--stand-in", a, b, str(spec["limit_ms"] // 1000)]
+    return [script, "--stand-in", a, b, str(spec["limit_ms"] // 1000), *bug_args]
 
 
 def seconds(value):
@@ -276,7 +278,7 @@ def valid_job(job, real, used):
         return False
     if (type(spec["version"]) is not int or spec["version"] != 1 or spec["job_id"] != job["job_id"]
             or not isinstance(spec["fight_id"], str) or not FIGHT_ID.fullmatch(spec["fight_id"])
-            or spec["bug_id"] != BUG_ID or type(spec["limit_ms"]) is not int
+            or type(spec["limit_ms"]) is not int
             or not 1000 <= spec["limit_ms"] <= 600000 or spec["limit_ms"] % 1000
             or (approved := seconds(job.get("approved_at"))) is None or (expires := seconds(job.get("expires_at"))) is None
             or expires <= approved or type(job.get("lease_seconds")) is not int
@@ -287,10 +289,11 @@ def valid_job(job, real, used):
         if spec["fight_id"] != real or real in used or standin is not None or spec["limit_ms"] != 600000:
             return False
     elif (spec["mode"] != "standin" or not isinstance(standin, dict) or set(standin) != {"a", "b"}
-          or any(not isinstance(name, str) or name not in SCRIPTS for name in standin.values())):
+          or any(not isinstance(name, str) or name not in (SCRIPTS if spec["bug_id"] == materials.BUILTIN else {"good", "wrong"})
+                 for name in standin.values())):
         return False
     try:
-        return spec["materials_sha256"] == materials.materials_sha256()
+        return spec["materials_sha256"] == materials.benchmark(spec["bug_id"], local=True).sha256
     except (OSError, ValueError, RuntimeError):
         return False
 
@@ -455,6 +458,10 @@ class Worker:
             env = {name: os.environ.get(name, default) for name, default in
                    (("HOME", str(Path.home())), ("PATH", os.defpath), ("LANG", "C.UTF-8"))}
             env["TD_RUN_ID"] = spec["fight_id"][2:]
+            if spec["bug_id"] != materials.BUILTIN:
+                env["TD_MATERIALS_SHA256"] = spec["materials_sha256"]
+                if "TD_BENCHMARKS" in os.environ:
+                    env["TD_BENCHMARKS"] = str(materials.benchmark_parent())
             self.child = subprocess.Popen(
                 [sys.executable, "-I", "-S", "-c", LAUNCHER, str(read_fd), str(self.exit_path),
                  *self.command(self.root, spec)],

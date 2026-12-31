@@ -13,8 +13,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .live_events import LiveEvents, LogProblem
-from .live_results import BUG_ID, REASONS, STANDINS, no_contest_code, unsafe_reason
-from .runners import EXPERIMENT, TOOLS, RecordedRun, TooLarge, fixture_bug, read_bytes, read_json, timestamp, unsafe_folder
+from .live_results import REASONS, STANDINS, no_contest_code, unsafe_reason
+from .materials import BUILTIN, EXPERIMENT, benchmark, bug_ids
+from .runners import TOOLS, RecordedRun, TooLarge, read_bytes, read_json, timestamp, unsafe_folder
 from .storage import ROOT, Problem, needs_review, no_contest_event, sample_corner
 
 LOG = logging.getLogger(__name__)
@@ -154,9 +155,19 @@ class LiveController:
 
     def initialize(self):
         self.database.initialize()
+        self.benchmarks = {}
         with self.database.transaction(write=True) as db:
             if self.mode != "off":
-                self.database.insert_bug(db, fixture_bug(), existing_ok=True)
+                for bug_id in bug_ids():
+                    try:
+                        bug = benchmark(bug_id)
+                        self.database.insert_bug(db, bug.bug, existing_ok=True)
+                        if self.database.bug(db, bug_id) != bug.bug:
+                            LOG.warning("Benchmark %s refused: stored bug text differs", bug_id)
+                        else:
+                            self.benchmarks[bug_id] = bug
+                    except (OSError, ValueError, RuntimeError):
+                        LOG.warning("Benchmark %s refused: missing or invalid materials", bug_id)
             # Version 1 had no controller process to recover.
             for row in db.execute(
                     "SELECT * FROM fights WHERE stage IS NULL AND status IN ('running', 'grading')").fetchall():
@@ -181,9 +192,8 @@ class LiveController:
             limits = {"min": 1000, "max": 600000, "default": 60000}
         else:
             kind = "sample" if self.mode == "standin" else "experiment"
-            with self.database.transaction() as db:
-                bug = self.database.bug(db, BUG_ID)
-            bugs = [{key: bug[key] for key in ("id", "title", "type")}]
+            bugs = [{key: bug.bug[key] for key in ("id", "title", "type")} for bug in self.benchmarks.values()
+                    if self.mode != "standin" or self.supports_other_standins() or bug.bug["id"] == BUILTIN]
             fighters = self.fighters()
             a, b = fighters["a"], fighters["b"]
             scripts = list(STANDINS) if kind == "sample" else []
@@ -235,15 +245,26 @@ class LiveController:
         fight = self.database.materialize(db, row)
         tools = (json.loads(row["requested_tools"]) if row["requested_tools"] else
                  {key: corner["tool"] for key, corner in fight["corners"].items()})
-        if (row["kind"] != ("experiment" if real else "sample") or row["bug_id"] != BUG_ID
+        if (row["kind"] != ("experiment" if real else "sample")
                 or not 1000 <= row["limit_ms"] <= 600000 or (real and row["limit_ms"] != 600000)
                 or any(tools[key] != fighter["tool"]
                        for key, fighter in self.fighters().items())):
             raise Problem(409, "wrong_mode", "This fight does not fit the live mode")
+        bug = self.benchmarks.get(row["bug_id"])
+        try:
+            if bug is None or benchmark(row["bug_id"]).sha256 != bug.sha256:
+                raise ValueError("Unregistered or changed materials")
+        except (OSError, ValueError, RuntimeError):
+            raise Problem(409, "wrong_mode", "The benchmark is unknown, incomplete or changed") from None
+        if not real and row["bug_id"] != BUILTIN and not self.supports_other_standins():
+            raise Problem(409, "wrong_mode", "The local stand-in controller only supports tabsplit")
         self.validate_options(row)
         if self.database.active(db) is not None or self.closing.is_set():
             raise Problem(409, "fight_in_progress", "A fight is already in progress")
         return row
+
+    def supports_other_standins(self):
+        return False
 
     def validate_options(self, row):
         pass
@@ -258,7 +279,7 @@ class LiveController:
         try:
             with self.database.transaction(write=True) as db:
                 row = self.validate_start(db, fight_id)
-                events = LiveEvents(self.directory / fight_id[2:], self.mode, row["limit_ms"])
+                events = LiveEvents(self.directory / fight_id[2:], self.mode, row["limit_ms"], self.benchmarks[row["bug_id"]])
                 try:
                     self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
                     if events.directory.exists() or events.directory.is_symlink():
@@ -301,11 +322,17 @@ class LiveController:
     def spawn(self, row):
         env = {key: os.environ[key] for key in ("HOME", "PATH", "LANG") if key in os.environ}
         env["TD_RUN_ID"] = row["id"][2:]
+        if row["bug_id"] != BUILTIN:
+            if "TD_BENCHMARKS" in os.environ:
+                env["TD_BENCHMARKS"] = str(self.benchmarks[row["bug_id"]].folder.parent)
+            env["TD_MATERIALS_SHA256"] = self.benchmarks[row["bug_id"]].sha256
         cwd = ROOT
         if self.command is not None:
             command = self.command
         elif self.mode == "real":
             command = [str(EXPERIMENT / "run-fight.sh"), "--approved-by-johaan"]
+            if row["bug_id"] != BUILTIN:
+                command += ["--bug", row["bug_id"]]
         else:
             cwd = ROOT / "backend"
             scripts = json.loads(row["standin"]) if row["standin"] else {"a": "good", "b": "wrong"}

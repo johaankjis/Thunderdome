@@ -13,14 +13,14 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .grades import inventory, report_counts
+from .grades import report_counts
 from .live import LOG, LiveController, LiveTiming, Run
 from .live_events import LiveEvents, LogProblem
 from .live_results import STANDINS
 from .log_events import integer, object_value
-from .materials import digest, hidden_tests, materials_sha256
+from .materials import BUILTIN, benchmark, digest, recording_benchmark
 from .publication import MAX_ARTIFACT, MAX_LOG, OVERLAP, has_credential
-from .runners import CANDIDATE_FAILURES, EXPERIMENT, read_json, timestamp
+from .runners import CANDIDATE_FAILURES, read_json, timestamp
 from .storage import Problem, start_event
 
 MAX_CHUNK = 256 * 1024
@@ -149,16 +149,31 @@ class RemoteController(LiveController):
             self.end(db, row["id"], "referee_restarted")
         return False
 
+    def approved_benchmark(self, spec):
+        bug = benchmark(spec["bug_id"])
+        if bug.sha256 != spec["materials_sha256"] or spec["bug_id"] not in self.benchmarks:
+            raise ValueError("Benchmark changed")
+        return bug
+
     def make_run(self, job, *, resuming=False):
         spec = json.loads(job["spec"])
+        try:
+            bug = self.approved_benchmark(spec)
+            events = LiveEvents(self.directory / job["fight_id"][2:], spec["mode"], spec["limit_ms"], bug)
+        except (OSError, ValueError, RuntimeError):
+            events = None
         return RemoteRun(
-            job["fight_id"], None,
-            LiveEvents(self.directory / job["fight_id"][2:], spec["mode"], spec["limit_ms"]),
+            job["fight_id"], None, events,
             float("inf"), job_id=job["job_id"], resuming=resuming,
         )
 
+    def supports_other_standins(self):
+        return True
+
     def validate_options(self, row):
         scripts = json.loads(row["standin"]) if row["standin"] else {}
+        if row["bug_id"] != BUILTIN and set(scripts.values()) - {"good", "wrong"}:
+            raise Problem(409, "wrong_mode", "This benchmark only supports good and wrong stand-ins")
         if row["limit_ms"] % 1000 or "setup_failure" in scripts.values():
             raise Problem(409, "wrong_mode", "This fight does not fit the worker mode")
 
@@ -185,7 +200,7 @@ class RemoteController(LiveController):
             spec = {
                 "version": 1, "job_id": job_id, "fight_id": fight_id, "mode": self.mode,
                 "limit_ms": row["limit_ms"], "standin": scripts if self.mode == "standin" else None,
-                "bug_id": row["bug_id"], "materials_sha256": materials_sha256(),
+                "bug_id": row["bug_id"], "materials_sha256": self.benchmarks[row["bug_id"]].sha256,
             }
             db.execute("UPDATE fights SET stage = 'preparing' WHERE id = ?", (fight_id,))
             db.execute(
@@ -307,6 +322,12 @@ class RemoteController(LiveController):
                 if spec["mode"] not in body.accept or (
                     spec["mode"] == "real" and body.real_fight_id != spec["fight_id"]
                 ):
+                    return {"job": None}
+                try:
+                    self.approved_benchmark(spec)
+                except (OSError, ValueError, RuntimeError):
+                    self.end(db, current["fight_id"], "setup_failed")
+                    self.database.close_job(db, current["job_id"])
                     return {"job": None}
                 db.execute(
                     "UPDATE jobs SET state = 'claimed', claim_sha256 = ?, claimed_at = ? WHERE job_id = ?",
@@ -544,6 +565,17 @@ class RemoteController(LiveController):
             return run.events.resume(stored)
 
     def tick(self, run):
+        if run.events is None:
+            with self.database.transaction(write=True) as db:
+                row = self.database.require_fight(db, run.fight_id)
+                code = row["stop_code"] or "setup_failed"
+                if run.report is not None:
+                    self.end(db, run.fight_id, self.finish_code(run, code))
+                    self.database.close_job(db, run.job_id)
+                    self.run = None
+                elif row["stop_code"] is None:
+                    self.request_stop(db, run.fight_id, code, self.clock())
+            return
         exit_code = self.poll_exit(run)
         with self.database.transaction() as db:
             row = self.database.require_fight(db, run.fight_id)
@@ -591,7 +623,10 @@ class RemoteController(LiveController):
                 return "setup_failed"
             if not EVENT_FILES.issubset(run.report["files"]):
                 return "grading_failed"
-            visible, hidden = inventory(EXPERIMENT / "fixture" / "tests"), hidden_tests()
+            bug = recording_benchmark(object_value(read_json(directory / "meta.json", max_bytes=65536)))
+            if bug.bug["id"] != run.events.bug.bug["id"] or bug.sha256 != run.events.bug.sha256:
+                return "setup_failed"
+            visible, hidden = bug.visible, bug.hidden
             for key, timing in run.events.timings(final=True).items():
                 duration = integer(timing.get("ms"))
                 if duration is None or duration < 0 or (

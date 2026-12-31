@@ -7,8 +7,9 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from .publication import line, private_text, public_data
+from .publication import PROJECT_PATHS, line, private_text, public_data
 from . import packages
+from .materials import BUILTIN, SAMPLE, benchmark, contains_names
 from .scoring import SCORING_VERSION, decide
 from .wording import describe
 
@@ -55,9 +56,9 @@ def sample_corner(key):
     return empty_corner(key, f"sample-{key}", f"Sample Tool {key.upper()}")
 
 
-def event(kind, data, corner=None, t_ms=None):
+def event(kind, data, corner=None, t_ms=None, *, paths=PROJECT_PATHS):
     """A public event. Only the allowed fields of the data survive, and the text is written from those alone."""
-    data = public_data(kind, data)
+    data = public_data(kind, data, paths)
     return {"type": kind, "data": data, "text": describe(kind, data), "corner": corner, "t_ms": t_ms}
 
 
@@ -65,9 +66,9 @@ def start_event(limit_ms):
     return event("fight_start", {"limit_ms": limit_ms}, t_ms=0)
 
 
-def public_event(entry):
+def public_event(entry, paths=PROJECT_PATHS):
     """The public form of a private step or of a saved event, however old it is."""
-    return {**entry, **event(entry["type"], entry["data"], entry["corner"], entry["t_ms"])}
+    return {**entry, **event(entry["type"], entry["data"], entry["corner"], entry["t_ms"], paths=paths)}
 
 
 def public_corner(corner):
@@ -262,10 +263,24 @@ class Database:
         return [self.materialize(db, row, summary=summary) for row in db.execute(query, args)]
 
     @staticmethod
+    def event_paths(db, fight_id, *, replay=False):
+        row = db.execute("SELECT bug_id FROM fights WHERE id = ?", (fight_id,)).fetchone()
+        if row is None or row["bug_id"] in {BUILTIN, SAMPLE}:
+            return PROJECT_PATHS
+        try:
+            return benchmark(row["bug_id"]).public_paths
+        except (OSError, ValueError):
+            # Older replays used the tabsplit allowlist even for owner-created bug IDs.
+            # New private benchmark paths were already removed when the events were saved.
+            return PROJECT_PATHS if replay else frozenset()
+
+    @staticmethod
     def append_events(db, fight_id, events):
         index = db.execute("SELECT MAX(id) FROM events WHERE fight_id = ?", (fight_id,)).fetchone()[0] or 0
+        paths = Database.event_paths(db, fight_id) if any(
+            entry["type"] in {"file_read", "file_edit"} for entry in events) else PROJECT_PATHS
         for i, entry in enumerate(events, start=index + 1):
-            if public_event(entry) != entry:
+            if public_event(entry, paths) != entry:
                 raise ValueError("Only public events can be saved")
             data = {**entry, "fight_id": fight_id, "id": i}
             db.execute("INSERT INTO events VALUES (?, ?, ?)", (fight_id, i, json.dumps(data)))
@@ -279,7 +294,10 @@ class Database:
             (fight_id, after, limit),
         )
         # Events saved by older versions can hold raw commands and messages. They are kept, but never sent.
-        return [public_event(json.loads(row["data"])) for row in rows]
+        entries = [json.loads(row["data"]) for row in rows]
+        paths = Database.event_paths(db, fight_id, replay=True) if any(
+            entry["type"] in {"file_read", "file_edit"} for entry in entries) else PROJECT_PATHS
+        return [public_event(entry, paths) for entry in entries]
 
     def transition(self, db, fight_id, target, *, at=None, reason=None, decision=None,
                    scoring_version=None, events=None, recorded=False, no_contest_code=None):
@@ -382,6 +400,13 @@ class Database:
         if index >= len(corner["reviews"]):
             raise Problem(404, "not_found", "No review with that number")
         require_public(note)
+        if note is not None:
+            try:
+                bug = benchmark(row["bug_id"])
+            except (OSError, ValueError, RuntimeError):
+                bug = None
+            if bug is not None and bug.bug["id"] != BUILTIN and contains_names(note, bug.private):
+                raise Problem(422, "private_text", "This note mentions a hidden test")
         review = corner["reviews"][index]
         if review not in open_reviews(corner):
             raise Problem(409, "already_ruled", "This review no longer needs a ruling")
@@ -417,6 +442,8 @@ class Database:
             if db.execute("SELECT 1 FROM fights WHERE id = ?", (fight_id,)).fetchone():
                 return False
             self.insert_bug(db, fight["bug"], existing_ok=True)
+            if self.bug(db, fight["bug"]["id"]) != fight["bug"]:
+                raise ValueError("Recording bug does not match the stored bug")
             self.insert_pending(db, fight)
             self.save_patches(db, fight_id, fight.get("patches", {}))
             status = fight["status"]

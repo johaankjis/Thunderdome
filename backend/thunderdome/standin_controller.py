@@ -17,7 +17,8 @@ from pathlib import Path
 
 from .grades import inventory
 from .live_results import STANDINS
-from .runners import EXPERIMENT, timestamp
+from .materials import BUILTIN, EXPERIMENT
+from .runners import timestamp
 
 SOURCE = Path("tabsplit/split.py")
 VISIBLE_TEST = Path("tests/test_split.py")
@@ -71,7 +72,7 @@ class Standin:
 
     def run(self):
         self.stage("preparing")
-        save(self.folder / "meta.json", {"mode": "standin", "limit_ms": self.limit})
+        save(self.folder / "meta.json", {"mode": "standin", "limit_ms": self.limit, "bug_id": BUILTIN})
         self.work.mkdir(mode=0o700)
         try:
             self.pause(STEP_DELAY)
@@ -211,7 +212,10 @@ def main():
     parser.add_argument("limit_ms", type=int, choices=range(1000, 600001), metavar="LIMIT_MS")
     parser.add_argument("a", choices=STANDINS)
     parser.add_argument("b", choices=STANDINS)
+    parser.add_argument("--bug", default=BUILTIN)
     args = parser.parse_args()
+    if args.bug != BUILTIN:
+        parser.error("The local stand-in controller only supports tabsplit")
     run_id = os.environ.get("TD_RUN_ID", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
         return 2

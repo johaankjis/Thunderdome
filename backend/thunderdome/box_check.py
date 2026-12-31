@@ -35,15 +35,16 @@ class CountingBox(BoxClient):
 
 
 def synthetic_database(path, fight_id, timestamp):
+    # The bug ID only says which hidden test names the files are checked against.
     database = Database(path)
     database.initialize()
     decision = {"outcome": "unscored", "winner": None, "reason_code": "experiment", "reason": "Synthetic Box check."}
     with database.transaction(write=True) as db:
-        db.execute("INSERT INTO bugs VALUES ('box-check', 'Synthetic Box check', 'python', ?)",
+        db.execute("INSERT INTO bugs VALUES ('b_tabsplit', 'Synthetic Box check', 'python', ?)",
                    ("Synthetic Box check. This made-up report checks file delivery.\n",))
         db.execute(
             """INSERT INTO fights (id, bug_id, kind, status, limit_ms, created_at, ended_at, decision)
-               VALUES (?, 'box-check', 'experiment', 'finished', 1000, ?, ?, ?)""",
+               VALUES (?, 'b_tabsplit', 'experiment', 'finished', 1000, ?, ?, ?)""",
             (fight_id, timestamp, timestamp, json.dumps(decision)),
         )
         db.executemany("INSERT INTO corners VALUES (?, ?, ?)", [

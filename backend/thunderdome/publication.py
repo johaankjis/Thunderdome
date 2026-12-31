@@ -132,8 +132,8 @@ def public_patch(raw, private=()):
     return text, "published"
 
 
-def public_path(path):
-    return path if isinstance(path, str) and path in PROJECT_PATHS else None
+def public_path(path, paths=PROJECT_PATHS):
+    return path if isinstance(path, str) and path in paths else None
 
 
 def programs(command):
@@ -167,8 +167,8 @@ def count(value):
     return {key: whole(value[key]) for key in ("passed", "total")}
 
 
-def edited(data):
-    known = [path for path in data["paths"] if public_path(path)]
+def edited(data, paths):
+    known = [path for path in data["paths"] if public_path(path, paths)]
     return {"paths": list(dict.fromkeys(known)),
             "other_files": whole(data.get("other_files", 0)) + len(data["paths"]) - len(known)}
 
@@ -189,8 +189,6 @@ def finding(data):
 FIELDS = {
     "fight_start": lambda data: {"limit_ms": whole(data["limit_ms"])},
     "message": lambda data: {},
-    "file_read": lambda data: {"action": "read" if data["action"] == "read" else "search", "path": public_path(data["path"])},
-    "file_edit": edited,
     "command": commands_of,
     "test_run": lambda data: {key: whole(data[key]) for key in ("passed", "failed")},
     "finished": ended,
@@ -206,8 +204,12 @@ FIELDS = {
 }
 
 
-def public_data(kind, data):
+def public_data(kind, data, paths=PROJECT_PATHS):
     """Only the allowed fields of one event. It gives the same result when it is applied again."""
+    if kind == "file_read":
+        return {"action": "read" if data["action"] == "read" else "search", "path": public_path(data["path"], paths)}
+    if kind == "file_edit":
+        return edited(data, paths)
     if kind not in FIELDS:
         raise ValueError(f"No public form for {kind}")
     return FIELDS[kind](data)

@@ -1,11 +1,11 @@
 from itertools import count
 
-from .materials import hidden_tests
+from .materials import benchmark
 from .live_results import unsafe_reason
 from .log_events import ToolLog, integer, json_object, merge_corners, object_value
 from .publication import MAX_LOG, OVERLAP, has_credential
 from .runners import (
-    EXPERIMENT, SCANNED, private_session_ids, private_test_names, public_step, read_json, start_ms,
+    SCANNED, private_session_ids, public_step, read_json, start_ms,
 )
 
 TICK_BYTES = 128 * 1024
@@ -54,7 +54,7 @@ class Tail:
 
 
 class LiveEvents:
-    def __init__(self, directory, mode, limit_ms):
+    def __init__(self, directory, mode, limit_ms, bug=None):
         self.directory = directory
         self.mode = mode
         self.limit_ms = limit_ms
@@ -64,7 +64,9 @@ class LiveEvents:
         self.parsers = {key: ToolLog(key) for key in self.tails}
         self.steps = {key: [] for key in self.tails}
         self.published = dict.fromkeys(self.tails, 0)
-        self.private = private_test_names(hidden_tests())
+        self.bug = bug if bug is not None else benchmark()
+        self.private = set(self.bug.private)
+        self.sessions = set()
         self.opening_ms = None
         self.starts = {}
 
@@ -75,8 +77,9 @@ class LiveEvents:
                 more, lines = tail.read(final=final)
                 for line in lines:
                     if item := json_object(line.decode("utf-8", errors="replace")):
-                        self.private.update(private_session_ids(item))
-                        if len(self.private) > 64:
+                        self.sessions.update(private_session_ids(item))
+                        self.private.update(self.sessions)
+                        if len(self.sessions) > 64:
                             raise LogProblem("other")
                         self.parsers[key].push(item)
                 if not more:
@@ -113,7 +116,7 @@ class LiveEvents:
             ))
             self.steps[key].extend(batch)
             if not final:
-                streams.append([public_step(step) for step in self.steps[key][self.published[key]:]])
+                streams.append([public_step(step, self.bug.public_paths) for step in self.steps[key][self.published[key]:]])
                 self.published[key] = len(self.steps[key])
         return list(merge_corners(streams))
 
@@ -122,14 +125,14 @@ class LiveEvents:
         for key, steps in self.steps.items():
             previous = [{field: value for field, value in event.items() if field not in ("id", "fight_id")}
                         for event in stored if event["corner"] == key]
-            if previous != [public_step(step) for step in steps[:len(previous)]]:
+            if previous != [public_step(step, self.bug.public_paths) for step in steps[:len(previous)]]:
                 return False
             self.published[key] = len(previous)
         return True
 
     def remainder(self):
         return list(merge_corners(
-            (public_step(step) for step in self.steps[key][self.published[key]:])
+            (public_step(step, self.bug.public_paths) for step in self.steps[key][self.published[key]:])
             for key in self.steps
         ))
 

@@ -5,6 +5,7 @@ import sys
 import socket
 import sqlite3
 from collections import Counter, deque
+from dataclasses import replace
 from datetime import UTC, datetime
 from email.parser import BytesParser
 from email.policy import default
@@ -191,11 +192,11 @@ def fight(database, fight_id="f_one", *, approve=True, owner_approval=True, corn
         "outcome": "win", "winner": "a", "reason": "Only A submitted a valid fix.",
     }
     with database.transaction(write=True) as db:
-        db.execute("INSERT INTO bugs VALUES (?, 'Split', 'python', ?)", ("b_" + fight_id, report))
+        db.execute("INSERT OR IGNORE INTO bugs VALUES ('b_tabsplit', 'Split', 'python', ?)", (report,))
         db.execute(
             """INSERT INTO fights (id, bug_id, kind, status, limit_ms, created_at, ended_at, scoring_version, decision)
                VALUES (?, ?, ?, ?, 600000, ?, ?, ?, ?)""",
-            (fight_id, "b_" + fight_id, kind, status, stamp, stamp,
+            (fight_id, "b_tabsplit", kind, status, stamp, stamp,
              None if kind == "experiment" else 1, json.dumps(decision)),
         )
         db.executemany("INSERT INTO corners VALUES (?, ?, ?)", [
@@ -481,10 +482,11 @@ def test_a_leak_is_never_approved(database, box, clock, leak, place):
     assert (row(database)["status"], row(database)["attempts"], row(database)["last_error"]) == ("queued", 0, None)
 
 
-def test_nothing_is_approved_or_exported_without_the_hidden_tests(database, box, clock, monkeypatch, tmp_path):
+def test_nothing_is_approved_or_exported_without_the_hidden_tests(database, box, clock, monkeypatch):
     """Without even their names nothing can be checked, so only a fight that was approved before can be exported."""
     fight(database, "f_before")
-    monkeypatch.setattr(packages, "EXPERIMENT", tmp_path / "absent")
+    builtin = packages.benchmark("b_tabsplit")
+    monkeypatch.setattr(packages, "benchmark", lambda _: replace(builtin, hidden={}))
     fight_id = fight(database, "f_after", approve=False, day=2)
     with database.transaction(write=True) as db:
         assert not packages.approve(database, db, fight_id)

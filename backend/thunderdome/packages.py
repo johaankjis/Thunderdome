@@ -4,7 +4,7 @@ import logging
 import re
 from hashlib import sha256
 
-from .materials import EXPERIMENT, hidden_tests
+from .materials import benchmark, contains_names, private_names
 from .publication import private_text, public_data, safe_to_publish
 
 LOG = logging.getLogger(__name__)
@@ -22,18 +22,24 @@ def json_bytes(value):
 
 def package(fight, events):
     """The export of one finished fight. Refuses unless every part is public and holds no hidden test name."""
-    hidden = hidden_tests(EXPERIMENT)
+    try:
+        bug = benchmark(fight["bug"]["id"])
+    except (OSError, ValueError, RuntimeError):
+        raise NotApproved("The fight's benchmark is unavailable") from None
+    hidden = bug.hidden
     if not hidden:
         raise NotApproved("The hidden tests are not on this machine, so nothing can be checked against them")
     if fight["status"] != "finished" or fight["kind"] == "sample":
         raise NotApproved("Only finished fights that are not samples can be exported")
     for entry in events:
-        if public_data(entry["type"], entry["data"]) != entry["data"]:
+        if public_data(entry["type"], entry["data"], bug.public_paths) != entry["data"]:
             raise NotApproved("An event is not in its public form")
     corners = fight["corners"]
     files = {"bug.md": (fight["bug"]["report"] or "").encode()}
     for key in ("a", "b"):
         if corners[key]["patch_status"] == "published":
+            if not bug.publish_code:
+                raise NotApproved("This benchmark's code is private")
             files[f"patch-{key}.diff"] = corners[key]["patch"].encode()
     files |= {
         "grades.json": json_bytes({key: corners[key]["grade"] for key in ("a", "b")}),
@@ -50,10 +56,10 @@ def package(fight, events):
         "files": {name: {"size": len(contents), "sha256": sha256(contents).hexdigest()}
                   for name, contents in files.items()},
     })
-    names = set(hidden) | {module for module, _ in hidden.values()}
+    names = private_names(hidden)
     for name, contents in files.items():
         text = contents.decode()
-        if private_text(text) or HIDDEN_PATH.search(text) or any(test in text for test in names) or (
+        if private_text(text) or HIDDEN_PATH.search(text) or contains_names(text, names) or (
                 name.endswith(".diff") and not safe_to_publish(text, names)):
             raise NotApproved(f"The leak check failed for {name}")
     return files

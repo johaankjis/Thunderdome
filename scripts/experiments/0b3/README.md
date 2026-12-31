@@ -68,6 +68,12 @@ To rebuild from nothing: run `build-setup.sh`, upload `.tools/experiment-0b3/set
 - Before real execution, each fighter's checkout is compared with its checkpoint's fixture archive. Both archive hashes must match. Session events and patch files stay private.
 - The hidden tests and reference fix stay on the controller until grading.
 
+## Running another benchmark
+
+Qualify the fixture first using [Benchmark bugs](../../../docs/BENCHMARKS.md). Run `run-fight.sh --stand-in good wrong --bug b_example` to exercise it on both Sprites, or append `--bug b_example` to an approved real fight. With no flag the controller uses tabsplit. For other bugs, the controller installs the selected fixture and report after restoring the fight and grading checkpoints, then checks both fixture hashes. The visible preflight expects the benchmark's test count. Hidden tests are sent at grading.
+
+The `good` stand-in applies the reference patch and `wrong` adds a comment to a source file. The local Python stand-in controller supports tabsplit only.
+
 ## Time limit
 
 - 600 seconds for a real fight, set in `run-fight.sh`.

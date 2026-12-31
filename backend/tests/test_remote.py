@@ -1,5 +1,6 @@
 import base64
 import json
+from dataclasses import replace
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -683,7 +684,8 @@ def test_a_release_with_only_the_names_of_the_hidden_tests_can_approve_exports(
     release.mkdir()
     if names:
         (release / "hidden.json").write_text(json.dumps(materials.summary()))
-    monkeypatch.setattr(packages, "EXPERIMENT", release)
+    builtin = materials.benchmark()
+    monkeypatch.setattr(packages, "benchmark", lambda _: replace(builtin, hidden=materials.hidden_tests(release)))
     monkeypatch.setenv("TD_LIVE_FIGHTS", "worker-real")
     with server() as client:
         url, fight_id = queue(client, contract, kind="experiment", limit=600_000)

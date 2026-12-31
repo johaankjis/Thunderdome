@@ -27,3 +27,9 @@ def contract():
         return data
 
     return validate
+
+
+@pytest.fixture(autouse=True)
+def no_local_benchmarks(tmp_path_factory, monkeypatch):
+    """The private benchmarks on this machine must not change what a test sees."""
+    monkeypatch.setenv("TD_BENCHMARKS", str(tmp_path_factory.getbasetemp() / "no-benchmarks"))

@@ -11,13 +11,19 @@ import unittest
 
 HERE = pathlib.Path(__file__).parent
 FAKE = r'''#!/usr/bin/env python3
-import json, os, pathlib, sys, time
+import hashlib, json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent; args = sys.argv[1:]; line = " ".join(args)
 with open(root / "calls", "a") as log: log.write(json.dumps([time.time(), args]) + "\n")
 fail = os.environ.get("FAKE_FAIL")
 if fail and fail in line: sys.exit(1)
 corner = "a" if "td-fighter-a" in line else "b"
-if "td-fight 90 pytest" in line: print("5 passed in 0.01s")
+if "td-fight 90 pytest" in line: print(os.environ.get("FAKE_VISIBLE", "5") + " passed in 0.01s")
+elif "/tmp/td-benchmark" in args and "file" in args:
+    tar = pathlib.Path(args[-2]) / "fixture.tar"
+    assert {p.name for p in tar.parent.iterdir()} == {"fixture.tar", "BUG.md"}
+    (root / ("hash-" + corner)).write_text(hashlib.sha256(tar.read_bytes()).hexdigest())
+elif "td-benchmark/fixture.tar" in line or "preflight" in line and (root / ("hash-" + corner)).exists():
+    print((root / ("hash-" + corner)).read_text())
 elif "--version" in line: print("2.1.286")
 elif "preflight" in line: print("0c355dd3a807c210b36ac99ab86753defd7e26ffe8bb7e9f738e6f01d081d5e8")
 elif "td-collect" in line: sys.stdout.write(os.environ.get("FAKE_PATCH_" + corner.upper(), ""))
@@ -101,6 +107,81 @@ class RunFight(unittest.TestCase):
         self.assertIn("Bash(pytest *)", tools["claude"])
         self.assertIn('sandbox_workspace_write.writable_roots=["/srv/td/testbox"]', tools["codex"])
         self.assertIn("sandbox_workspace_write.network_access=false", tools["codex"])
+
+    def benchmark(self):
+        bug = self.root / ".tools/benchmarks/b_second"
+        (bug / "fixture/tests").mkdir(parents=True)
+        (bug / "hidden").mkdir()
+        (bug / "bug.json").write_text(json.dumps({"id": bug.name, "title": "A counting bug", "type": "python",
+                                                  "publish_code": False}))
+        (bug / "BUG.md").write_text("The count is too small.\n")
+        (bug / "source.json").write_text("{}")
+        (bug / "reference.patch").write_text("A test double for the reference patch.\n")
+        (bug / "fixture/pyproject.toml").write_text("")
+        (bug / "fixture/count.py").write_text("def count(): return 0\n")
+        (bug / "fixture/tests/test_easy.py").write_text("def test_easy_count(): pass\n")
+        (bug / "hidden/test_extra.py").write_text("def test_extra_count(): pass\n")
+        return bug.name
+
+    def test_benchmark_is_installed_after_each_restore_before_fight_and_grade(self):
+        bug = self.benchmark()
+        for run_id, args, folder in (("real", ["--approved-by-johaan"], "runs"),
+                                     ("stand", ["--stand-in", "good", "wrong", "5"], "standin-runs")):
+            with self.subTest(run_id):
+                (self.folder / "calls").unlink(missing_ok=True)
+                fight = self.start(*args, "--bug", bug, run_id=run_id, FAKE_VISIBLE="1")
+                output = fight.communicate(timeout=30)[0]
+                self.assertEqual(fight.returncode, 0, output)
+                run = self.run_folder(folder, run_id)
+                meta = json.loads((run / "meta.json").read_text())
+                self.assertEqual(meta["bug_id"], bug)
+                self.assertRegex(meta["materials_sha256"], r"^[0-9a-f]{64}$")
+                for corner in "ab":
+                    calls = [args for _, args in self.calls() if f"td-fighter-{corner}" in args]
+                    positions = lambda word: [i for i, args in enumerate(calls) if word in args]
+                    restored = positions("restore")
+                    pushed = positions("/tmp/td-benchmark")
+                    self.assertEqual(len(pushed), 2)
+                    self.assertLess(restored[0], pushed[0])
+                    self.assertLess(pushed[0], positions("/opt/td/bin/td-clock")[0])
+                    self.assertLess(restored[1], pushed[1])
+                    self.assertLess(pushed[1], positions("/tmp/in")[0])
+                    launch = next(args for args in calls if "/opt/td/bin/td-clock" in args)
+                    if run_id == "stand":
+                        command = " ".join(launch)
+                        self.assertIn("git apply ../reference.patch" if corner == "a" else "Stand-in edit", command)
+                        self.assertEqual(len(positions("/tmp/td-reference.patch")), int(corner == "a"))
+                    else:
+                        self.assertEqual(positions("/tmp/td-reference.patch"), [])
+                self.assertEqual((run / "fixture-a.sha256").read_text(), (run / "fixture-b.sha256").read_text())
+                self.assert_clean()
+
+    def test_an_explicit_tabsplit_calls_the_same_sprite_commands(self):
+        calls_by_corner = []
+        for bug_args in ([], ["--bug", "b_tabsplit"]):
+            (self.folder / "calls").unlink(missing_ok=True)
+            fight = self.start("--approved-by-johaan", *bug_args, run_id=f"same-{len(bug_args)}")
+            output = fight.communicate(timeout=30)[0]
+            self.assertEqual(fight.returncode, 0, output)
+            calls_by_corner.append([
+                [arg.replace(f"same-{len(bug_args)}", "same") for arg in args]
+                for corner in "ab" for _, args in self.calls()
+                # The backup timer can enter its existing kill command while it is being cancelled.
+                if f"td-fighter-{corner}" in args and "pkill" not in args
+            ])
+        self.assertEqual(*calls_by_corner)
+
+    def test_refuses_unknown_changed_and_unsupported_benchmarks_before_touching_sprites(self):
+        bug = self.benchmark()
+        for case, args in (
+            ("unknown", ["--approved-by-johaan", "--bug", "b_missing"]),
+            ("changed", ["--approved-by-johaan", "--bug", bug]),
+            ("unsupported", ["--stand-in", "slow", "good", "--bug", bug]),
+        ):
+            fight = self.start(*args, run_id=case, TD_MATERIALS_SHA256="0" * 64)
+            output = fight.communicate(timeout=30)[0]
+            self.assertEqual(fight.returncode, 2, output)
+        self.assertFalse((self.folder / "calls").exists())
 
     def test_cancel_cleans_both_fighters_and_leaves_nothing_running(self):
         for stage in ("preparing", "fighting"):

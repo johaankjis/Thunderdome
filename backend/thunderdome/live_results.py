@@ -1,6 +1,6 @@
 from .log_events import object_value
 
-BUG_ID = "b_tabsplit"
+from .materials import BUILTIN as BUG_ID
 STANDINS = ("good", "wrong", "crash", "slow", "login", "usage_limit", "setup_failure", "review")
 
 REASONS = {

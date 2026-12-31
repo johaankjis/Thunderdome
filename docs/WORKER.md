@@ -15,7 +15,7 @@
 | `worker-standin` | `standin` | `sample` | `run-fight.sh --stand-in`, on the real fighters, without AI |
 | `worker-real` | `real` | `experiment` | `run-fight.sh --approved-by-johaan` |
 
-`TD_WORKER_KEY` holds the worker's key: at least 32 characters and different from `TD_OWNER_TOKEN`. In a worker mode the server refuses to start without it. `limit_ms` must be a whole number of seconds. Stand-in scripts are those of `STANDINS` except `setup_failure`.
+`TD_WORKER_KEY` holds the worker's key: at least 32 characters and different from `TD_OWNER_TOKEN`. In a worker mode the server refuses to start without it. `limit_ms` must be a whole number of seconds. Tabsplit stand-in scripts are those of `STANDINS` except `setup_failure`. Other benchmarks accept `good` and `wrong`.
 
 ## Keys
 
@@ -33,7 +33,7 @@ Both comparisons take constant time. No key is ever logged, put in a URL, or pas
 
 - `job_id` is `j_` plus 32 hex characters. A job's `job_id`, `fight_id`, `spec`, `spec_sha256`, `approved_at` and `expires_at` never change, and jobs are never deleted. The database enforces both with triggers
 - `spec` is `{"version": 1, "job_id", "fight_id", "mode": "standin"|"real", "limit_ms", "standin": {"a","b"}|null, "bug_id", "materials_sha256"}`. `spec_sha256` is the SHA-256 of `json.dumps(spec, sort_keys=True, separators=(",", ":"))`
-- `materials_sha256` names the bug, the original project and the hidden tests. The worker computes it from its own files and refuses a job that differs
+- `materials_sha256` names the bug, the original project and the hidden tests. The worker resolves the job’s bug locally and refuses unknown, incomplete or changed materials. The referee checks the bug and digest in the recording against the approved job. Older recordings without a bug ID use `b_tabsplit`
 - An approval that nobody picks up in **10 minutes** expires. The job becomes `expired`, and the fight goes back to `pending` with `stage: null`. Nothing ran, so it is not a no contest. Starting it again is a new approval with a new job
 - At most one job is `queued`, `claimed` or `reported`, because at most one fight is active
 - All times are wall clock (`time.time()`), because `td-ref` can sleep
@@ -67,7 +67,7 @@ All other calls send the header `X-Thunderdome-Claim: <claim_key>`. An unknown j
 
 The referee copies nothing from the worker's opinion. It reads the uploaded files with the same code as a local run (`LiveEvents`, `RecordedRun`, `decide`), so the fouls, manual review gate, score and publication rules are the same. A fight that the worker did not report as `cleaned` ends as `cleanup_failed`, also a stand-in one, and whatever else went wrong. Only `timed_out` outranks it, as in `API.md`. Token-like text that turns up after a timeout still gets the fight a hold and stops its uploads, but the fight stays `timed_out`. Files are in `runs/<fight without f_>/` beside the database, mode 0700 and 0600, outside every release.
 
-The release therefore holds `scripts/experiments/0b3/BUG.md`, `fixture/` and `hidden.json`: the hidden tests' names, modules and case counts, never their source. It is private, and no route sends it.
+The built-in materials still live under `scripts/experiments/0b3/`. Extra benchmarks are in `benchmarks/<bug_id>/` in the private referee release, with hidden test names, modules and case counts in `hidden.json`. Only the worker holds hidden test source. The server registers valid benchmark bugs at startup and logs a refusal if an existing bug ID has different text. See [BENCHMARKS.md](BENCHMARKS.md).
 
 ## When something breaks
 

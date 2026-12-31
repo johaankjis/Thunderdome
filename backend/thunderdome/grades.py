@@ -2,8 +2,8 @@ import ast
 from collections import Counter
 
 
-def inventory(directory):
-    """Identities and expected case counts of the fixed tabsplit fixture."""
+def inventory(directory, *, strict=False):
+    """Identities and expected case counts of a test suite."""
     tests = {}
     for file in sorted(directory.glob("test_*.py")):
         tree = ast.parse(file.read_text())
@@ -14,7 +14,17 @@ def inventory(directory):
             for decorator in node.decorator_list:
                 if (isinstance(decorator, ast.Call)
                         and ast.unparse(decorator.func) == "pytest.mark.parametrize"):
+                    if strict:
+                        values = decorator.args[1] if len(decorator.args) >= 2 else None
+                        if not isinstance(values, ast.List) or not values.elts:
+                            raise ValueError("Parametrize needs a nonempty literal list")
+                        try:
+                            ast.literal_eval(values)
+                        except (TypeError, ValueError):
+                            raise ValueError("Parametrize needs a literal list") from None
                     count *= len(decorator.args[1].elts)
+            if strict and node.name in tests:
+                raise ValueError("Duplicate test name")
             tests[node.name] = (file.stem, count)
     return tests
 
