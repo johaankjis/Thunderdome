@@ -111,6 +111,18 @@ class RunFight(unittest.TestCase):
         self.assertIn('sandbox_workspace_write.writable_roots=["/srv/td/testbox"]', tools["codex"])
         self.assertIn("sandbox_workspace_write.network_access=false", tools["codex"])
 
+    def test_paid_claude_usage_is_approved_for_one_fight_only(self):
+        store = self.root / ".tools/experiment-0b3"
+        store.mkdir(parents=True)
+        (store / "claude-paid-usage").write_text("run1\n")
+        for run_id, paid in (("run1", True), ("run2", False)):
+            fight = self.start(run_id=run_id)
+            output = fight.communicate(timeout=30)[0]
+            self.assertEqual(fight.returncode, 0, output)
+            self.assertIs(json.loads((self.run_folder(run_id=run_id) / "meta.json").read_text())["claude_paid_usage"], paid)
+        watched = [args[args.index("env") - 1] for _, args in self.calls() if "--stdin" in args]
+        self.assertEqual(sorted(watched), ["claude", "claude-paid", "codex", "codex"])
+
     def test_a_sprite_that_is_still_waking_up_is_restored_again(self):
         fight = self.start(FAKE_COLD="1")
         output = fight.communicate(timeout=30)[0]

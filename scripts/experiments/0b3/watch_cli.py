@@ -29,7 +29,23 @@ def claude_restricted(event):
     )
 
 
-def should_stop(tool, event):
+def usage_allowed(info, paid=False):
+    """Whether Claude's usage status lets the fight go on. Anything unknown or contradictory means no.
+
+    paid is True only if Johaan approved paid usage for this fight. A full plan limit is then fine, but only
+    while Claude says that paid usage is both allowed and already in use.
+    """
+    if not isinstance(info, dict):
+        return False
+    status, flags = info.get("status"), (info.get("isUsingOverage", False), info.get("overageInUse", False))
+    if status in ("allowed", "allowed_warning") and flags[0] is False and flags[1] is False:
+        return True
+    return (paid is True and status in ("allowed", "allowed_warning", "rejected")
+            and info.get("overageStatus") in ("allowed", "allowed_warning")
+            and flags[0] is True and flags[1] is True and info.get("overageDisabledReason") is None)
+
+
+def should_stop(tool, event, paid=False):
     kind = event.get("type")
     if tool == "claude":
         if kind == "system" and event.get("subtype") == "init":
@@ -37,12 +53,13 @@ def should_stop(tool, event):
         return (
             kind == "system" and event.get("subtype") == "api_retry"
             or kind == "assistant" and bool(event.get("error"))
-            or kind == "rate_limit_event" and event.get("rate_limit_info", {}).get("status") == "rejected"
+            or kind == "rate_limit_event" and not usage_allowed(event.get("rate_limit_info"), paid)
         )
     return kind in {"error", "turn.failed"}
 
 
 def main(tool, command):
+    paid, tool = tool == "claude-paid", tool.removesuffix("-paid")
     with subprocess.Popen(command, stdout=subprocess.PIPE) as cli:
         try:
             for line in cli.stdout:
@@ -52,7 +69,7 @@ def main(tool, command):
                     event = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(event, dict) and should_stop(tool, event):
+                if isinstance(event, dict) and should_stop(tool, event, paid):
                     cli.kill()
                     return 77
             return cli.wait()

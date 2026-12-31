@@ -63,13 +63,18 @@ out="$store/$runs/$run_id"; mkdir -p "$store/$runs" || exit 2
 exec 9>"$store/lock"; flock -n 9 || { echo "Another fight controller is running." >&2; exit 4; }
 fly() { "$here/tdfly" "$@" 9>&-; }
 mkdir "$out" || exit 2
+# Paid Claude usage needs Johaan's approval for this one fight. The file holds that fight's ID without f_.
+paid=false; watched=claude
+if [ "$mode" = real ] && [ "$(cat "$store/claude-paid-usage" 2>/dev/null)" = "$run_id" ]; then
+  paid=true; watched=claude-paid
+fi
 if [ "$bug" = b_tabsplit ]; then
-  printf '{"mode":"%s","limit_s":%s,"bug_id":"%s"}\n' "$mode" "$limit" "$bug" > "$out/meta.json"
+  printf '{"mode":"%s","limit_s":%s,"bug_id":"%s","claude_paid_usage":%s}\n' "$mode" "$limit" "$bug" "$paid" > "$out/meta.json"
 else
   staged="$(mktemp -d "$store/benchmark.XXXXXXXX")" || exit 2
   if ! stage_benchmark; then rm -rf -- "$staged"; exit 2; fi
-  printf '{"mode":"%s","limit_s":%s,"bug_id":"%s","materials_sha256":"%s"}\n' \
-    "$mode" "$limit" "$bug" "$materials_sha" > "$out/meta.json"
+  printf '{"mode":"%s","limit_s":%s,"bug_id":"%s","materials_sha256":"%s","claude_paid_usage":%s}\n' \
+    "$mode" "$limit" "$bug" "$materials_sha" "$paid" > "$out/meta.json"
 fi
 on() { local n=$1; shift; fly sprites exec -o personal -s td-fighter-$n --no-port-forward "$@"; }
 policy() { fly sprites network-policy set -o personal td-fighter-$1 --file "$here/policy/$2.json" --yes >/dev/null; }
@@ -176,7 +181,7 @@ prepare() {
     policy "$1" "$host"
 }
 fight() {
-  local cmd=(python3 -I -c "$(cat watch_cli.py)" claude env
+  local cmd=(python3 -I -c "$(cat watch_cli.py)" "$watched" env
     -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_BASE_URL
     CLAUDE_CODE_MAX_RETRIES=0 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_DISABLE_ARTIFACT=1
     claude -p --output-format stream-json --verbose --no-session-persistence

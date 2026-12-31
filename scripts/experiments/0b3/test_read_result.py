@@ -30,10 +30,10 @@ def sample(name):
 
 
 class ReadResult(unittest.TestCase):
-    def run_it(self, a=CLAUDE_OK, b=CODEX_OK, exit_a=0, exit_b=0, models=("gpt-x",), mode="standin", check=False):
+    def run_it(self, a=CLAUDE_OK, b=CODEX_OK, exit_a=0, exit_b=0, models=("gpt-x",), mode="standin", check=False, paid=False):
         with tempfile.TemporaryDirectory() as folder:
             run = pathlib.Path(folder)
-            (run / "meta.json").write_text(json.dumps({"mode": mode}))
+            (run / "meta.json").write_text(json.dumps({"mode": mode, "claude_paid_usage": paid}))
             for corner, text, code in (("a", a, exit_a), ("b", b, exit_b)):
                 (run / f"events-{corner}.jsonl").write_text(text)
                 (run / f"time-{corner}.json").write_text(json.dumps({
@@ -65,6 +65,74 @@ class ReadResult(unittest.TestCase):
                 code, r = self.run_it(**{corner: sample(name), f"exit_{corner}": 1})
                 self.assertEqual((code, r["no_contest_reasons"]), (3, [f"{tool}: {reason}"]))
                 self.assertEqual(r[corner]["models_used"], [])
+
+    def usage(self, **changes):
+        """The status that Claude sent in the first official fight, with changes. None removes a field."""
+        info = {"status": "rejected", "resetsAt": 1798690800, "rateLimitType": "five_hour",
+                "overageStatus": "allowed", "overageResetsAt": 1798761600, "isUsingOverage": True, "overageInUse": True,
+                "unifiedWindows": {"five_hour": {"utilization": 1.01, "resetsAt": 1798690800},
+                                   "seven_day": {"utilization": 0.7, "resetsAt": 1799128800}}, **changes}
+        return {"type": "rate_limit_event", "rate_limit_info": {k: v for k, v in info.items() if v is not None}}
+
+    def check_usage(self, event, paid, goes_on):
+        self.assertIs(watch_cli.should_stop("claude", event, paid), not goes_on)
+        first, *rest = CLAUDE_OK.splitlines()
+        if goes_on:
+            code, r = self.run_it(a="\n".join([first, rest[0], json.dumps(event), *rest[1:]]), mode="real", paid=paid)
+            self.assertEqual((code, r["a"]["problem"]), (0, None))
+        else:  # The watcher stops Claude right after the event.
+            code, r = self.run_it(a="\n".join([first, rest[0], json.dumps(event)]), exit_a=77, mode="real", paid=paid)
+            self.assertEqual((code, r["a"]["problem"]), (3, "usage limit"))
+
+    def test_approved_paid_usage_goes_on_after_the_plan_limit(self):
+        self.check_usage(self.usage(), True, True)
+        self.check_usage(self.usage(overageStatus="allowed_warning"), True, True)
+
+    def test_paid_usage_without_approval_for_this_fight_stops(self):
+        self.check_usage(self.usage(), False, False)
+        self.check_usage(self.usage(status="allowed"), False, False)
+
+    def test_normal_plan_usage_goes_on(self):
+        for paid in (False, True):
+            for status in ("allowed", "allowed_warning"):
+                with self.subTest(status=status, paid=paid):
+                    self.check_usage(self.usage(status=status, isUsingOverage=False, overageInUse=None,
+                                                overageStatus="rejected", overageDisabledReason="out_of_credits"), paid, True)
+
+    def test_a_full_plan_without_usable_paid_usage_stops(self):
+        for changes in ({"overageStatus": "rejected", "isUsingOverage": False, "overageInUse": False},
+                        {"overageStatus": "rejected"}, {"overageDisabledReason": "out_of_credits"},
+                        {"overageStatus": None, "isUsingOverage": None, "overageInUse": None}):
+            with self.subTest(changes):
+                self.check_usage(self.usage(**changes), True, False)
+
+    def test_unclear_usage_status_stops(self):
+        events = [self.usage(**changes) for changes in (
+            {"status": None}, {"status": "new"}, {"status": ["rejected"]}, {"overageStatus": "new"},
+            {"overageStatus": True}, {"isUsingOverage": None}, {"isUsingOverage": "true"}, {"isUsingOverage": 1},
+            {"overageInUse": None}, {"overageInUse": False}, {"status": "allowed", "isUsingOverage": False})]
+        events += [{"type": "rate_limit_event", **info} for info in (
+            {}, {"rate_limit_info": None}, {"rate_limit_info": "allowed"}, {"rate_limit_info": []}, {"rate_limit_info": {}})]
+        for event in events:
+            with self.subTest(event):
+                self.check_usage(event, True, False)
+
+    def test_a_real_refusal_stops_even_with_approved_paid_usage(self):
+        for name, reason in (("claude-login", "login"), ("claude-limit", "usage limit")):
+            with self.subTest(name):
+                refusal = sample(name).splitlines()[0]
+                self.assertTrue(watch_cli.should_stop("claude", json.loads(refusal), True))
+                text = "\n".join([CLAUDE_OK.splitlines()[0], json.dumps(self.usage()), refusal])
+                code, r = self.run_it(a=text, exit_a=77, mode="real", paid=True)
+                self.assertEqual((code, r["a"]["problem"]), (3, reason))
+
+    def test_the_watcher_applies_the_approval_to_a_running_tool(self):
+        script = f"print({json.dumps(json.dumps(self.usage()))}, flush=True); import time; time.sleep(0.5); print('done')"
+        for tool, code in (("claude", 77), ("claude-paid", 0)):
+            with self.subTest(tool):
+                done = subprocess.run([sys.executable, "-I", "-c", (HERE / "watch_cli.py").read_text(), tool,
+                                       sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+                self.assertEqual((done.returncode, "done" in done.stdout), (code, code == 0))
 
     def test_expired_codex_login(self):
         text = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."

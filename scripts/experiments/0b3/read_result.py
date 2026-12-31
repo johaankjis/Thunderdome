@@ -8,7 +8,7 @@ import pathlib
 import re
 import sys
 
-from watch_cli import claude_restricted
+from watch_cli import claude_restricted, usage_allowed
 
 CLAUDE = {"authentication_failed": "login", "oauth_org_not_allowed": "login", "billing_error": "usage limit", "rate_limit": "usage limit"}
 CLAUDE_STATUS = {401: "login", 429: "usage limit"}
@@ -28,7 +28,7 @@ def events(text):
             yield event
 
 
-def read_claude(text):
+def read_claude(text, paid=False):
     problem, selected, used = None, None, set()
     for e in events(text):
         kind, message = e.get("type"), e.get("message")
@@ -36,7 +36,7 @@ def read_claude(text):
             selected = e.get("model")
         elif kind == "system" and e.get("subtype") == "api_retry":
             problem = CLAUDE.get(e.get("error")) or CLAUDE_STATUS.get(e.get("error_status"), problem)
-        elif kind == "rate_limit_event" and e.get("rate_limit_info", {}).get("status") == "rejected":
+        elif kind == "rate_limit_event" and not usage_allowed(e.get("rate_limit_info"), paid):
             problem = "usage limit"
         elif kind == "assistant" and isinstance(message, dict):
             if e.get("error"):
@@ -109,12 +109,13 @@ def no_contest(run, reason):
 
 
 def main(run):
-    real = json.loads((run / "meta.json").read_text())["mode"] == "real"
+    meta = json.loads((run / "meta.json").read_text())
+    real, paid = meta["mode"] == "real", meta.get("claude_paid_usage") is True
     result = {"official": False, "outcome": "graded", "no_contest_reasons": []}
     for corner, tool in (("a", "claude"), ("b", "codex")):
         text = (run / f"events-{corner}.jsonl").read_text(errors="replace")
         if tool == "claude":
-            problem, selected, used = read_claude(text)
+            problem, selected, used = read_claude(text, paid)
             inits = [e for e in events(text) if e.get("type") == "system" and e.get("subtype") == "init"]
             if real and inits and not all(map(claude_restricted, inits)):
                 problem = "unexpected Claude tools or connectors"

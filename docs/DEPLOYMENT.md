@@ -201,6 +201,8 @@ It stops after one fight, or after 30 minutes without one (`--minutes`), because
 scripts/worker/start --once --real f_...
 ```
 
+A fight stops as a no contest when Claude's plan limit is full, even if the account has paid usage turned on. If Johaan approves paid Claude usage for this fight, write its ID without `f_` to `.tools/experiment-0b3/claude-paid-usage` before starting the worker. It counts for that fight only, and the fight still stops unless Claude clearly says that paid usage is allowed and in use.
+
 **If the worker stops with an open job**, start it again in the same way. It goes on and never starts the same fight twice. A file `.tools/worker/job-....failed.json` says that the referee refused a report: look at it, and check the fighters by hand.
 
 **Turn it off:** register the service without `TD_LIVE_FIGHTS`, and revoke the token `td-worker` in Fly's dashboard.
