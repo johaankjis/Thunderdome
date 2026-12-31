@@ -16,6 +16,9 @@ root = pathlib.Path(__file__).parent; args = sys.argv[1:]; line = " ".join(args)
 with open(root / "calls", "a") as log: log.write(json.dumps([time.time(), args]) + "\n")
 fail = os.environ.get("FAKE_FAIL")
 if fail and fail in line: sys.exit(1)
+cold = root / ("cold-" + ("a" if "td-fighter-a" in line else "b"))
+if os.environ.get("FAKE_COLD") and "restore" in args and not cold.exists():
+    cold.touch(); sys.exit(1)
 corner = "a" if "td-fighter-a" in line else "b"
 if "td-fight 90 pytest" in line: print(os.environ.get("FAKE_VISIBLE", "5") + " passed in 0.01s")
 elif "/tmp/td-benchmark" in args and "file" in args:
@@ -107,6 +110,15 @@ class RunFight(unittest.TestCase):
         self.assertIn("Bash(pytest *)", tools["claude"])
         self.assertIn('sandbox_workspace_write.writable_roots=["/srv/td/testbox"]', tools["codex"])
         self.assertIn("sandbox_workspace_write.network_access=false", tools["codex"])
+
+    def test_a_sprite_that_is_still_waking_up_is_restored_again(self):
+        fight = self.start(FAKE_COLD="1")
+        output = fight.communicate(timeout=30)[0]
+        self.assertEqual(fight.returncode, 0, output)
+        self.assertEqual(json.loads((self.run_folder() / "result.json").read_text())["outcome"], "graded")
+        restored = [args[-1] for _, args in self.calls() if "restore" in args]
+        self.assertEqual((restored.count("fight-m11"), restored.count("grade-m11")), (4, 4))
+        self.assert_clean()
 
     def benchmark(self):
         bug = self.root / ".tools/benchmarks/b_second"

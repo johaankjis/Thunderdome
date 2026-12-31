@@ -73,7 +73,9 @@ else
 fi
 on() { local n=$1; shift; fly sprites exec -o personal -s td-fighter-$n --no-port-forward "$@"; }
 policy() { fly sprites network-policy set -o personal td-fighter-$1 --file "$here/policy/$2.json" --yes >/dev/null; }
-restore() { fly sprites restore -o personal -s td-fighter-$1 --yes "$2" >/dev/null; }
+# A cold Sprite can answer "not running" while it wakes up. Restoring twice gives the same state, so wake it and try once more.
+restore_once() { fly sprites restore -o personal -s td-fighter-$1 --yes "$2" >/dev/null; }
+restore() { restore_once "$@" || { on "$1" --no-stdin -- true >/dev/null && restore_once "$@"; }; }
 both() { "$1" a & local p=$!; "$1" b & local q=$!; wait $p; local r=$?; wait $q && [ $r = 0 ]; }
 stage() { echo "$1" > "$out/.stage" && mv "$out/.stage" "$out/stage"; }
 # Restore only the fighters involved in this run, then stop them.
