@@ -33,10 +33,11 @@ Built for [Fly.io Hack-mas 2026](https://fly.io/hackmas/), December 26, 2026 to 
 
 | Fight | Result |
 | --- | --- |
+| Deletions go missing in mixed diff hunks | **Claude Code won on points, 95.1 to 81.3.** Both fixes passed all 6 hidden tests. Claude Code took 34.6 seconds and changed 61 lines. Codex took 55.3 seconds and changed 55 lines. Both had also added tests, which I ruled were allowed |
 | Spoken amounts can become part of a recipient name | **Claude Code won.** It passed all 12 hidden tests in 30.6 seconds. It had also added tests, which I ruled were allowed. Codex passed 11 of 12 in 39.6 seconds, so its fix was not valid |
-| The same bug, first attempt | No contest. Claude Code hit a usage limit, which counts for nobody |
+| Spoken amounts, an earlier attempt | No contest. Claude Code hit a usage limit, which counts for nobody |
 
-That is **one scored fight**, which is far too few to say which tool is better. The scoreboard shows "Not enough fights" until there are three.
+That is **two scored fights**, which is far too few to say which tool is better. The scoreboard shows "Not enough fights" until there are three.
 
 ## How it is built
 
@@ -57,7 +58,7 @@ flowchart LR
 
 - **Three Sprites.** The referee sleeps when nobody is watching. Checkpoints give every fight the same clean start, and network rules let each fighter reach only its own model provider
 - **ZimaOS, my home server.** It holds the keys that control the fighters and only makes outgoing connections. Someone who broke into the public referee still could not start a fight or read an AI login
-- **Box, through a Sprites connector.** It is the archive for fight records. The referee has no Box key, fighters cannot use the connector, and nothing is uploaded until I approve the exact files
+- **Box, through a Sprites connector.** It is the archive for fight records. The referee has no Box key, fighters cannot use the connector, and nothing is uploaded until I approve the exact files. The first official fight is there: five files, each checked against its SHA-256 after the upload
 
 **Stack:** Python, FastAPI, SQLite, React, TypeScript and Vite. [ARCHITECTURE.md](docs/ARCHITECTURE.md) has the details.
 
@@ -87,7 +88,7 @@ cd ../frontend && ../scripts/dev/npm test
 
 ## Limits
 
-- One scored fight is a demonstration, not a benchmark
+- Two scored fights are a demonstration, not a benchmark
 - Claude Code has always fought in corner A and Codex in corner B, so a difference between their Sprites would not cancel out
 - The tools run different models with their own settings. A result is about that version on that bug
 - The bugs come from my own projects, and some of those are public. A tool may have seen a fix in training

@@ -29,7 +29,7 @@ Mark tasks done with `[x]`. If a day slips, cut from the bottom of that day's li
 - [x] Grade with hidden tests
 - [x] Scoring and foul checks, with tests
 - [x] Save fights and events
-- [ ] Upload each finished fight to Box (built, connected and tested with synthetic files. Each real export waits for Johaan's approval)
+- [x] Upload each finished fight to Box, once Johaan approves its files. The first official fight was uploaded and checked on December 31
 
 **Done when:** a fight runs from start to decision with nobody touching it.
 

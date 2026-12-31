@@ -152,7 +152,7 @@ Run `sprite-env connectors find <provider>` inside `td-ref` to get the exact add
 | Pinecone | Find similar past fights | Must have |
 | WorkOS | Owner login | If time |
 
-**Box.** Tested on December 31 with synthetic files. The connector accepts only `td-ref`, and only with the label `role:referee`. It creates one folder per fight and uploads the files that were approved, never a raw run folder. An upload that fails is tried again later and never changes a result. Setup is in [DEPLOYMENT.md](DEPLOYMENT.md), and the rules are under Exports in [API.md](API.md).
+**Box.** Tested on December 31 with synthetic files, then used for the first official fight. All five files were downloaded again and matched. The connector accepts only `td-ref`, and only with the label `role:referee`. It creates one folder per fight and uploads the files that were approved, never a raw run folder. An upload that fails is tried again later and never changes a result. Setup is in [DEPLOYMENT.md](DEPLOYMENT.md), and the rules are under Exports in [API.md](API.md).
 
 Notes for the planned ones:
 
