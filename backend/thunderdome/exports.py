@@ -203,8 +203,8 @@ class ExportWorker:
         folder_id = row["folder_id"]
         if folder_id is None:
             before_request()
-            # The folder gets its final name only once every file is in it.
-            folder_id = self.box.create_folder(f"uploading-fight-{fight_id}")
+            # An earlier try may have made the folder. Files that are already in it must be the approved ones.
+            folder_id = self.box.create_folder(f"fight-{fight_id}")
             if not self._update(row, "folder_id = ?", folder_id):
                 return
         for count, (name, contents) in enumerate(files.items(), 1):
@@ -215,7 +215,7 @@ class ExportWorker:
             if not self._update(row, "files_done = ?", count):
                 return
         before_request()
-        self.box.rename_folder(folder_id, f"fight-{fight_id}")
+        self.box.verify(folder_id, files)
         self._finish(row)
 
     def list_exports(self):

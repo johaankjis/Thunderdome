@@ -29,6 +29,9 @@ PUBLISHED = {"patch": None, "patch_status": "none", "fouls": [], "reviews": [], 
 PATCH = "diff --git a/tabs.py b/tabs.py\n--- a/tabs.py\n+++ b/tabs.py\n@@ -1 +1 @@\n-return 0\n+return 1\n"
 
 
+LIST = "/gateway/2.0/folders/1/items?fields=name,size,sha1"
+
+
 class MockBox:
     def __init__(self):
         self.folders = {}
@@ -37,7 +40,7 @@ class MockBox:
         self.errors = deque()
         self.drop = set()
         self.conflict_fields = ("sha1", "size")
-        self.rename_conflict_status = 409
+        self.duplicate_folders = False
         self.block = None
         self.errors_seen = []
 
@@ -57,7 +60,7 @@ class MockBox:
             attrs = json.loads(body)
             assert attrs["parent"] == {"id": "42"}
             name = attrs["name"]
-            if name in self.folders:
+            if name in self.folders and not self.duplicate_folders:
                 return 409, self.conflict({"type": "folder", "id": self.folders[name], "name": name}), {}
             self.folders[name] = str(len(self.folders) + 1)
             return 201, {"id": self.folders[name]}, {}
@@ -68,20 +71,10 @@ class MockBox:
                 entries = [{"name": name, "id": value} for name, value in self.folders.items()]
             else:
                 entries = [
-                    {"name": name, "size": len(contents), "sha1": sha1(contents).hexdigest()}
-                    for name in FILES if (contents := self.files.get(f"{folder_id}-{name}")) is not None
+                    {"name": key.split("-", 1)[1], "size": len(contents), "sha1": sha1(contents).hexdigest()}
+                    for key, contents in self.files.items() if key.split("-", 1)[0] == folder_id
                 ]
             return 200, {"entries": entries, "total_count": len(entries), "limit": 100}, {}
-        if request.path.startswith("/gateway/2.0/folders/"):
-            assert request.command == "PUT"
-            folder_id, name = request.path.rsplit("/", 1)[1], json.loads(body)["name"]
-            if self.folders.get(name, folder_id) != folder_id:
-                return self.rename_conflict_status, self.conflict(
-                    {"type": "folder", "id": self.folders[name], "name": name}), {}
-            # The final name appears only on a complete folder.
-            assert all(f"{folder_id}-{file}" in self.files for file in FILES)
-            self.folders = {key: value for key, value in self.folders.items() if value != folder_id} | {name: folder_id}
-            return 200, {"id": folder_id, "name": name}, {}
         if request.path.startswith("/gateway/2.0/files/"):
             assert request.command == "GET"
             file_id, fields = request.path.removeprefix("/gateway/2.0/files/").split("?")
@@ -330,7 +323,7 @@ def test_restart_after_saved_file(database, box, clock, monkeypatch, crash_after
     assert restarted.tick()
     assert row(database)["status"] == "done"
     assert Counter(box.requests) == Counter([
-        ("POST", "/gateway/2.0/folders"), *(("file", n) for n in FILES), ("PUT", "/gateway/2.0/folders/1"),
+        ("POST", "/gateway/2.0/folders"), *(("file", n) for n in FILES), ("GET", LIST),
     ])
 
 
@@ -374,11 +367,11 @@ def test_network_timeout(database, box, clock, monkeypatch):
 ])
 def test_name_conflicts(database, box, clock, copy, fields, success):
     fight_id = fight(database)
-    box.folders["uploading-fight-" + fight_id] = "1"
+    box.folders["fight-" + fight_id] = "1"
     box.files["1-bug.md"] = copy
     box.conflict_fields = fields
     assert worker(database, clock).tick()
-    assert box.folders == {("" if success else "uploading-") + "fight-" + fight_id: "1"}
+    assert box.folders == {"fight-" + fight_id: "1"}
     assert box.files["1-bug.md"] == copy
     record = row(database)
     assert record["status"] == ("done" if success else "failed")
@@ -386,11 +379,27 @@ def test_name_conflicts(database, box, clock, copy, fields, success):
         assert "Box file conflict for bug.md" in record["last_error"]
 
 
-def test_final_name_already_taken(database, box, clock):
+def test_a_folder_with_other_files_is_never_reported_as_done(database, box, clock):
     box.folders["fight-" + fight(database)] = "7"
+    box.files["7-other.txt"] = b"Not from this export"
     assert worker(database, clock).tick()
     assert (row(database)["status"], row(database)["last_error"]) == (
-        "failed", "Another Box folder already has this fight's name")
+        "failed", "The Box folder does not hold exactly the approved files")
+
+
+def test_a_file_that_box_changed_is_never_reported_as_done(database, box, clock, monkeypatch):
+    fight(database)
+    exporter = worker(database, clock)
+    verify = exporter.box.verify
+
+    def damage(folder_id, files):
+        box.files[folder_id + "-manifest.json"] += b" "
+        verify(folder_id, files)
+
+    monkeypatch.setattr(exporter.box, "verify", damage)
+    assert exporter.tick()
+    assert (row(database)["status"], row(database)["last_error"]) == (
+        "failed", "Box lists a different size or SHA-1 for an approved file")
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -564,7 +573,7 @@ def test_a_hold_stops_pending_and_running_exports_until_the_owner_lifts_it(datab
         hold()
     exporter.tick()
     assert not exporter.tick()
-    assert len(sent) == after and all(not name.startswith("fight-") for name in box.folders)
+    assert len(sent) == after and not any(name.endswith("manifest.json") for name in box.files)
     listing = exporter.list_exports()
     assert listing["held_by"] == [unsafe]
     assert {item["fight_id"]: (item["status"], item["attempts"]) for item in listing["exports"]} == {
@@ -589,7 +598,7 @@ def test_redirect_refused(database, box, clock):
 def test_hold_prevents_file_conflict_lookup(database, box, clock, monkeypatch):
     fight_id = fight(database)
     unsafe = fight(database, "f_unsafe", status="no_contest")
-    box.folders["uploading-fight-" + fight_id] = "1"
+    box.folders["fight-" + fight_id] = "1"
     box.files["1-bug.md"] = b"Fix the split.\n"
     box.conflict_fields = ()
     exporter = worker(database, clock)
@@ -745,7 +754,7 @@ def test_box_check_uses_only_synthetic_files(database, box, tmp_path, failure):
     if failure == "upload":
         box.errors.append((403, {}, {}))
     if failure == "duplicate":
-        box.rename_conflict_status = 500
+        box.duplicate_folders = True
     command = [sys.executable, "-m", "thunderdome.box_check", "--time", "2026-12-31T00:00:00Z"]
     shown = subprocess.run(command, capture_output=True, text=True, timeout=15, check=True)
     manifest = json.loads(shown.stdout)["manifest_sha256"] if failure != "changed" else "0" * 64
@@ -772,10 +781,7 @@ def test_box_check_uses_only_synthetic_files(database, box, tmp_path, failure):
     if failure == "changed":
         assert not box.folders and not box.files
     elif failure != "upload":
-        assert len(box.folders) == 2 and len(box.files) == 14
-        assert results[4]["staging_folder_may_remain"] == "uploading-" + name
+        assert len(box.files) == (14 if failure == "duplicate" else 7)
         assert b"Synthetic Box check" in box.files[box.folders[name] + "-bug.md"]
     if failure == "duplicate":
-        assert results[4]["error"] == "Box returned HTTP 500"
-    if failure is None:
-        assert "already has this fight's name" in results[4]["reason"]
+        assert results[4]["error"] == "The second export did not reuse the folder"

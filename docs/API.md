@@ -161,7 +161,7 @@ A tool that crashes or times out by its own fault still gets graded and can lose
 
 ## Exports
 
-Each approved export of a finished genuine fight (`official` or `experiment`) is saved to Box as one folder, `fight-<id>`. While files are still going up, it is called `uploading-fight-<id>`. Sample fights and no contests are not exported.
+Each approved export of a finished genuine fight (`official` or `experiment`) is saved to Box as one folder, `fight-<id>`. `manifest.json` goes up last. The export is `done` only once Box lists exactly the approved files, with the same sizes and SHA-1 hashes. Trying again uses the same folder. Sample fights and no contests are not exported.
 
 When a fight finishes, the server builds its files from the public record: `bug.md`, `patch-a.diff`, `patch-b.diff`, `grades.json`, `events.jsonl`, `decision.json` and `manifest.json`. It checks each one for logins, private text and the names of the hidden tests, and then saves exactly those bytes with their SHA-256. `manifest.json` lists the size and SHA-256 of the others, says which kind of fight it was, and says for each patch whether it was published. A patch that is not published is left out. The upload sends only the saved bytes, and refuses if one differs from its hash or from the manifest.
 

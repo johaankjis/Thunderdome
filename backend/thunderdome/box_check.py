@@ -73,7 +73,6 @@ def show(folder, timestamp):
 def check(folder, box, timestamp, manifest):
     fight_id, stamp = identity(timestamp)
     final_name = f"fight-{fight_id}"
-    staging_name = f"uploading-{final_name}"
     path = folder / "check.sqlite3"
     completed = {}
     history = None
@@ -132,14 +131,12 @@ def check(folder, box, timestamp, manifest):
         approve(other)
         other.tick()
         row = record(other)
-        reason = row["last_error"]
-        require(row["status"] == "failed" and reason == "Another Box folder already has this fight's name",
-                reason or "Box did not reject the duplicate final folder name")
+        require(row["status"] == "done" and row["folder_id"] == folder_id,
+                row["last_error"] or "The second export did not reuse the folder")
         items = box.list_items(box.parent_id)
         require([item["id"] for item in items if item.get("name") == final_name] == [folder_id],
-                "The original final folder was not the only match")
+                "Box holds a second folder with this name")
         verify_files()
-        return {"reason": reason}
 
     def unreachable():
         # Reserve the port without listening so a connection is refused.
@@ -163,8 +160,6 @@ def check(folder, box, timestamp, manifest):
 
     def step(number, name, run, after=None):
         result = {"step": number, "check": name, "folder": final_name, "ok": False}
-        if number == 5:
-            result["staging_folder_may_remain"] = staging_name
         if after is not None and not completed[after]:
             result["error"] = f"Step {after} did not pass"
         else:
@@ -180,7 +175,7 @@ def check(folder, box, timestamp, manifest):
     step(2, "upload approved files", export, after=1)
     step(3, "verify Box files", verify_files, after=2)
     step(4, "run again without requests", run_again, after=2)
-    step(5, "reject a duplicate final folder", duplicate, after=2)
+    step(5, "reuse the folder for a second export", duplicate, after=2)
     step(6, "retry after a network failure", unreachable)
     step(7, "reopen export history", reopen, after=2)
     return 0 if all(completed.values()) else 1

@@ -139,13 +139,13 @@ class BoxClient:
             raise ExportError("Box returned no valid folder ID", retry=True)
         return folder_id
 
-    def rename_folder(self, folder_id, name):
-        status, body = self.request(self.gateway, "PUT", f"/2.0/folders/{folder_id}", json_bytes({"name": name}),
-                                    "application/json", allow_conflict=True)
-        if status == 409:
-            raise ExportError("Another Box folder already has this fight's name")
-        if body.get("name") != name:
-            raise ExportError("Box did not confirm the folder name", retry=True)
+    def verify(self, folder_id, files):
+        """Fly's connector cannot rename a folder, so an export is complete once Box lists exactly its files."""
+        listed = sorted((str(item.get("name")), item.get("size"), item.get("sha1")) for item in self.list_items(folder_id))
+        if [item[0] for item in listed] != sorted(files):
+            raise ExportError("The Box folder does not hold exactly the approved files")
+        if listed != sorted((name, len(data), sha1(data).hexdigest()) for name, data in files.items()):
+            raise ExportError("Box lists a different size or SHA-1 for an approved file")
 
     def upload(self, folder_id, name, data, *, before_lookup):
         boundary = uuid4().hex
