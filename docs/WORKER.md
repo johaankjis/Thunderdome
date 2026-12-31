@@ -52,7 +52,7 @@ JSON unless stated. Every body is strict, unknown fields are refused. Every answ
 
 All other calls send the header `X-Thunderdome-Claim: <claim_key>`. An unknown job or a wrong claim key is `404 not_found`. A job that is over is `410 job_over`, and then the worker stops its controller.
 
-**`POST /api/worker/jobs/{job_id}/heartbeat`** `{"stage": "preparing"|"fighting"|"grading"|null, "unsafe": false}` → `200 {"action": "continue"|"stop"}`. Every 5 seconds. `unsafe: true` says that the worker found token-like text and did not send it: the fight becomes `unsafe_output` with a hold. `stop` means cancel, timeout or unsafe output. The worker sends `SIGTERM` to the controller once, lets it clean both fighters, and still reports the end.
+**`POST /api/worker/jobs/{job_id}/heartbeat`** `{"stage": "preparing"|"fighting"|"grading"|null, "unsafe": false}` → `200 {"action": "continue"|"stop"}`. Every 5 seconds. `unsafe: true` says that the worker found token-like text and did not send it: the fight becomes `unsafe_output` with a hold. `stop` means cancel, timeout or unsafe output. The worker sends `SIGTERM`, lets the controller clean both fighters, and still reports the end. If the worker dies while it does this, its next start asks again, and the launcher passes only one request on to the controller.
 
 **`PUT /api/worker/jobs/{job_id}/files/{name}?offset=N`** raw bytes, at most 256 KB → `200 {"size": total}`
 
@@ -65,7 +65,7 @@ All other calls send the header `X-Thunderdome-Claim: <claim_key>`. An unknown j
 
 ## Scoring
 
-The referee copies nothing from the worker's opinion. It reads the uploaded files with the same code as a local run (`LiveEvents`, `RecordedRun`, `decide`), so the fouls, manual review gate, score and publication rules are the same. A fight that the worker did not report as `cleaned` ends as `cleanup_failed`, also a stand-in one, and whatever else went wrong. Only `timed_out` outranks it, as in `API.md`. Files are in `runs/<fight without f_>/` beside the database, mode 0700 and 0600, outside every release.
+The referee copies nothing from the worker's opinion. It reads the uploaded files with the same code as a local run (`LiveEvents`, `RecordedRun`, `decide`), so the fouls, manual review gate, score and publication rules are the same. A fight that the worker did not report as `cleaned` ends as `cleanup_failed`, also a stand-in one, and whatever else went wrong. Only `timed_out` outranks it, as in `API.md`. Token-like text that turns up after a timeout still gets the fight a hold and stops its uploads, but the fight stays `timed_out`. Files are in `runs/<fight without f_>/` beside the database, mode 0700 and 0600, outside every release.
 
 The release therefore holds `scripts/experiments/0b3/BUG.md`, `fixture/` and `hidden.json`: the hidden tests' names, modules and case counts, never their source. It is private, and no route sends it.
 

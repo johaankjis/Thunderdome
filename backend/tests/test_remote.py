@@ -7,6 +7,7 @@ from hashlib import sha256
 import pytest
 from fastapi.testclient import TestClient
 
+from thunderdome import materials, packages
 from thunderdome.app import create_app
 from thunderdome.live import LiveController
 from thunderdome.materials import digest, materials_sha256
@@ -635,3 +636,64 @@ def test_chunk_scan_leaves_sqlite_available(worker_env, contract, monkeypatch):
         finally:
             release.set()
         assert upload.result().status_code == 200
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("cleaned", [False, True])
+@pytest.mark.parametrize("how", ["heartbeat", "finish", "upload"])
+def test_a_login_after_a_timeout_holds_exports_but_stays_a_timeout(worker_env, contract, restart, cleaned, how):
+    root, clock = worker_env
+    leak = b"sk-ant-" + b"x" * 30
+    with server() as client:
+        url, fight_id = queue(client, contract)
+        runner = worker(client)
+        assert runner.upload("events-a.jsonl", b"{}\n").status_code == 200
+        for _ in range(3):
+            clock[0] += 350
+            action = runner.heartbeat().json()["action"]
+        assert action == "stop"
+        if how == "heartbeat":
+            assert runner.heartbeat(unsafe=True).json() == {"action": "stop"}
+        elif how == "upload":
+            fail(runner.upload("events-a.jsonl", leak, 3), 422, "unsafe_output")
+        if how != "finish":  # Nothing more is taken, but the worker may ask what arrived.
+            fail(runner.upload("events-a.jsonl", b"{}\n", 3), 422, "unsafe_output")
+            assert runner.upload("events-a.jsonl", b"", 3).json() == {"size": 3}
+        if not restart:
+            assert runner.finish({"events-a.jsonl": b"{}\n"}, exit_code=3, cleaned=cleaned, unsafe=True).status_code == 200
+            ended = replay(client, url, contract)
+    if restart:
+        with server() as client:
+            runner = Worker(client, runner.job)
+            if how != "finish":
+                fail(runner.upload("events-a.jsonl", b"{}\n", 3), 422, "unsafe_output")
+            assert runner.finish({"events-a.jsonl": b"{}\n"}, exit_code=3, cleaned=cleaned, unsafe=True).status_code == 200
+            ended = replay(client, url, contract)
+    with server() as client:
+        assert (ended["fight"]["no_contest_code"], ended["fight"]["decision"]) == ("timed_out", None)
+        assert leak.decode() not in json.dumps(ended)
+        assert client.get("/api/owner/exports", headers=OWNER_AUTH).json()["held_by"] == [fight_id]
+
+
+@pytest.mark.parametrize("names", [True, False])
+def test_a_release_with_only_the_names_of_the_hidden_tests_can_approve_exports(
+        worker_env, contract, monkeypatch, tmp_path, names):
+    root, _ = worker_env
+    release = tmp_path / "release"
+    release.mkdir()
+    if names:
+        (release / "hidden.json").write_text(json.dumps(materials.summary()))
+    monkeypatch.setattr(packages, "EXPERIMENT", release)
+    monkeypatch.setenv("TD_LIVE_FIGHTS", "worker-real")
+    with server() as client:
+        url, fight_id = queue(client, contract, kind="experiment", limit=600_000)
+        runner = worker(client, accept=("real",), real_fight_id=fight_id)
+        files = recording(mode="real")
+        runner.send(files)
+        assert runner.finish(files).status_code == 200
+        assert replay(client, url, contract)["fight"]["status"] == "finished"
+        assert client.get("/api/owner/exports", headers=OWNER_AUTH).json()["connected"] is False
+    with sqlite3.connect(root / "records.sqlite") as db:
+        saved = b"".join(row[0] for row in db.execute("SELECT contents FROM export_files WHERE fight_id = ?", (fight_id,)))
+    assert bool(saved) is names
+    assert not any(name.encode() in saved for name in materials.hidden_tests())

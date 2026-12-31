@@ -135,7 +135,7 @@ $F sprites connectors find box -o personal -s td-ref --json          # connected
 $F sprites connectors find box -o personal -s td-fighter-a --json    # must be restricted. This wakes the fighter briefly
 ```
 
-Then register the service again with `--env TD_BOX_GATEWAY=<gateway address>`, and prove one export: the folder, its files as listed in `manifest.json` (seven, or fewer when a patch was withheld), and their SHA-1. Before connecting, check that the owner page shows no hold and that each waiting fight has approved files. `td-ref` has no hidden tests, so it can only send files that were approved on Johaan's machine. If Box needs its separate upload address, set `TD_BOX_UPLOAD_GATEWAY` too. Uploading through the connector has never been tried.
+Then register the service again with `--env TD_BOX_GATEWAY=<gateway address>`, and prove one export: the folder, its files as listed in `manifest.json` (seven, or fewer when a patch was withheld), and their SHA-1. Before connecting, check that the owner page shows no hold and that each waiting fight has approved files. `td-ref` approves the files of each fight that finishes there. It checks them against the names of the hidden tests in `hidden.json` and does not have their source. **So once Box is connected, a finished genuine fight is uploaded without a further question.** Sample fights never are. If Box needs its separate upload address, set `TD_BOX_UPLOAD_GATEWAY` too. Uploading through the connector has never been tried.
 
 **Stop at once** if a bill shows anything unexpected, the limit cannot be set, the address is not private, or a step needs another resource.
 

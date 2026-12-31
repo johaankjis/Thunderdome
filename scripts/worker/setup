@@ -39,24 +39,20 @@ def read_key():
         termios.tcsetattr(fd, termios.TCSAFLUSH, settings)
         print(file=sys.stderr)
 
-def write(directory, name, emit):
-    path = directory / name
-    try:
-        mode = path.lstat().st_mode
+def check_existing(directory):
+    for name in ("url", "key", "fly-token"):
+        try:
+            mode = (directory / name).lstat().st_mode
+        except FileNotFoundError:
+            continue
         if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
             raise LocalError("Existing worker settings must be regular files with mode 0600.")
-    except FileNotFoundError:
-        pass
-    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
-        pending = Path(output.name)
-        try:
-            emit(output)
-            output.flush()
-            os.fsync(output.fileno())
-            pending.replace(path)
-            sync_directory(directory)
-        finally:
-            pending.unlink(missing_ok=True)
+
+def write(directory, name, emit):
+    with open(directory / name, "xb") as output:
+        emit(output)
+        output.flush()
+        os.fsync(output.fileno())
 
 try:
     if not re.fullmatch(r"[!-~]+", args.url) or len(args.url) > 4094:
@@ -82,21 +78,28 @@ try:
     key = secrets.token_hex(32).encode() if args.new_key else read_key()
     if not re.fullmatch(rb"[!-~]{32,4094}", key):
         raise LocalError("The worker key must be at least 32 printable characters.")
-    write(directory, "key", lambda out: out.write(key + b"\n"))
+    check_existing(directory)
+    # Prepare and check everything first, so that a failure leaves the working settings as they were.
+    with tempfile.TemporaryDirectory(dir=tools, prefix="worker-new-") as folder:
+        new = Path(folder)
+        write(new, "key", lambda out: out.write(key + b"\n"))
+        write(new, "url", lambda out: out.write(args.url.encode() + b"\n"))
+        if args.fly_token:
+            def create_token(output):
+                result = subprocess.run(
+                    [args.root / "scripts/experiments/0b3/tdfly", "tokens", "create", "sprites",
+                     "-o", "personal", "--expiry", "168h", "--name", "td-worker", "--sprite", "td-ref=proxy"],
+                    cwd=args.root, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                    timeout=60,
+                )
+                if result.returncode or not 0 < os.fstat(output.fileno()).st_size <= 4096:
+                    raise LocalError("Fly did not create the worker proxy token. The earlier settings are unchanged.")
+            write(new, "fly-token", create_token)
+        settings(new)  # The worker must be able to read them.
+        for path in list(new.iterdir()):
+            path.replace(directory / path.name)
+        sync_directory(directory)
     print("Worker key saved in", directory / "key")
-    write(directory, "url", lambda out: out.write(args.url.encode() + b"\n"))
-    if args.fly_token:
-        def create_token(output):
-            result = subprocess.run(
-                [args.root / "scripts/experiments/0b3/tdfly", "tokens", "create", "sprites",
-                 "-o", "personal", "--expiry", "168h", "--name", "td-worker", "--sprite", "td-ref=proxy"],
-                cwd=args.root, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
-                timeout=60,
-            )
-            if result.returncode or not 0 < output.tell() <= 4096:
-                raise LocalError("Fly did not create the worker proxy token.")
-        write(directory, "fly-token", create_token)
-    settings(directory)  # What was saved must also be readable by the worker.
 except LocalError as error:
     print(error, file=sys.stderr)
     sys.exit(1)

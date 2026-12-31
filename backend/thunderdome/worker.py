@@ -358,7 +358,7 @@ class Worker:
             save(self.history_path, self.history)
         if failed:
             record = {key: self.state[key] for key in
-                      ("failure", "phase", "pid", "start", "report", "files", "pending") if key in self.state}
+                      ("failure", "phase", "pid", "start", "forced", "report", "files", "pending") if key in self.state}
             record["job_id"] = job_id
             spec = self.job.get("spec")
             if isinstance(spec, dict):
@@ -489,10 +489,12 @@ class Worker:
 
     def stop_controller(self):
         if "stop_at" not in self.state:
-            self.state["stop_at"] = time.time()
-            self.save()
+            # Signal first. If the worker dies before the save, its next start signals again,
+            # and the launcher passes only one request on to the controller.
             self.log("Stopping the controller and waiting for cleanup.")
             signal_process(self.state["pid"], self.state["start"], signal.SIGTERM)
+            self.state["stop_at"] = time.time()
+            self.save()
         elif time.time() - self.state["stop_at"] >= STOP_GRACE:
             if not self.state.get("forced"):
                 self.state["forced"] = True
@@ -795,10 +797,10 @@ class Worker:
             if not members:
                 return
             time.sleep(0.1)
+        self.state["forced"] = True
+        self.save()  # Before the kill, or a worker that dies in between would later call this clean.
         for member in members:
             signal_process(*member, signal.SIGKILL)
-        self.state["forced"] = True
-        self.save()  # A worker that is started again must not call this clean.
 
     def make_report(self):
         self.leftovers()
@@ -815,7 +817,7 @@ class Worker:
             self.scan_output(running)
             self.scan_at = now + UPLOAD
         if running:
-            if (self.stop or any(self.state.get(key) for key in ("unsafe", "stop", "over", "failure"))):
+            if (self.stop or any(self.state.get(key) for key in ("unsafe", "stop", "stop_at", "over", "failure"))):
                 self.stop_controller()
             stage = self.read_stage()
             if stage != self.stage:

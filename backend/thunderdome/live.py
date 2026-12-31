@@ -464,7 +464,7 @@ class LiveController:
     def advance(self, db, run, exit_code, code):
         final = exit_code is not None
         row = self.database.require_fight(db, run.fight_id)
-        code = code or row["stop_code"]
+        code = "timed_out" if row["stop_code"] == "timed_out" else code or row["stop_code"]
         if run.broken:
             code = code or "other"
             if final:

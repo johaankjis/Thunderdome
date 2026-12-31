@@ -564,3 +564,139 @@ time.sleep(0.5)
     again = rig.make()
     spin(again, lambda: again.finished)
     assert rig.report["cleaned"] is False
+
+
+class Died(Exception):
+    """Stands for the worker program ending at this exact point."""
+
+
+def test_a_worker_that_dies_while_killing_leftovers_never_calls_it_clean(rig, monkeypatch):
+    run = controller(rig, '''
+import subprocess
+child = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(60)"], start_new_session=True)
+(run / "orphan").write_text(str(child.pid))
+(run / "cleaned").touch()
+''')
+    client = rig.make()
+    spin(client, lambda: (run / "orphan").exists() and not client.running())
+    orphan = int((run / "orphan").read_text())
+    real = worker.signal_process
+
+    def die_after_kill(pid, start, sig):
+        real(pid, start, sig)
+        if pid == orphan:
+            raise Died
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "signal_process", die_after_kill)
+        with pytest.raises(Died):
+            client.make_report()
+    again = rig.make()
+    spin(again, lambda: worker.process_start(orphan) is None)
+    spin(again, lambda: again.finished)
+    assert rig.report["cleaned"] is False
+
+
+def test_a_failed_job_record_says_that_leftovers_were_killed(rig):
+    run = controller(rig, '''
+import subprocess
+subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(60)"], start_new_session=True)
+(run / "cleaned").touch()
+''')
+    client = rig.make()
+    spin(client, lambda: (run / "cleaned").exists() and not client.running())
+    client.failure("A test ended this job.")
+    client.supervise()
+    assert json.loads(next(rig.directory.glob("*.failed.json")).read_text())["forced"] is True
+
+
+@pytest.mark.parametrize("moment", ["before the signal", "after the signal", "after the save"])
+def test_a_stop_survives_a_worker_that_dies(rig, monkeypatch, moment):
+    run = controller(rig, '''
+def end(*_):
+    with (run / "terms").open("a") as out: out.write("term\\n")
+    time.sleep(0.5)
+    (run / "cleaned").touch()
+    sys.exit(3)
+signal.signal(signal.SIGTERM, end)
+(run / "ready").touch()
+while True: time.sleep(0.01)
+''')
+    monkeypatch.setattr(worker, "STOP_GRACE", 5)
+    client = rig.make()
+    spin(client, lambda: (run / "ready").exists())
+    rig.action = "stop"
+    client.heartbeat()
+    real_signal, real_save = worker.signal_process, client.save
+
+    def dying_signal(*args):
+        if moment == "after the signal":
+            real_signal(*args)
+        raise Died
+
+    def dying_save():
+        real_save()
+        raise Died
+
+    with monkeypatch.context() as patch:
+        if moment == "after the save":
+            patch.setattr(client, "save", dying_save)
+        else:
+            patch.setattr(worker, "signal_process", dying_signal)
+        with pytest.raises(Died):
+            client.supervise()
+    again = rig.make()
+    spin(again, lambda: again.finished)
+    client.child.wait(timeout=2)
+    assert (run / "terms").read_text() == "term\n"  # Asked again if needed, but the controller hears it once.
+    assert rig.report["cleaned"] is True and rig.report["exit_code"] == 3
+
+
+def test_a_local_stop_still_ends_a_stuck_controller_after_a_restart(rig, monkeypatch):
+    run = controller(rig, '''
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+(run / "ready").touch()
+while True: time.sleep(0.01)
+''')
+    monkeypatch.setattr(worker, "STOP_GRACE", 0.3)
+    client = rig.make()
+    spin(client, lambda: (run / "ready").exists())
+    client.stop = True
+    client.supervise()
+    again = rig.make()
+    spin(again, lambda: again.finished)
+    assert rig.report["cleaned"] is False
+
+
+@pytest.mark.parametrize("answer", ["exit 1", "printf 'not a token'", "true", "printf 'fm2_half'; exit 1"])
+def test_a_failed_renewal_keeps_the_working_settings(tmp_path, answer):
+    root = tmp_path / "project"
+    setup, fly, python = (root / name for name in (
+        "scripts/worker/setup", "scripts/experiments/0b3/tdfly", ".tools/venv/bin/python"))
+    for path in (setup, fly, python):
+        path.parent.mkdir(parents=True)
+    (root / "backend").symlink_to(worker.ROOT / "backend", target_is_directory=True)
+    python.symlink_to(sys.executable)
+    setup.write_bytes((worker.ROOT / "scripts/worker/setup").read_bytes())
+    fly.write_text("#!/bin/sh\nprintf fm2_first\n")
+    for path in (setup, fly):
+        path.chmod(0o755)
+
+    def run(url):
+        return subprocess.run([setup, "--new-key", "--fly-token", url], capture_output=True, timeout=20)
+
+    directory = root / ".tools/worker"
+    assert run("https://one.test").returncode == 0
+    before = worker.settings(directory)
+    assert before[2] == "fm2_first"
+    fly.write_text(f"#!/bin/sh\n{answer}\n")
+    result = run("https://two.test")
+    assert result.returncode == 1 and b"fm2_" not in result.stdout + result.stderr
+    assert worker.settings(directory) == before
+    fly.write_text("#!/bin/sh\nprintf fm2_second\n")
+    assert run("https://two.test").returncode == 0
+    after = worker.settings(directory)
+    assert (after[0], after[2]) == ("https://two.test", "fm2_second") and after[1] != before[1]
+    assert sorted(path.name for path in directory.iterdir()) == ["fly-token", "key", "url"]
+    assert all(path.stat().st_mode & 0o777 == 0o600 for path in directory.iterdir())
+    assert not list((root / ".tools").glob("worker-new-*"))

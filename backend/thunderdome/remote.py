@@ -239,8 +239,13 @@ class RemoteController(LiveController):
     def unsafe(self, db, fight_id):
         self.database.hold_exports(db, fight_id)
         row = self.database.require_fight(db, fight_id)
-        if row["stop_code"] != "unsafe_output":
+        if row["stop_code"] not in ("unsafe_output", "timed_out"):  # A timeout stays one. The hold tells the rest.
             self.request_stop(db, fight_id, "unsafe_output", self.clock())
+
+    @staticmethod
+    def had_unsafe_output(db, fight_id):
+        """The hold remembers it, also when the fight stops for another reason or the hold is lifted."""
+        return db.execute("SELECT 1 FROM export_holds WHERE fight_id = ?", (fight_id,)).fetchone() is not None
 
     def maintain(self, db):
         """Apply wall-clock deadlines even if the supervisor has been asleep."""
@@ -362,11 +367,11 @@ class RemoteController(LiveController):
                 if job["report"] is not None:
                     raise Problem(409, "job_reported", "This job has already been reported")
                 self.require_active(job)
-                row = self.database.require_fight(db, job["fight_id"])
+                unsafe = self.had_unsafe_output(db, job["fight_id"])
             if name not in FILES:
                 raise Problem(404, "not_found", "No file with that name")
             # An empty chunk sends nothing. With it the worker asks whether an earlier chunk arrived.
-            if row["stop_code"] == "unsafe_output" and (chunk or not offset):
+            if unsafe and (chunk or not offset):
                 raise Problem(422, "unsafe_output", "This fight has unsafe output")
             with self.folder(job["fight_id"]) as folder:
                 try:
@@ -542,10 +547,10 @@ class RemoteController(LiveController):
         exit_code = self.poll_exit(run)
         with self.database.transaction() as db:
             row = self.database.require_fight(db, run.fight_id)
+            stopped_unsafe = self.had_unsafe_output(db, run.fight_id)
             stored = [json.loads(event[0]) for event in db.execute(
                 "SELECT data FROM events WHERE fight_id = ? ORDER BY id", (run.fight_id,),
             )] if run.resuming else None
-        stopped_unsafe = row["stop_code"] == "unsafe_output"
         mismatch = False
         if run.resuming:
             try:
@@ -569,8 +574,8 @@ class RemoteController(LiveController):
                 self.unsafe(db, run.fight_id)
             if mismatch:
                 self.end(db, run.fight_id, self.finish_code(
-                    run, "unsafe_output" if stopped_unsafe or run.unsafe
-                    else "timed_out" if row["stop_code"] == "timed_out" else "referee_restarted"))
+                    run, "timed_out" if row["stop_code"] == "timed_out"
+                    else "unsafe_output" if stopped_unsafe or run.unsafe else "referee_restarted"))
                 self.run = None
             else:
                 self.advance(db, run, exit_code, code)
