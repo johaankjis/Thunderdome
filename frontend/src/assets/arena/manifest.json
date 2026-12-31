@@ -1,0 +1,388 @@
+{
+  "cell": {
+    "w": 176,
+    "h": 176,
+    "ax": 72,
+    "ay": 168
+  },
+  "cols": 8,
+  "tween": 2,
+  "clausCell": {
+    "w": 96,
+    "h": 128,
+    "ax": 48,
+    "ay": 122
+  },
+  "clausAnims": {
+    "idle": {
+      "start": 0,
+      "count": 4,
+      "ms": 210,
+      "loop": true
+    },
+    "ring": {
+      "start": 4,
+      "count": 6,
+      "ms": 55,
+      "loop": true
+    },
+    "read": {
+      "start": 10,
+      "count": 4,
+      "ms": 260,
+      "loop": true
+    },
+    "pointLeft": {
+      "start": 14,
+      "count": 4,
+      "ms": 130,
+      "loop": true
+    },
+    "pointRight": {
+      "start": 18,
+      "count": 4,
+      "ms": 130,
+      "loop": true
+    },
+    "both": {
+      "start": 22,
+      "count": 4,
+      "ms": 140,
+      "loop": true
+    },
+    "waveOff": {
+      "start": 26,
+      "count": 8,
+      "ms": 100,
+      "loop": true
+    },
+    "shrug": {
+      "start": 34,
+      "count": 4,
+      "ms": 260,
+      "loop": true
+    }
+  },
+  "anims": {
+    "walk": {
+      "start": 0,
+      "count": 8,
+      "ms": 65,
+      "loop": true
+    },
+    "idle": {
+      "start": 8,
+      "count": 8,
+      "ms": 85,
+      "loop": true
+    },
+    "guard": {
+      "start": 16,
+      "count": 4,
+      "ms": 110,
+      "loop": true
+    },
+    "think": {
+      "start": 20,
+      "count": 6,
+      "ms": 160,
+      "loop": true
+    },
+    "jab": {
+      "start": 26,
+      "count": 7,
+      "ms": 40,
+      "loop": false
+    },
+    "heavy": {
+      "start": 33,
+      "count": 11,
+      "ms": 45,
+      "loop": false
+    },
+    "block": {
+      "start": 44,
+      "count": 5,
+      "ms": 55,
+      "loop": false
+    },
+    "dodge": {
+      "start": 49,
+      "count": 5,
+      "ms": 55,
+      "loop": false
+    },
+    "hit": {
+      "start": 54,
+      "count": 8,
+      "ms": 75,
+      "loop": true
+    },
+    "cheer": {
+      "start": 62,
+      "count": 8,
+      "ms": 70,
+      "loop": true
+    },
+    "sad": {
+      "start": 70,
+      "count": 4,
+      "ms": 210,
+      "loop": true
+    },
+    "victory": {
+      "start": 74,
+      "count": 6,
+      "ms": 80,
+      "loop": true
+    },
+    "giftGive": {
+      "start": 80,
+      "count": 4,
+      "ms": 130,
+      "loop": true
+    },
+    "giftGot": {
+      "start": 84,
+      "count": 4,
+      "ms": 100,
+      "loop": true
+    },
+    "rest": {
+      "start": 88,
+      "count": 4,
+      "ms": 240,
+      "loop": true
+    }
+  },
+  "scene": {
+    "w": 480,
+    "h": 270,
+    "floorY": 236,
+    "refY": 208
+  },
+  "lights": [
+    [
+      13,
+      14,
+      0
+    ],
+    [
+      26,
+      18,
+      1
+    ],
+    [
+      39,
+      20,
+      2
+    ],
+    [
+      52,
+      22,
+      3
+    ],
+    [
+      64,
+      22,
+      0
+    ],
+    [
+      77,
+      20,
+      1
+    ],
+    [
+      90,
+      18,
+      2
+    ],
+    [
+      103,
+      14,
+      3
+    ],
+    [
+      377,
+      14,
+      0
+    ],
+    [
+      390,
+      18,
+      1
+    ],
+    [
+      402,
+      20,
+      2
+    ],
+    [
+      415,
+      22,
+      3
+    ],
+    [
+      428,
+      22,
+      0
+    ],
+    [
+      441,
+      20,
+      1
+    ],
+    [
+      453,
+      18,
+      2
+    ],
+    [
+      466,
+      14,
+      3
+    ],
+    [
+      21,
+      65,
+      0
+    ],
+    [
+      34,
+      66,
+      1
+    ],
+    [
+      47,
+      68,
+      2
+    ],
+    [
+      60,
+      68,
+      3
+    ],
+    [
+      73,
+      69,
+      0
+    ],
+    [
+      85,
+      69,
+      1
+    ],
+    [
+      98,
+      68,
+      2
+    ],
+    [
+      111,
+      68,
+      3
+    ],
+    [
+      124,
+      66,
+      0
+    ],
+    [
+      137,
+      65,
+      1
+    ],
+    [
+      343,
+      65,
+      2
+    ],
+    [
+      356,
+      66,
+      3
+    ],
+    [
+      369,
+      68,
+      0
+    ],
+    [
+      382,
+      68,
+      1
+    ],
+    [
+      395,
+      69,
+      2
+    ],
+    [
+      407,
+      69,
+      3
+    ],
+    [
+      420,
+      68,
+      0
+    ],
+    [
+      433,
+      68,
+      1
+    ],
+    [
+      446,
+      66,
+      2
+    ],
+    [
+      459,
+      65,
+      3
+    ]
+  ],
+  "windows": [
+    {
+      "x": 62,
+      "y": 70,
+      "w": 60,
+      "h": 58,
+      "r": 30
+    },
+    {
+      "x": 206,
+      "y": 72,
+      "w": 68,
+      "h": 62,
+      "r": 34
+    },
+    {
+      "x": 358,
+      "y": 70,
+      "w": 60,
+      "h": 58,
+      "r": 30
+    }
+  ],
+  "elfCell": {
+    "w": 34,
+    "h": 44,
+    "ax": 17,
+    "ay": 42
+  },
+  "fxCell": 32,
+  "fx": [
+    "burst0",
+    "burst1",
+    "burst2",
+    "star",
+    "question",
+    "bang",
+    "check",
+    "cross",
+    "ding",
+    "sweat"
+  ]
+}

@@ -38,3 +38,45 @@ Type checks the project and writes production files to `frontend/dist`.
 ```bash
 scripts/dev/npm --prefix frontend run build
 ```
+
+## The Ugly Sweater Showdown look
+
+The ring, the characters and the knit patterns are pixel art that is drawn by code. Nothing is traced or downloaded.
+
+- `art/build.mjs` paints every sprite sheet and tile with plain Node (no packages) and writes PNG files to `src/assets/arena/`. Run it again after changing anything in `art/`:
+
+  ```bash
+  node art/build.mjs
+  ```
+
+- `src/lib/arenaDirector.ts` decides what the three characters do. It is a pure function of the fight and its visible events, and it has unit tests. A punch is a file edit, a stumble is a failed test run of that fighter, and a winner only ever comes from the recorded decision.
+- Each key pose in `art/lib/poses.mjs` is followed by a blended in-between frame (`TWEEN` in `art/build.mjs`), and the stage moves the characters by screen pixels, so motion is smooth.
+- `src/components/arena/ArenaStage.tsx` draws the ring on one canvas. `src/lib/ticker.ts` is the only animation loop, and it stops while the tab is hidden.
+- `/preview` shows every ring state with made-up data. It calls no API and is linked from the Promoter's Office only.
+
+### Snow
+
+`src/lib/snow.ts` holds the rules (how a drift grows, how it is pushed, how much snow a window gets) and `src/components/snow/` draws them. Flakes and the drift lie behind the page panels; only thin caps on the top edges of panels are drawn in front. "Pause snow" and "Shovel the snow" are in the header. Nothing about the snow is stored.
+
+### Sound
+
+Sound is off until a visitor switches it on in the header, and the site works the same without it.
+
+- Sound effects are made in the browser with Web Audio in `src/lib/audio.ts`. They are original and add no files. The pre-fight jingle is the opening of "Jingle Bells" (James Pierpont, 1857, public domain). Each one follows a real event, with the same rules as the ring animation.
+- The music is downloaded only when music is switched on. One player loops the whole track until the visitor switches it off or leaves. Changing pages, fight stages and hidden tabs never stop or restart it, and switching it on again goes on from the same place.
+- The track is not in Git. Download it from its Pixabay page (below), then install it. The script accepts only the approved file, and `scripts/dev/make-release.sh` refuses to build without it. Without the track everything else works, and the music control says that it could not be loaded.
+
+  ```bash
+  scripts/dev/install-music.sh ~/Downloads/freegroove-christmas-snowball-fight-loop-125954.mp3
+  ```
+
+- The choices for music, sound effects and volume are kept in `localStorage` under `thunderdome.audio.v1`. That is the only thing the site stores in the browser.
+
+### Third-party assets and licences
+
+| Asset | Source | Licence |
+| --- | --- | --- |
+| Jersey 15 font (`@fontsource/jersey-15` 6.0.1, latin, weight 400) | Fontsource, font by Sarah Cadigan-Fried | SIL Open Font License 1.1 |
+| "Christmas Snowball Fight (loop)" by FreeGroove, 56 seconds, `public/audio/christmas-snowball-fight-loop.mp3` (not in Git) | [Pixabay, track 125954](https://pixabay.com/music/christmas-christmas-snowball-fight-loop-125954/) | [Pixabay Content License](https://pixabay.com/service/license-summary/) |
+
+The Pixabay terms, read on December 31, 2026 (last updated October 20, 2026), allow commercial and other use without credit. They forbid sharing the track on its own in its original form. Here it only plays as background to the site, and that is why the file stays out of the public repository.

@@ -1,8 +1,11 @@
 import React, { useMemo, useState } from 'react';
+import { directArena } from '../lib/arenaDirector';
 import {
   bugTypeLabel,
   eventTypeLabel,
+  fightKindLabel,
   fightStageInfo,
+  fightStatusBadge,
   formatClockMs,
   formatDurationMs,
   formatFightDate,
@@ -16,6 +19,8 @@ import {
   type ScheduledEvent,
 } from '../lib/replayTiming';
 import type { Corner, CornerId, Fight, FightEvent } from '../types/api';
+import { ArenaStage } from './arena/ArenaStage';
+import { useCalmSnow } from './snow/snowMood';
 import { KindBanner, StatusBadge } from './KindBanner';
 import { CornerStarIcon, RingRopes, RingsideBellIcon } from './RingsideArt';
 
@@ -152,6 +157,8 @@ export function Arena({
   approvalExpired = false,
 }: ArenaProps) {
   const [mobileCornerFilter, setMobileCornerFilter] = useState<'both' | 'a' | 'b'>('both');
+  // The snow falls calmly while a fight is really running.
+  useCalmSnow(mode === 'live' && fight.status === 'running');
 
   const safeEvents = useMemo(
     () =>
@@ -162,6 +169,12 @@ export function Arena({
         return true;
       }),
     [visibleEvents, decisionRevealed],
+  );
+
+  // The ring only ever shows what these events and this fight say.
+  const direction = useMemo(
+    () => directArena({ fight, mode, events: safeEvents, decisionRevealed }),
+    [fight, mode, safeEvents, decisionRevealed],
   );
 
   const ringEvents = useMemo(
@@ -212,17 +225,19 @@ export function Arena({
           <span className="bout-matchup__b">{fight.corners.b.tool_name}</span>
         </p>
 
-        <div className="bug-brief">
-          <h2 className="bug-brief__label">Bug report given to both corners</h2>
-          {fight.bug.report !== null ? (
-            <p className="bug-brief__text">{fight.bug.report}</p>
-          ) : (
-            <p className="bug-brief__text bug-brief__text--muted">
-              Bug report text was not included in this payload.
-            </p>
-          )}
-        </div>
       </header>
+
+      <ArenaStage
+        direction={direction}
+        eventCount={safeEvents.length}
+        names={{ a: fight.corners.a.tool_name, b: fight.corners.b.tool_name }}
+        kindLabel={`${fightKindLabel(fight.kind)} \u00b7 ${mode === 'replay' ? 'Replay' : fightStatusBadge(fight.status).label}`}
+        limitLabel={`${formatLimitMs(fight.limit_ms)} limit`}
+      />
+      <p className="ring-legend">
+        Moves show real events: a punch is an edit, a stumble is a failed test. Only the
+        referee&apos;s tests score.
+      </p>
 
       <section className="clock-bar" aria-label="Fight timer and controls">
         <div className="clock-display">
@@ -376,6 +391,19 @@ export function Arena({
             </div>
           </div>
         ) : null}
+      </section>
+
+      <section className="bug-brief-panel">
+        <div className="bug-brief">
+          <h2 className="bug-brief__label">Bug report given to both corners</h2>
+          {fight.bug.report !== null ? (
+            <p className="bug-brief__text">{fight.bug.report}</p>
+          ) : (
+            <p className="bug-brief__text bug-brief__text--muted">
+              Bug report text was not included in this payload.
+            </p>
+          )}
+        </div>
       </section>
 
       <RingRopes />

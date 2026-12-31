@@ -21,6 +21,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ "${#bugs[@]}" -eq 0 ] || umask 077
 [ -z "$(git status --porcelain)" ] || { echo "Commit first, so that the release matches one commit." >&2; exit 1; }
+scripts/dev/install-music.sh >/dev/null
 (cd frontend && ../scripts/dev/npm run build >/dev/null)
 rm -rf "$out"; mkdir -p "$out/backend"
 e=scripts/experiments/0b3

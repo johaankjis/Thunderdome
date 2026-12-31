@@ -76,6 +76,7 @@ export function ReplaysPage() {
   return (
     <div className="replays-page">
       <header className="page-header">
+        <p className="hero-kicker">Christmas Fight Archives</p>
         <h1 className="poster-title">Fight Replays</h1>
         <p className="page-intro">
           Every recorded bout, newest first. Every card labels whether it is an official fight, a

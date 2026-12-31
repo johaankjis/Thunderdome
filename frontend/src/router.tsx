@@ -119,6 +119,7 @@ export type MatchedRoute =
   | { name: 'replays' }
   | { name: 'scoreboard' }
   | { name: 'owner' }
+  | { name: 'preview' }
   | { name: 'not_found'; pathname: string };
 
 export function matchRoute(pathname: string): MatchedRoute {
@@ -134,6 +135,9 @@ export function matchRoute(pathname: string): MatchedRoute {
   }
   if (normalized === '/owner') {
     return { name: 'owner' };
+  }
+  if (normalized === '/preview') {
+    return { name: 'preview' };
   }
   const fightMatch = /^\/fights\/([^/]+)$/.exec(normalized);
   if (fightMatch && fightMatch[1]) {

@@ -22,6 +22,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // Art stays in its own files, never as base64 inside the scripts or styles.
+    assetsInlineLimit: 0,
   },
   test: {
     environment: 'jsdom',

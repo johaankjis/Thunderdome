@@ -1,5 +1,6 @@
+import { lazy, Suspense } from 'react';
 import { Layout } from './components/Layout';
-import { NotFoundState } from './components/StatusViews';
+import { LoadingState, NotFoundState } from './components/StatusViews';
 import { OwnerTokenProvider } from './lib/ownerAuth';
 import { FightPage } from './pages/FightPage';
 import { HomePage } from './pages/HomePage';
@@ -7,6 +8,11 @@ import { OwnerPage } from './pages/OwnerPage';
 import { ReplaysPage } from './pages/ReplaysPage';
 import { ScoreboardPage } from './pages/ScoreboardPage';
 import { matchRoute, RouterProvider, useRouter } from './router';
+
+// The synthetic preview is only for the owner, so it stays out of the first download.
+const PreviewPage = lazy(() =>
+  import('./pages/PreviewPage').then((module) => ({ default: module.PreviewPage })),
+);
 
 function AppRoutes() {
   const { location } = useRouter();
@@ -23,6 +29,12 @@ function AppRoutes() {
       return <ScoreboardPage />;
     case 'owner':
       return <OwnerPage />;
+    case 'preview':
+      return (
+        <Suspense fallback={<LoadingState message="Loading the preview..." />}>
+          <PreviewPage />
+        </Suspense>
+      );
     case 'not_found':
       return <NotFoundState />;
   }

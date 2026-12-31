@@ -1,8 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import clausBell from '../assets/arena/claus-bell.png';
+import reindeerReady from '../assets/arena/reindeer-ready.png';
+import ringArt from '../assets/arena/ring.png';
+import santaReady from '../assets/arena/santa-ready.png';
+import wallArt from '../assets/arena/wall.png';
 import { KindBadge, KindBanner, StatusBadge } from '../components/KindBanner';
 import { RingRopes } from '../components/RingsideArt';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusViews';
 import { ApiError, getFights } from '../lib/api';
+import { MASCOT_NAME, mascotsFor } from '../lib/arenaDirector';
 import {
   bugTypeLabel,
   decisionHeadline,
@@ -23,6 +29,43 @@ function mainEventCtaLabel(fight: Fight): string {
     return 'Watch replay';
   }
   return 'Open fight card';
+}
+
+/** The two mascots squaring up in the workshop. Decoration for the poster. */
+function PosterRing({ fight }: { fight: Fight }) {
+  const mascots = mascotsFor(fight.corners.a.tool, fight.corners.b.tool);
+  const art = (corner: 'a' | 'b') => {
+    const mascot = mascots[corner];
+    // Santa is drawn facing right and the reindeer facing left.
+    const turned = mascot === 'santa' ? corner === 'b' : corner === 'a';
+    return (
+      <div className={`hero-ring__fighter hero-ring__fighter--${corner}`}>
+        <img
+          className={`pixel-art hero-ring__${mascot}`}
+          src={mascot === 'santa' ? santaReady : reindeerReady}
+          alt={`${fight.corners[corner].tool_name} fights as ${MASCOT_NAME[mascot]}`}
+          style={turned ? { transform: 'scaleX(-1)' } : undefined}
+        />
+        <span className="hero-ring__role">
+          {mascot === 'santa' ? "Santa's Heavyweight" : 'The Rebel Reindeer'}
+        </span>
+      </div>
+    );
+  };
+  return (
+    <div
+      className="hero-ring pixel-art"
+      style={{ backgroundImage: `url(${ringArt}), url(${wallArt})` }}
+    >
+      <img
+        className="hero-ring__claus pixel-art"
+        src={clausBell}
+        alt="Mrs. Claus, the referee, with her bell"
+      />
+      {art('a')}
+      {art('b')}
+    </div>
+  );
 }
 
 export function HomePage() {
@@ -80,7 +123,8 @@ export function HomePage() {
     <div className="home-page">
       {mainEvent ? (
         <section className="hero-poster" aria-labelledby="main-event-heading">
-          <p className="hero-kicker">Main Event: Latest Bout</p>
+          <p className="hero-kicker">North Pole Championship. Main Event: Latest Bout</p>
+          <PosterRing fight={mainEvent} />
           <KindBanner kind={mainEvent.kind} />
 
           <div className="bout-poster__meta">

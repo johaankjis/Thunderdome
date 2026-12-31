@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import reindeerReady from '../assets/arena/reindeer-ready.png';
+import santaReady from '../assets/arena/santa-ready.png';
+import trophyArt from '../assets/arena/trophy.png';
 import { KindBanner } from '../components/KindBanner';
 import { EmptyState, ErrorState, LoadingState } from '../components/StatusViews';
 import { ApiError, getScoreboard } from '../lib/api';
@@ -84,7 +87,17 @@ function ToolScoreboardCard({ tool }: { tool: ToolRecord }) {
   return (
     <article className="tool-record-card">
       <header className="tool-record-card__head">
-        <h2 className="tool-record-card__name">{tool.tool_name}</h2>
+        <div className="tool-record-card__id">
+          {tool.tool === 'claude' || tool.tool === 'codex' ? (
+            <img
+              className="tool-record-card__mascot pixel-art"
+              src={tool.tool === 'claude' ? santaReady : reindeerReady}
+              alt=""
+              aria-hidden="true"
+            />
+          ) : null}
+          <h2 className="tool-record-card__name">{tool.tool_name}</h2>
+        </div>
         <span className="mono">{tool.tool}</span>
       </header>
 
@@ -210,7 +223,11 @@ export function ScoreboardPage() {
     <div className="scoreboard-page">
       <div className="scoreboard-controls">
         <div>
-          <h1 className="poster-title">Scoreboard</h1>
+          <p className="hero-kicker">North Pole Championship Standings</p>
+          <div className="standings-crest">
+            <img className="pixel-art" src={trophyArt} alt="" aria-hidden="true" width={64} height={88} />
+            <h1 className="poster-title">Scoreboard</h1>
+          </div>
           <p className="page-intro">
             Which coding tool is best on these fights. Official and sample records are never mixed.
             Setup tests are never scored.

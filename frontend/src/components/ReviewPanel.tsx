@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { ApiError, getOriginalPatch, getPrivateReview, ruleOnReview } from '../lib/api';
-import { formatOwnerError, foulCodeText, openReviews } from '../lib/format';
+import { formatOwnerError, foulCodeText, openReviews, reviewRulingLabel } from '../lib/format';
 import type { CornerId, Fight, PrivateReview, PrivateReviewCorner, Ruling } from '../types/api';
 import { parseUnifiedDiff } from '../lib/diff';
+import { NiceOrNaughtyList } from './DecisionPanel';
 import { DiffView } from './DiffView';
 
 export interface ReviewPanelProps {
@@ -131,6 +132,7 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
         a test. The owner decides on each point below whether the fix may count. The code then
         scores the fight and decides the winner.
       </p>
+      <NiceOrNaughtyList fight={fight} />
       {error ? (
         <p className="owner-inline-bar__error" role="alert">
           {error}
@@ -142,7 +144,29 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
         const seen = changes?.corners[key] ?? null;
         const locked = saving || !seen?.patch_sha256;
         if (open.length === 0) {
-          return null;
+          // A fix that failed grading is out already, so its points need no ruling.
+          const settled = corner.reviews.filter((review) => review.ruling === null);
+          if (corner.grade === null || corner.grade.valid || settled.length === 0) {
+            return null;
+          }
+          return (
+            <div key={key} className="review-corner">
+              <h3 className="scorecard-corner__name">
+                Corner {key.toUpperCase()}: {corner.tool_name}
+              </h3>
+              <ul className="foul-list">
+                {settled.map((review, index) => (
+                  <li key={index} className="foul-item foul-item--settled">
+                    <strong>
+                      {reviewRulingLabel(review, corner.grade, true)} Point:{' '}
+                      {foulCodeText(review.code)}
+                    </strong>
+                    <span className="foul-evidence mono">{review.evidence}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
         }
         return (
           <div key={key} className="review-corner">
@@ -153,8 +177,10 @@ export function ReviewPanel({ fight, token, onUpdated, onUnauthorized }: ReviewP
               {open.map(({ review, index }) => {
                 const id = `review-note-${key}-${index}`;
                 return (
-                  <li key={index} className="foul-item">
-                    <strong>TO CHECK: {foulCodeText(review.code)}</strong>
+                  <li key={index} className="foul-item foul-item--waiting">
+                    <strong>
+                      {reviewRulingLabel(review, corner.grade, true)}: {foulCodeText(review.code)}
+                    </strong>
                     <span className="foul-evidence mono">{review.evidence}</span>
                     {token !== null ? (
                       <div className="review-form">

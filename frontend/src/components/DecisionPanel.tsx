@@ -1,3 +1,8 @@
+import beltArt from '../assets/arena/belt.png';
+import clausList from '../assets/arena/claus-list.png';
+import reindeerChampion from '../assets/arena/reindeer-champion.png';
+import santaChampion from '../assets/arena/santa-champion.png';
+import { MASCOT_NAME, mascotsFor } from '../lib/arenaDirector';
 import {
   decisionHeadline,
   fightStageInfo,
@@ -5,10 +10,12 @@ import {
   formatScore,
   foulCodeText,
   invalidReasonText,
+  isWaitingForReview,
   noContestCodeExplanation,
   noContestCodeLabel,
+  reviewRulingLabel,
 } from '../lib/format';
-import type { Corner, Fight } from '../types/api';
+import type { Corner, CornerId, Fight } from '../types/api';
 import { DiffView } from './DiffView';
 
 export interface DecisionPanelProps {
@@ -19,18 +26,99 @@ export interface DecisionPanelProps {
   approvalExpired?: boolean;
 }
 
+/**
+ * The Nice or Naughty List: what the referee's tests have returned so far.
+ * A corner shows nothing until the API has sent its grade, and never what a hidden test holds.
+ */
+export function NiceOrNaughtyList({ fight }: { fight: Fight }) {
+  return (
+    <div className="naughty-list">
+      <img className="naughty-list__art pixel-art" src={clausList} alt="" aria-hidden="true" width={96} height={128} />
+      <div className="naughty-list__body">
+        <h3 className="fouls-box__title">Mrs. Claus&apos;s Nice or Naughty List</h3>
+        <div className="grade-rows">
+          {(['a', 'b'] as const).map((key) => {
+            const corner = fight.corners[key];
+            const grade = corner.grade;
+            return (
+              <div key={key} className="grade-row">
+                <p className="grade-row__name">
+                  Corner {key.toUpperCase()}: {corner.tool_name}
+                </p>
+                {grade ? (
+                  <dl>
+                    <div>
+                      <dt>Visible tests</dt>
+                      <dd className="tabular mono">
+                        {grade.visible.passed} / {grade.visible.total} passed
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Hidden tests</dt>
+                      <dd className="tabular mono">
+                        {grade.hidden.passed} / {grade.hidden.total} passed
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Fix</dt>
+                      <dd>{grade.valid ? 'Nice: valid fix' : 'Naughty: invalid fix'}</dd>
+                    </div>
+                  </dl>
+                ) : (
+                  <p className="points-none">Not graded yet.</p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The belt and the championship sweater. Shown only for the corner the decision names. */
+function Prize({ fight, winner }: { fight: Fight; winner: CornerId }) {
+  const mascot = mascotsFor(fight.corners.a.tool, fight.corners.b.tool)[winner];
+  return (
+    <figure className="prize">
+      <div className="prize__art">
+        <img
+          className="pixel-art"
+          src={mascot === 'santa' ? santaChampion : reindeerChampion}
+          alt=""
+          aria-hidden="true"
+        />
+        <img className="pixel-art prize__belt" src={beltArt} alt="" aria-hidden="true" />
+      </div>
+      <figcaption>
+        <div className="prize__caption">
+          {fight.corners[winner].tool_name}, as {MASCOT_NAME[mascot]}, takes the Ugly Sweater
+          Championship belt and sweater
+        </div>
+        <div className="prize__kind">
+          {fight.kind === 'sample'
+            ? 'Sample data: stand-in tools, not a real fight and not a real title.'
+            : 'For this one official fight. Best on these fights is on the scoreboard.'}
+        </div>
+      </figcaption>
+    </figure>
+  );
+}
+
 function CornerScorecard({
   corner,
   isWinner,
   isExperiment,
   isNoContest,
   reasonCode,
+  waiting,
 }: {
   corner: Corner;
   isWinner: boolean;
   isExperiment: boolean;
   isNoContest: boolean;
   reasonCode: string | null;
+  waiting: boolean;
 }) {
   const grade = corner.grade;
   const score = isExperiment || isNoContest ? null : corner.score;
@@ -181,14 +269,22 @@ function CornerScorecard({
             <h4 className="fouls-box__title">Manual review</h4>
             <ul className="foul-list">
               {corner.reviews.map((review, index) => (
-                <li key={`${review.code}-${index}`} className="foul-item">
+                <li
+                  key={`${review.code}-${index}`}
+                  className={`foul-item${
+                    review.ruling === 'allowed'
+                      ? ' foul-item--allowed'
+                      : review.ruling === 'foul'
+                        ? ''
+                        : grade !== null && !grade.valid
+                          ? ' foul-item--settled'
+                          : ' foul-item--waiting'
+                  }`}
+                >
                   <strong>
-                    {review.ruling === 'foul'
-                      ? 'RULED A FOUL'
-                      : review.ruling === 'allowed'
-                        ? 'ALLOWED'
-                        : 'NOT RULED ON'}
-                    : {foulCodeText(review.code)}
+                    {review.ruling === null && grade !== null && !grade.valid
+                      ? `${reviewRulingLabel(review, grade, waiting)} Point: ${foulCodeText(review.code)}`
+                      : `${reviewRulingLabel(review, grade, waiting)}: ${foulCodeText(review.code)}`}
                   </strong>
                   <span className="foul-evidence mono">{review.evidence}</span>
                   {review.note ? <span>{review.note}</span> : null}
@@ -249,6 +345,7 @@ export function DecisionPanel({
                   ? 'Both corners have stopped. The referee is grading patches against visible and hidden tests.'
                   : 'Fight in progress. Both patches will be graded against hidden tests after the fighters stop.'}
         </p>
+        {fight.status === 'grading' ? <NiceOrNaughtyList fight={fight} /> : null}
       </section>
     );
   }
@@ -272,6 +369,8 @@ export function DecisionPanel({
                 : ' decision-banner--neutral'
         }`}
       >
+        <div className="decision-banner__body">
+        <div className="decision-banner__text">
         <p className="decision-banner__kicker">
           {isNoContest
             ? 'OFFICIAL RULING'
@@ -309,6 +408,9 @@ export function DecisionPanel({
             Setup test, not scored. No winner, points, or belt are awarded for setup tests.
           </p>
         ) : null}
+        </div>
+        {winnerCorner ? <Prize fight={fight} winner={winnerCorner} /> : null}
+        </div>
       </div>
 
       <div className="scorecard-grid">
@@ -318,6 +420,7 @@ export function DecisionPanel({
           isExperiment={isExperiment}
           isNoContest={isNoContest}
           reasonCode={decision?.reason_code ?? null}
+          waiting={isWaitingForReview(fight)}
         />
         <CornerScorecard
           corner={fight.corners.b}
@@ -325,6 +428,7 @@ export function DecisionPanel({
           isExperiment={isExperiment}
           isNoContest={isNoContest}
           reasonCode={decision?.reason_code ?? null}
+          waiting={isWaitingForReview(fight)}
         />
       </div>
 

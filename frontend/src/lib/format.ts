@@ -126,6 +126,27 @@ export function openReviews(corner: Corner): { review: Review; index: number }[]
     : [];
 }
 
+/**
+ * The words for one point of a manual review.
+ * A fix that failed grading needs no ruling, so it must not read as if one is missing.
+ */
+export function reviewRulingLabel(
+  review: Review,
+  grade: Corner['grade'],
+  waiting: boolean,
+): string {
+  if (review.ruling === 'foul') {
+    return 'RULED A FOUL';
+  }
+  if (review.ruling === 'allowed') {
+    return 'ALLOWED';
+  }
+  if (grade !== null && !grade.valid) {
+    return 'No ruling needed: this fix failed grading.';
+  }
+  return waiting ? 'WAITING FOR A RULING' : 'NOT RULED ON';
+}
+
 export function isWaitingForReview(fight: Fight): boolean {
   return (
     fight.status === 'grading' &&

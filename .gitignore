@@ -12,3 +12,6 @@ auth.json
 __pycache__/
 .pytest_cache/
 node_modules/
+
+# Third-party music. Install it with scripts/dev/install-music.sh
+/frontend/public/audio/

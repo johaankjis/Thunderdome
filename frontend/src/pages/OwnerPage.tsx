@@ -753,11 +753,15 @@ export function OwnerPage() {
   return (
     <div className="owner-page">
       <header className="page-header">
-        <p className="hero-kicker">Owner Controls</p>
+        <p className="hero-kicker">Santa&apos;s Workshop: Owner Controls</p>
         <h1 className="poster-title">Promoter's Office</h1>
         <p className="page-intro">
           Start or cancel live fights and check Box exports. Your owner token stays in memory for
           this tab only and is never saved to storage, cookies, or the address bar.
+        </p>
+        <p className="owner-preview-link">
+          <Link to="/preview">Open the synthetic arena preview</Link>: every ring state with made-up
+          data. It calls no API and starts nothing.
         </p>
       </header>
 
@@ -1316,7 +1320,8 @@ export function OwnerPage() {
                 )}
               </section>
 
-              <section className="owner-card" aria-labelledby="exports-heading">
+              <section className="owner-card owner-card--gifts" aria-labelledby="exports-heading">
+                <p className="hero-kicker">The gift-wrapping station</p>
                 <h2 id="exports-heading" className="section-heading">
                   Box Exports
                 </h2>
@@ -1386,6 +1391,10 @@ export function OwnerPage() {
                               return (
                                 <tr key={item.fight_id}>
                                   <th scope="row" className="mono">
+                                    <span
+                                      className={`gift-parcel gift-parcel--${item.status}`}
+                                      aria-hidden="true"
+                                    />
                                     <Link to={`/fights/${encodeURIComponent(item.fight_id)}`}>
                                       {item.fight_id}
                                     </Link>
@@ -1395,14 +1404,14 @@ export function OwnerPage() {
                                       {waitingForApproval ? 'Waiting for your approval' : exportStatusLabel(item.status)}
                                     </span>
                                   </td>
-                                  <td className="tabular mono">
+                                  <td className="tabular mono" data-label="Files">
                                     {item.files_done} / {item.files_total}
                                   </td>
-                                  <td className="tabular mono">{item.attempts}</td>
-                                  <td className="export-error-cell">
+                                  <td className="tabular mono" data-label="Attempts">{item.attempts}</td>
+                                  <td className="export-error-cell" data-label="Last error">
                                     {item.last_error ?? 'None'}
                                   </td>
-                                  <td className="tabular">
+                                  <td className="tabular" data-label="Finished">
                                     {item.finished_at
                                       ? formatUtcDate(item.finished_at)
                                       : 'Not finished'}
