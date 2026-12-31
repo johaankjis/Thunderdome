@@ -336,7 +336,8 @@ while True: time.sleep(0.02)
         assert not client.job_path.exists()
     else:
         assert rig.report["cleaned"] == (action != "ignore")
-        assert rig.report["exit_code"] == (None if action == "ignore" else 3)
+        # The launcher is killed with the controller. It sometimes writes the kill down first.
+        assert rig.report["exit_code"] in ((None, -9) if action == "ignore" else (3,))
 
 
 def test_disconnect_does_not_stop_controller(rig):
