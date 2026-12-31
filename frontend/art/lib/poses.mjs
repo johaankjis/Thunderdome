@@ -145,4 +145,68 @@ export const ANIMS = {
       f({ lean: 0.03, dy: -1, footB: [-13, 0], footL: [13, 0], gloveB: [-17, 36], gloveL: [15, 36], face: 'calm' }),
     ],
   },
+  // ---- Decoration only. These poses never stand for a recorded event. ----------------------
+  // On the toes with the guard up: the footwork between everything else.
+  bounce: {
+    ms: 110,
+    loop: true,
+    frames: [
+      f({ dy: 2, lean: 0.16, gloveB: [-3, -5], gloveL: [25, -6], face: 'calm' }),
+      f({ dy: -3, lean: 0.14, gloveB: [-3, -7], gloveL: [25, -8], footB: [-22, -3], footL: [22, -3], face: 'calm' }),
+      f({ dy: -5, lean: 0.14, gloveB: [-4, -8], gloveL: [24, -9], footB: [-20, -5], footL: [20, -5], face: 'calm' }),
+      f({ dy: -1, lean: 0.16, gloveB: [-3, -6], gloveL: [25, -7], footB: [-23, -1], footL: [23, -1], face: 'calm' }),
+    ],
+  },
+  duck: {
+    ms: 95,
+    loop: false,
+    frames: [
+      f({ dy: 6, lean: 0.3, gloveB: [0, -2], gloveL: [24, -2], face: 'hmm' }),
+      f({ dy: 16, lean: 0.5, headY: 3, gloveB: [4, 4], gloveL: [24, 4], footB: [-26, 0], footL: [26, 0], face: 'shut' }),
+      f({ dy: 18, lean: 0.52, headY: 4, gloveB: [4, 5], gloveL: [24, 5], footB: [-26, 0], footL: [26, 0], face: 'shut' }),
+      f({ dy: 8, lean: 0.3, gloveB: [0, -2], gloveL: [24, -3], face: 'calm' }),
+    ],
+  },
+  // A low straight punch, for variety beside the jab.
+  body: {
+    ms: 85,
+    loop: false,
+    frames: [
+      f({ hipX: -3, dy: 5, lean: 0.2, gloveL: [18, 10], gloveB: [-4, -4] }),
+      f({ hipX: 5, dy: 9, lean: 0.4, twist: -0.3, gloveL: [48, 16], sizeL: 1.1, footL: [29, 0], gloveB: [-2, -6], mouth: 'grit' }),
+      f({ hipX: 7, dy: 10, lean: 0.44, twist: -0.35, gloveL: [54, 17], sizeL: 1.18, footL: [30, 0], gloveB: [-2, -6], mouth: 'grit' }),
+      f({ hipX: 3, dy: 6, lean: 0.26, gloveL: [34, 8], gloveB: [-3, -5] }),
+    ],
+  },
+  // Before the bell: a stretch, and a fuss with the gloves.
+  stretch: {
+    ms: 270,
+    loop: true,
+    frames: [
+      f({ lean: -0.1, tilt: -0.1, dy: -2, footB: [-18, 0], footL: [18, 0], gloveB: [-14, -34], gloveL: [18, -36], face: 'calm', ...UP }),
+      f({ lean: 0.05, dy: -3, footB: [-18, 0], footL: [18, 0], gloveB: [-8, -38], gloveL: [24, -38], face: 'calm', ...UP }),
+      f({ lean: 0.22, tilt: 0.1, dy: -2, footB: [-18, 0], footL: [18, 0], gloveB: [0, -36], gloveL: [32, -32], face: 'calm', ...UP }),
+      f({ lean: 0.05, dy: -3, footB: [-18, 0], footL: [18, 0], gloveB: [-8, -38], gloveL: [24, -38], face: 'calm', ...UP }),
+    ],
+  },
+  gloves: {
+    ms: 240,
+    loop: true,
+    frames: [
+      f({ lean: 0.1, footB: [-18, 0], footL: [18, 0], gloveB: [8, 8], gloveL: [18, 8], face: 'calm' }),
+      f({ lean: 0.12, dy: 1, footB: [-18, 0], footL: [18, 0], gloveB: [11, 9], gloveL: [15, 7], face: 'calm' }),
+      f({ lean: 0.1, footB: [-18, 0], footL: [18, 0], gloveB: [8, 6], gloveL: [18, 10], face: 'hmm' }),
+    ],
+  },
+  // Waiting for the grade: gloves at the mouth, shifting from foot to foot.
+  nervous: {
+    ms: 300,
+    loop: true,
+    frames: [
+      f({ lean: 0.08, hipX: -2, footB: [-15, 0], footL: [15, 0], gloveB: [4, -6], gloveL: [18, -6], face: 'hmm', mouth: 'oh' }),
+      f({ lean: 0.08, dy: 1, footB: [-15, 0], footL: [15, -2], gloveB: [5, -7], gloveL: [17, -5], tilt: -0.06, face: 'hmm', mouth: 'grit' }),
+      f({ lean: 0.1, hipX: 2, footB: [-15, 0], footL: [15, 0], gloveB: [4, -5], gloveL: [18, -7], tilt: 0.06, face: 'hmm', mouth: 'oh' }),
+      f({ lean: 0.08, dy: 1, footB: [-15, -2], footL: [15, 0], gloveB: [5, -6], gloveL: [17, -6], face: 'hmm', mouth: 'grit' }),
+    ],
+  },
 };

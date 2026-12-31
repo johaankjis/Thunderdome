@@ -20,44 +20,50 @@
       "ms": 210,
       "loop": true
     },
-    "ring": {
+    "ready": {
       "start": 4,
+      "count": 4,
+      "ms": 190,
+      "loop": true
+    },
+    "ring": {
+      "start": 8,
       "count": 6,
       "ms": 55,
       "loop": true
     },
     "read": {
-      "start": 10,
+      "start": 14,
       "count": 4,
       "ms": 260,
       "loop": true
     },
     "pointLeft": {
-      "start": 14,
-      "count": 4,
-      "ms": 130,
-      "loop": true
-    },
-    "pointRight": {
       "start": 18,
       "count": 4,
       "ms": 130,
       "loop": true
     },
-    "both": {
+    "pointRight": {
       "start": 22,
+      "count": 4,
+      "ms": 130,
+      "loop": true
+    },
+    "both": {
+      "start": 26,
       "count": 4,
       "ms": 140,
       "loop": true
     },
     "waveOff": {
-      "start": 26,
+      "start": 30,
       "count": 8,
       "ms": 100,
       "loop": true
     },
     "shrug": {
-      "start": 34,
+      "start": 38,
       "count": 4,
       "ms": 260,
       "loop": true
@@ -152,6 +158,42 @@
       "start": 88,
       "count": 4,
       "ms": 240,
+      "loop": true
+    },
+    "bounce": {
+      "start": 92,
+      "count": 8,
+      "ms": 55,
+      "loop": true
+    },
+    "duck": {
+      "start": 100,
+      "count": 7,
+      "ms": 47.5,
+      "loop": false
+    },
+    "body": {
+      "start": 107,
+      "count": 7,
+      "ms": 42.5,
+      "loop": false
+    },
+    "stretch": {
+      "start": 114,
+      "count": 8,
+      "ms": 135,
+      "loop": true
+    },
+    "gloves": {
+      "start": 122,
+      "count": 6,
+      "ms": 120,
+      "loop": true
+    },
+    "nervous": {
+      "start": 128,
+      "count": 8,
+      "ms": 150,
       "loop": true
     }
   },

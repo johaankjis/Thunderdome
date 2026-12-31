@@ -49,7 +49,8 @@ The ring, the characters and the knit patterns are pixel art that is drawn by co
   node art/build.mjs
   ```
 
-- `src/lib/arenaDirector.ts` decides what the three characters do. It is a pure function of the fight and its visible events, and it has unit tests. A punch is a file edit, a stumble is a failed test run of that fighter, and a winner only ever comes from the recorded decision.
+- `src/lib/arenaDirector.ts` decides what the three characters do. It is a pure function of the fight and its visible events, and it has unit tests. A big punch with an EDIT tag is a file edit, a stumble is a failed test run of that fighter, and a winner only ever comes from the recorded decision.
+- `src/lib/choreography.ts` is the sparring the fighters do for show between recorded events. It is a pure function of the fight ID and a clock, it reads no event, and its tests prove that both corners get the same attacks, defences and time on the front foot. It never uses a pose that carries meaning and it makes no sound. A recorded event always plays on top of it.
 - Each key pose in `art/lib/poses.mjs` is followed by a blended in-between frame (`TWEEN` in `art/build.mjs`), and the stage moves the characters by screen pixels, so motion is smooth.
 - `src/components/arena/ArenaStage.tsx` draws the ring on one canvas. `src/lib/ticker.ts` is the only animation loop, and it stops while the tab is hidden.
 - `/preview` shows every ring state with made-up data. It calls no API and is linked from the Promoter's Office only.

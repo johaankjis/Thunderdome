@@ -301,16 +301,50 @@ describe('the end of a fight comes only from the recorded decision', () => {
   });
 });
 
+describe('the tag at a fighter', () => {
+  const tagOf = (event: ScheduledEvent, corner: CornerId = 'a') => live(running(), [bell(), event]).fighters[corner].tag;
+
+  it('names the recorded event with facts from the event only', () => {
+    expect(tagOf(edit('a'))).toBe('EDIT');
+    expect(tagOf(edit('a', 2, 1))).toBe('EDIT: 3 FILES');
+    expect(tagOf(tests('a', 3, 2))).toBe('2 TESTS FAILED');
+    expect(tagOf(tests('a', 3, 1))).toBe('1 TEST FAILED');
+    expect(tagOf(tests('a', 4, 0))).toBe('4 TESTS PASSED');
+    expect(tagOf(read('a'))).toBe('READ');
+    expect(tagOf(search('a'))).toBe('SEARCH');
+    expect(tagOf(finished('a'))).toBe('FINISHED');
+    expect(tagOf(timeout('a'))).toBe('TIME UP');
+  });
+
+  it('gives no tag to a fighter without a recorded move', () => {
+    expect(tagOf(edit('a'), 'b')).toBeNull();
+    expect(tagOf(message('a'))).toBeNull();
+    expect(tagOf(command('a'))).toBeNull();
+    const direction = live(running(), []);
+    expect(direction.fighters.a.tag).toBeNull();
+    expect(direction.fighters.b.tag).toBeNull();
+  });
+
+  it('says in the text alternative that the sparring means nothing', () => {
+    expect(live(running(), [bell(), edit('a')]).description).toContain(
+      'Between recorded events the fighters spar for show: that means nothing.',
+    );
+    expect(replay(realPair, [], true).description).not.toContain('spar for show');
+  });
+});
+
 describe('playing a move', () => {
   it('plays a fresh move and then settles', () => {
-    expect(poseForMove('jab', 0)).toBe('jab');
+    // A recorded edit is the big wind-up punch. The plain jab belongs to the sparring.
+    expect(poseForMove('jab', 0)).toBe('heavy');
     expect(poseForMove('jab', 5000)).toBe('guard');
     expect(poseForMove('stumble', 100)).toBe('hit');
     expect(poseForMove('stumble', 60000)).toBe('idle');
     expect(poseForMove('cheer', 100)).toBe('cheer');
     expect(poseForMove('think', 100)).toBe('think');
     expect(poseForMove('think', 60000)).toBe('idle');
-    expect(poseForMove('combo', 100)).toBe('jab');
+    expect(poseForMove('combo', 100)).toBe('heavy');
+    expect(poseForMove('combo', 700)).toBe('jab');
     expect(poseForMove('combo', 1000)).toBe('heavy');
     expect(poseForMove('combo', 9000)).toBe('guard');
   });

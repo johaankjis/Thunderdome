@@ -157,6 +157,9 @@ export function Arena({
   approvalExpired = false,
 }: ArenaProps) {
   const [mobileCornerFilter, setMobileCornerFilter] = useState<'both' | 'a' | 'b'>('both');
+  // Counts the jumps in a replay, so that the ring shows a settled picture after one
+  // instead of playing the move of an event that the viewer jumped over.
+  const [seeks, setSeeks] = useState(0);
   // The snow falls calmly while a fight is really running.
   useCalmSnow(mode === 'live' && fight.status === 'running');
 
@@ -233,10 +236,13 @@ export function Arena({
         names={{ a: fight.corners.a.tool_name, b: fight.corners.b.tool_name }}
         kindLabel={`${fightKindLabel(fight.kind)} \u00b7 ${mode === 'replay' ? 'Replay' : fightStatusBadge(fight.status).label}`}
         limitLabel={`${formatLimitMs(fight.limit_ms)} limit`}
+        seed={fight.id}
+        seekCount={seeks}
+        playing={mode === 'replay' && replayControls ? replayControls.isPlaying : true}
       />
       <p className="ring-legend">
-        Moves show real events: a punch is an edit, a stumble is a failed test. Only the
-        referee&apos;s tests score.
+        The sparring is for show and means nothing. A move with a tag is a recorded event: EDIT
+        is a big punch, TESTS FAILED is a stumble. Only the referee&apos;s tests score.
       </p>
 
       <section className="clock-bar" aria-label="Fight timer and controls">
@@ -327,7 +333,10 @@ export function Arena({
               <button
                 type="button"
                 className="btn btn--secondary"
-                onClick={replayControls.onRestart}
+                onClick={() => {
+                  setSeeks((count) => count + 1);
+                  replayControls.onRestart();
+                }}
               >
                 Restart
               </button>
@@ -351,7 +360,10 @@ export function Arena({
               <button
                 type="button"
                 className="btn btn--gold"
-                onClick={replayControls.onSkipToDecision}
+                onClick={() => {
+                  setSeeks((count) => count + 1);
+                  replayControls.onSkipToDecision();
+                }}
                 disabled={replayControls.decisionRevealed}
               >
                 {replayControls.decisionRevealed ? 'At the decision' : 'Skip to the decision'}
@@ -368,7 +380,10 @@ export function Arena({
                 min={0}
                 max={Math.max(1, replayControls.durationMs)}
                 value={Math.min(replayControls.currentMs, Math.max(1, replayControls.durationMs))}
-                onChange={(event) => replayControls.onScrub(Number(event.target.value))}
+                onChange={(event) => {
+                  setSeeks((count) => count + 1);
+                  replayControls.onScrub(Number(event.target.value));
+                }}
                 className="replay-scrubber__input"
               />
               <div className="replay-scrubber__times tabular mono">

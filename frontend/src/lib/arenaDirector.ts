@@ -2,8 +2,11 @@
 // It is pure: the same fight and the same events always give the same picture, whether the
 // events arrived live, were replayed, or the page was reloaded in the middle of a fight.
 //
-// The moves are decoration. A punch means "this tool edited a file". It never means damage,
+// The moves are decoration. A big punch means "this tool edited a file". It never means damage,
 // an advantage or a score. Only the referee's tests score a fight.
+//
+// Between recorded events the stage also lets the fighters spar for show. That layer lives in
+// choreography.ts, reads no event, and never uses a pose or a tag that is decided here.
 import type { ScheduledEvent } from './replayTiming';
 import type { CornerId, Fight, FightEvent } from '../types/api';
 import { isWaitingForReview } from './format';
@@ -57,6 +60,11 @@ export interface FighterBeat {
   eventId: number | null;
   /** One short line that says which real event the move stands for. */
   why: string;
+  /**
+   * A few words to show at the fighter while the move plays, such as EDIT or 2 TESTS FAILED.
+   * Only moves that come from a recorded event have one, and it holds only facts of that event.
+   */
+  tag: string | null;
 }
 
 export interface ArenaDirection {
@@ -110,36 +118,44 @@ function isTerminal(event: FightEvent): boolean {
 }
 
 /** The move for one event of a corner, or null when the event says nothing about the ring. */
-function moveForEvent(event: FightEvent): { move: FighterMove; why: string } | null {
+function moveForEvent(event: FightEvent): { move: FighterMove; why: string; tag: string | null } | null {
   switch (event.type) {
     case 'file_read':
       return event.data.action === 'search'
-        ? { move: 'guard', why: 'it searched the code' }
-        : { move: 'think', why: 'it read a file' };
+        ? { move: 'guard', why: 'it searched the code', tag: 'SEARCH' }
+        : { move: 'think', why: 'it read a file', tag: 'READ' };
     case 'file_edit': {
       const files = event.data.paths.length + event.data.other_files;
       return files > 1
-        ? { move: 'combo', why: `it edited ${files} files` }
-        : { move: 'jab', why: 'it edited a file' };
+        ? { move: 'combo', why: `it edited ${files} files`, tag: `EDIT: ${files} FILES` }
+        : { move: 'jab', why: 'it edited a file', tag: 'EDIT' };
     }
     case 'test_run':
       if (event.data.failed > 0) {
-        return { move: 'stumble', why: `its own test run had ${event.data.failed} failed` };
+        return {
+          move: 'stumble',
+          why: `its own test run had ${event.data.failed} failed`,
+          tag: `${event.data.failed} ${event.data.failed === 1 ? 'TEST' : 'TESTS'} FAILED`,
+        };
       }
       if (event.data.passed > 0) {
-        return { move: 'cheer', why: `its own test run passed all ${event.data.passed}` };
+        return {
+          move: 'cheer',
+          why: `its own test run passed all ${event.data.passed}`,
+          tag: `${event.data.passed} ${event.data.passed === 1 ? 'TEST' : 'TESTS'} PASSED`,
+        };
       }
-      return { move: 'idle', why: 'it ran tests' };
+      return { move: 'idle', why: 'it ran tests', tag: null };
     case 'message':
-      return { move: 'idle', why: 'it wrote a message' };
+      return { move: 'idle', why: 'it wrote a message', tag: null };
     case 'command':
-      return { move: 'idle', why: 'it ran a command' };
+      return { move: 'idle', why: 'it ran a command', tag: null };
     case 'finished':
-      return { move: 'corner', why: 'it finished' };
+      return { move: 'corner', why: 'it finished', tag: 'FINISHED' };
     case 'timeout':
-      return { move: 'corner', why: 'it ran out of time' };
+      return { move: 'corner', why: 'it ran out of time', tag: 'TIME UP' };
     case 'crash':
-      return { move: 'corner', why: 'it stopped with an error' };
+      return { move: 'corner', why: 'it stopped with an error', tag: 'STOPPED' };
     default:
       return null;
   }
@@ -160,18 +176,18 @@ function cornerBeat(
     if (!mapped) {
       continue;
     }
-    const beat: FighterBeat = { mascot, move: mapped.move, eventId: event.id, why: mapped.why };
+    const beat: FighterBeat = { mascot, move: mapped.move, eventId: event.id, why: mapped.why, tag: mapped.tag };
     if (isTerminal(event)) {
       done = beat;
     }
     latest = beat;
   }
   // A fighter that has stopped stays in its corner, whatever arrives later.
-  return done ?? latest ?? { mascot, move: 'idle', eventId: null, why: 'nothing new' };
+  return done ?? latest ?? { mascot, move: 'idle', eventId: null, why: 'nothing new', tag: null };
 }
 
 function still(mascot: Mascot, move: FighterMove, why: string): FighterBeat {
-  return { mascot, move, eventId: null, why };
+  return { mascot, move, eventId: null, why, tag: null };
 }
 
 const MOVE_TEXT: Record<FighterMove, string> = {
@@ -215,7 +231,9 @@ function describe(
   };
   const kind =
     fight.kind === 'sample' ? 'Sample data' : fight.kind === 'experiment' ? 'Setup test' : 'Official fight';
-  return `${kind}, ${mode === 'live' ? 'live view' : 'replay'}. ${plate}. ${line('a')} ${line('b')} ${REFEREE_TEXT[referee]}`;
+  // While the fight is on, the fighters also spar for show between the recorded events.
+  const sparring = plate === 'Fight' ? ' Between recorded events the fighters spar for show: that means nothing.' : '';
+  return `${kind}, ${mode === 'live' ? 'live view' : 'replay'}. ${plate}. ${line('a')} ${line('b')} ${REFEREE_TEXT[referee]}${sparring}`;
 }
 
 export function directArena({ fight, mode, events, decisionRevealed }: DirectorInput): ArenaDirection {
@@ -404,10 +422,10 @@ export const MOVE_MS: Record<FighterMove, number> = {
   offstage: 0,
   entrance: 0,
   idle: 0,
-  think: 5200,
-  guard: 4200,
-  jab: 620,
-  combo: 1500,
+  think: 1800,
+  guard: 1400,
+  jab: 760,
+  combo: 1700,
   stumble: 2100,
   cheer: 2100,
   corner: 0,
@@ -432,13 +450,15 @@ export function poseForMove(move: FighterMove, ageMs: number | null): Pose {
       return fresh ? 'think' : 'idle';
     case 'guard':
       return fresh ? 'guard' : 'idle';
+    // A recorded edit is always the big wind-up punch. The sparring never uses that punch,
+    // so an edit can be told from decoration at a glance.
     case 'jab':
-      return fresh ? 'jab' : 'guard';
+      return fresh ? 'heavy' : 'guard';
     case 'combo':
       if (!fresh || ageMs === null) {
         return 'guard';
       }
-      return ageMs < 330 || (ageMs >= 420 && ageMs < 750) ? 'jab' : ageMs >= 840 ? 'heavy' : 'guard';
+      return ageMs < 540 ? 'heavy' : ageMs < 900 ? 'jab' : ageMs < 950 ? 'guard' : 'heavy';
     case 'stumble':
       return fresh ? 'hit' : 'idle';
     case 'cheer':

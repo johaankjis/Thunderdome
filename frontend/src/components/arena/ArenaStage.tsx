@@ -10,6 +10,7 @@ import wallUrl from '../../assets/arena/wall.png';
 import {
   canReact,
   freshCorners,
+  MOVE_MS,
   poseForMove,
   reactionTo,
   type ArenaDirection,
@@ -19,7 +20,8 @@ import {
   type Pose,
   type RefereeMove,
 } from '../../lib/arenaDirector';
-import { audio, soundForMove, soundForPhase } from '../../lib/audio';
+import { audio, soundForMove, soundForPhase, type SoundName } from '../../lib/audio';
+import { NEUTRAL, SOLO_REACH, soloAt, soloDistance, sparAt, warmUpAt } from '../../lib/choreography';
 import { canvasWorks, onTick, prefersReducedMotion } from '../../lib/ticker';
 import type { CornerId } from '../../types/api';
 
@@ -60,7 +62,21 @@ const smooth = (edge0: number, edge1: number, x: number): number => {
 const bump = (x: number, a: number, b: number, c: number, d: number): number =>
   smooth(a, b, x) * (1 - smooth(c, d, x));
 
-const POSE_ANIM: Record<Pose, string> = {
+// Poses that only the stage uses. They are decoration and never stand for a recorded event.
+type StagePose = Pose | 'bounce' | 'duck' | 'body' | 'stretch' | 'gloves' | 'nervous';
+
+/** Moves that come from a recorded event and play on top of the sparring. */
+const RECORDED: readonly FighterMove[] = ['think', 'guard', 'jab', 'combo', 'stumble', 'cheer'];
+
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+const POSE_ANIM: Record<StagePose, string> = {
+  bounce: 'bounce',
+  duck: 'duck',
+  body: 'body',
+  stretch: 'stretch',
+  gloves: 'gloves',
+  nervous: 'nervous',
   offstage: 'idle',
   walk: 'walk',
   idle: 'idle',
@@ -148,9 +164,13 @@ interface FighterSim {
   startedAt: number | null;
   x: number;
   targetX: number;
-  pose: Pose;
+  pose: StagePose;
   poseAt: number;
   hitDone: boolean;
+  /** The words to show at the fighter while its recorded move plays. */
+  tag: string | null;
+  /** A punch sound that waits for the moment the punch lands. */
+  soundDue: SoundName | null;
   /** Current walking speed, so that a walk starts and stops gently. */
   speed: number;
 }
@@ -168,15 +188,26 @@ interface Sim {
   shakeFrom: number;
   shakeUntil: number;
   cheerUntil: number;
+  /** The choreography clock. It only runs while the fight plays and no recorded move does. */
+  choreoMs: number;
+  /** When the camera last punched in for a recorded hit. */
+  zoomAt: number;
+  dust: { x: number; y: number; vy: number }[];
+  dustTick: number;
   now: number;
 }
 
-function spotFor(corner: CornerId, move: FighterMove, camW: number): number {
+function spotFor(corner: CornerId, move: FighterMove, camW: number, phase: string | null = null): number {
   const side = corner === 'a' ? -1 : 1;
   switch (move) {
     case 'offstage':
       return CENTER + side * (camW / 2 + 90);
+    case 'entrance':
+      // Before the bell they warm up apart, so that the bell can bring them to the middle.
+      return CENTER + side * (camW > 400 ? 116 : 92);
     case 'corner':
+      // While the list is read they stand a step out of the corner and watch.
+      return CENTER + side * (camW / 2 - (phase === 'grading' ? 98 : 64));
     case 'sad':
       return CENTER + side * (camW / 2 - 64);
     case 'victory':
@@ -202,9 +233,30 @@ export interface ArenaStageProps {
   /** Official, sample data or setup test, and live or replay. Always shown on the stage. */
   kindLabel: string;
   limitLabel: string;
+  /** Seeds the sparring, so that one fight always spars the same way. The fight ID. */
+  seed?: string;
+  /** False while a replay is paused. The sparring then stands still. */
+  playing?: boolean;
+  /** Goes up each time the viewer jumps in a replay. The ring then shows a settled picture. */
+  seekCount?: number;
 }
 
-export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel }: ArenaStageProps) {
+export function ArenaStage({
+  direction,
+  eventCount,
+  names,
+  kindLabel,
+  limitLabel,
+  seed = 'thunderdome',
+  playing = true,
+  seekCount = 0,
+}: ArenaStageProps) {
+  const seekRef = useRef(seekCount);
+  const seedRef = useRef(seed);
+  const playingRef = useRef(playing);
+  const visibleRef = useRef(true);
+  seedRef.current = seed;
+  playingRef.current = playing;
   const boxRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const simRef = useRef<Sim | null>(null);
@@ -222,28 +274,38 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
       count: eventCount,
     };
     const prev = simRef.current;
-    const fresh = freshCorners(prev?.memory ?? null, memory);
+    // After a jump in a replay nothing counts as new: old events are not played again.
+    const seeked = seekRef.current !== seekCount;
+    seekRef.current = seekCount;
+    const fresh = seeked ? { a: false, b: false } : freshCorners(prev?.memory ?? null, memory);
     const jumped =
-      !prev || !prev.memory || eventCount < prev.memory.count || eventCount - prev.memory.count > 6;
+      seeked || !prev || !prev.memory || eventCount < prev.memory.count || eventCount - prev.memory.count > 6;
     // The end of a fight is a state, not a backlog: when the decision comes into view its
     // ceremony plays, also after a skip. The very first picture of a page stays settled.
     const ended = ['winner', 'draw', 'no_winner', 'no_contest', 'unscored'].includes(direction.phase);
     const phaseChanged = prev !== null && prev.phase !== direction.phase && (!jumped || ended);
+    // While the fight goes on, the fighters stay where the sparring left them: a recorded
+    // move plays from that spot, and a seek does not throw them back to their marks.
+    const stillFighting = !still && prev?.phase === 'fighting' && direction.phase === 'fighting';
     const build = (corner: CornerId): FighterSim => {
       const beat = direction.fighters[corner];
       const key = `${beat.move}:${beat.eventId ?? direction.phase}`;
       const old = prev?.fighters[corner];
-      const targetX = spotFor(corner, beat.move, camW);
+      const spot = spotFor(corner, beat.move, camW, direction.phase);
+      const holds = stillFighting && old !== undefined && beat.move !== 'corner' && beat.move !== 'offstage';
+      const targetX = holds ? old.x : spot;
       if (old && old.key === key) {
-        return { ...old, targetX };
+        return { ...old, targetX: holds ? old.targetX : spot };
       }
       const isFresh = !still && (beat.eventId !== null ? fresh[corner] : phaseChanged);
       return {
         key,
         move: beat.move,
         eventId: beat.eventId,
+        tag: beat.tag,
+        soundDue: null,
         startedAt: isFresh ? now : null,
-        x: isFresh && old ? old.x : targetX,
+        x: old && (isFresh || stillFighting) ? old.x : targetX,
         targetX,
         pose: 'idle',
         poseAt: now,
@@ -251,14 +313,19 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
         speed: 0,
       };
     };
+    const fighters = { a: build('a'), b: build('b') };
     // Sound follows the same rules as the moves: only what is new right now, never a backlog,
-    // and nothing at all for the first picture of a page.
+    // and nothing at all for the first picture of a page. Sparring makes no sound at all.
     if (prev) {
       for (const corner of ['a', 'b'] as const) {
         const beat = direction.fighters[corner];
         if (fresh[corner] && prev.fighters[corner].eventId !== beat.eventId) {
           const sound = soundForMove(beat.move);
-          if (sound) {
+          const drawn = !still && sheetsRef.current !== null && visibleRef.current;
+          if ((sound === 'punch' || sound === 'combo') && drawn) {
+            // A punch is heard when it lands, not when the event arrives.
+            fighters[corner].soundDue = sound;
+          } else if (sound) {
             audio.play(sound);
           }
         }
@@ -276,7 +343,7 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
     audio.setStage(direction.phase);
     simRef.current = {
       callout: direction.callout?.key ?? null,
-      fighters: { a: build('a'), b: build('b') },
+      fighters,
       mascots: { a: direction.fighters.a.mascot, b: direction.fighters.b.mascot },
       referee: direction.referee,
       refereeAt: prev && prev.referee === direction.referee ? prev.refereeAt : now,
@@ -300,12 +367,16 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
       shakeUntil: prev?.shakeUntil ?? 0,
       cheerUntil:
         phaseChanged && (direction.phase === 'winner' || direction.phase === 'draw')
-          ? now + 2400
+          ? now + (direction.phase === 'winner' ? 6000 : 2400)
           : (prev?.cheerUntil ?? 0),
+      choreoMs: prev?.choreoMs ?? 0,
+      zoomAt: prev?.zoomAt ?? -10000,
+      dust: prev?.dust ?? [],
+      dustTick: prev?.dustTick ?? 0,
       now,
     };
     drawRef.current(now, 0);
-  }, [direction, eventCount, still]);
+  }, [direction, eventCount, still, seekCount]);
 
   // Leaving the ring ends its sounds and gives the music back its normal level.
   useEffect(
@@ -348,7 +419,7 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
       if (sim) {
         for (const corner of ['a', 'b'] as const) {
           const fighter = sim.fighters[corner];
-          const target = spotFor(corner, fighter.move, camW);
+          const target = spotFor(corner, fighter.move, camW, sim.phase);
           if (fighter.x === fighter.targetX) {
             fighter.x = target;
           }
@@ -400,17 +471,86 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
       sim.now = now;
       const offsetX = (SCENE.w - camW) / 2;
 
+      // The sparring layer. Its clock stands still while a replay is paused, and while a
+      // recorded move plays: recorded events always come first.
+      const sparring = sim.phase === 'fighting' && !still;
+      const warming = sim.phase === 'preparing' && !still;
+      // After a recorded punch the fighter holds its guard for a moment, so that the tag can
+      // be read before the sparring goes on.
+      const recordedNow = (fighter: FighterSim) =>
+        fighter.startedAt !== null &&
+        RECORDED.includes(fighter.move) &&
+        now - fighter.startedAt < MOVE_MS[fighter.move] + (fighter.move === 'jab' || fighter.move === 'combo' ? 450 : 0);
+      const busy: Record<CornerId, boolean> = {
+        a: sparring && recordedNow(sim.fighters.a),
+        b: sparring && recordedNow(sim.fighters.b),
+      };
+      if ((sparring || warming) && playingRef.current && !busy.a && !busy.b) {
+        sim.choreoMs += dt;
+      }
+      const spar = sparring ? sparAt(seedRef.current, sim.choreoMs) : null;
+      const warmUp = warming ? warmUpAt(seedRef.current, sim.choreoMs) : null;
+      if (spar?.lively && playingRef.current && !busy.a && !busy.b) {
+        // The workshop joins in: the elves hop and a little snow falls from the garland.
+        sim.cheerUntil = Math.max(sim.cheerUntil, now + 250);
+        const tick = Math.floor(sim.choreoMs / 260);
+        if (tick !== sim.dustTick && sim.dust.length < 40) {
+          sim.dustTick = tick;
+          sim.dust.push({ x: CENTER - 110 + ((tick * 67 + spar.index * 31) % 220), y: 12, vy: 26 + ((tick * 13) % 20) });
+        }
+      }
+
       // Advance both fighters.
-      const info = {} as Record<CornerId, { pose: Pose; frame: number; x: number; lunge: number; lift: number }>;
+      const info = {} as Record<CornerId, { pose: StagePose; frame: number; x: number; lunge: number; lift: number; recorded: boolean }>;
       for (const corner of ['a', 'b'] as const) {
         const fighter = sim.fighters[corner];
-        const other = sim.fighters[corner === 'a' ? 'b' : 'a'];
+        const otherCorner: CornerId = corner === 'a' ? 'b' : 'a';
+        const other = sim.fighters[otherCorner];
+        const side = corner === 'a' ? -1 : 1;
         const age = fighter.startedAt === null ? null : now - fighter.startedAt;
-        let pose: Pose;
+        // The other fighter has finished. This one goes on alone, and nothing it does, recorded
+        // or not, may reach the finished fighter or the referee.
+        const alone = sim.phase === 'fighting' && (other.move === 'corner' || other.move === 'offstage');
+        let pose: StagePose;
         let fixedFrame: number | null = null;
+        // The age of a sparring pose comes from the choreography clock, not from the wall clock.
+        let sparAge: number | null = null;
+        const ambient = spar !== null && !busy[corner] && fighter.move !== 'corner' && fighter.move !== 'offstage';
         if (still) {
           [pose, fixedFrame] = STILL[fighter.move];
-          fighter.x = fighter.targetX;
+          const standsAlone = alone && fighter.move !== 'corner' && fighter.move !== 'offstage';
+          fighter.x = standsAlone ? CENTER + side * soloDistance(NEUTRAL, camW) : fighter.targetX;
+        } else if (ambient && spar) {
+          const part = alone ? soloAt(seedRef.current, sim.choreoMs + (corner === 'a' ? 0 : 1900)) : spar[corner];
+          const narrow = camW <= 400;
+          const dist = alone ? soloDistance(part.dist, camW) : clamp(part.dist * (narrow ? 0.9 : 1), 34, camW / 2 - 52);
+          fighter.targetX = CENTER + (alone ? 0 : spar.mid * (narrow ? 0.5 : 1)) + side * dist;
+          const gap = fighter.targetX - fighter.x;
+          if (Math.abs(gap) > 26 || (fighter.pose === 'walk' && Math.abs(gap) > 5)) {
+            // Too far for footwork, such as right after the bell: walk there.
+            const wanted = Math.min(WALK_SPEED, 0.03 + Math.abs(gap) * 0.006);
+            fighter.speed += (wanted - fighter.speed) * Math.min(1, dt / 140);
+            fighter.x += Math.sign(gap) * Math.min(Math.abs(gap), fighter.speed * dt);
+            pose = 'walk';
+          } else {
+            fighter.speed = 0;
+            if (playingRef.current) {
+              fighter.x += gap * (1 - Math.exp(-dt / 95));
+            }
+            if (busy[otherCorner]) {
+              // The other fighter is in a recorded move: answer its punch, or keep moving.
+              const otherPose = poseForMove(other.move, other.startedAt === null ? null : now - other.startedAt);
+              if ((otherPose === 'jab' || otherPose === 'heavy') && other.eventId !== null) {
+                pose = reactionTo(other.eventId);
+              } else {
+                pose = 'bounce';
+                sparAge = now;
+              }
+            } else {
+              pose = part.pose;
+              sparAge = part.poseAgeMs;
+            }
+          }
         } else {
           const gap = fighter.targetX - fighter.x;
           if (Math.abs(gap) > 0.5) {
@@ -433,6 +573,12 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
               fighter.move !== 'offstage'
             ) {
               pose = reactionTo(other.eventId);
+            } else if (warmUp && fighter.move === 'entrance') {
+              pose = warmUp[corner].pose;
+              sparAge = warmUp[corner].poseAgeMs;
+            } else if (sim.phase === 'grading' && pose === 'rest') {
+              // Waiting for the grade. A fight that waits for a ruling rests calmly instead.
+              pose = 'nervous';
             }
           }
         }
@@ -442,17 +588,22 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
           fighter.hitDone = false;
         }
         const def = anim(POSE_ANIM[pose]);
-        const frame = fixedFrame ?? frameOf(def, now - fighter.poseAt);
+        const poseAge = sparAge ?? now - fighter.poseAt;
+        const frame = fixedFrame ?? frameOf(def, poseAge);
+        const recorded = busy[corner] || sim.phase !== 'fighting';
         // A punch steps in far enough to cross the gap, so the two really meet. The step is
         // one smooth push and pull over the life of the pose, not a jump between frames.
         const gapToOther = Math.abs(other.x - fighter.x);
-        const reach = Math.max(0, gapToOther - 128);
-        const poseAge = now - fighter.poseAt;
+        const reach = alone ? 0 : Math.max(0, gapToOther - 128);
         let lunge = 0;
         let lift = 0;
         let impactAt = Infinity;
         if (!still) {
-          if (pose === 'jab') {
+          if ((pose === 'jab' || pose === 'body') && !recorded) {
+            // A sparring punch only reaches the other fighter's guard. It lands nothing.
+            // Shadow-boxing alone stays on the spot: it is never aimed at a finished fighter.
+            lunge = (alone ? 7 : clamp(gapToOther - 118, 4, 36)) * bump(poseAge, 40, 170, 240, 330);
+          } else if (pose === 'jab') {
             lunge = (10 + reach) * bump(poseAge, 40, 170, 240, 330);
             impactAt = 150;
           } else if (pose === 'heavy') {
@@ -464,7 +615,10 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
             lunge = -9 * bump(poseAge, 0, 110, 190, 330);
           } else if (pose === 'hit') {
             lunge = -6 * Math.sin(poseAge / 190) * Math.exp(-poseAge / 1500);
-          } else if (pose === 'cheer' || pose === 'victory') {
+          } else if (pose === 'victory') {
+            // The champion jumps for joy.
+            lift = Math.abs(Math.sin(now / 210)) * 7;
+          } else if (pose === 'cheer') {
             lift = Math.abs(Math.sin(now / 260)) * 2.5;
           } else if (pose === 'idle' || pose === 'guard' || pose === 'think' || pose === 'rest') {
             // Breathing.
@@ -478,15 +632,25 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
         if (poseAge >= impactAt && !fighter.hitDone && !still) {
           fighter.hitDone = true;
           const dir = corner === 'a' ? 1 : -1;
-          sim.bursts.push({ x: other.x - dir * 46, y: SCENE.floorY - 88, at: now, big: pose === 'heavy' });
+          // Alone, the star is at the end of the fighter's own glove.
+          const burstX = alone ? fighter.x + dir * (SOLO_REACH - 4) : other.x - dir * 46;
+          sim.bursts.push({ x: burstX, y: SCENE.floorY - 88, at: now, big: pose === 'heavy' });
           sim.shakeFrom = now;
           sim.shakeUntil = now + (pose === 'heavy' ? 320 : 180);
+          sim.zoomAt = now;
           sim.cheerUntil = Math.max(sim.cheerUntil, now + 700);
+          for (let i = 0; i < 7 && sim.dust.length < 40; i += 1) {
+            sim.dust.push({ x: other.x - 70 + ((i * 47 + Math.floor(now)) % 140), y: 12 + (i % 3) * 3, vy: 34 + i * 6 });
+          }
+          if (fighter.soundDue) {
+            audio.play(fighter.soundDue);
+            fighter.soundDue = null;
+          }
         }
         if (pose === 'cheer' && !still) {
           sim.cheerUntil = Math.max(sim.cheerUntil, now + 300);
         }
-        info[corner] = { pose, frame, x: fighter.x, lunge, lift };
+        info[corner] = { pose, frame, x: fighter.x, lunge, lift, recorded };
       }
       sim.bursts = sim.bursts.filter((burst) => now - burst.at < 260);
 
@@ -496,6 +660,13 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
       const shaking = !still && now < sim.shakeUntil;
       const shakeLeft = shaking ? (sim.shakeUntil - now) / Math.max(1, sim.shakeUntil - sim.shakeFrom) : 0;
       const shakeX = shaking ? Math.round(Math.sin((now - sim.shakeFrom) / 22) * 2.6 * shakeLeft * scale) / scale : 0;
+      // The camera punches in for a recorded hit. Sparring never moves the camera.
+      const zoom = still ? 0 : 0.045 * bump(now - sim.zoomAt, 0, 60, 120, 380);
+      if (zoom > 0.001) {
+        ctx.translate(camW / 2, SCENE.floorY - 70);
+        ctx.scale(1 + zoom, 1 + zoom);
+        ctx.translate(-camW / 2, -(SCENE.floorY - 70));
+      }
       ctx.translate(-offsetX + shakeX, 0);
       ctx.drawImage(sheets.wall, 0, 0);
 
@@ -516,12 +687,15 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
 
       // Twinkling lights.
       const beat = still ? 0 : Math.floor(now / 520);
+      const swinging = !still && now < sim.cheerUntil;
       for (const [lx, ly, color] of LIGHTS) {
         if ((beat + color) % 2 === 0) {
+          // The bulbs swing a little while the workshop is excited.
+          const swing = swinging ? Math.round(Math.sin(now / 110 + lx)) : 0;
           ctx.fillStyle = LIGHT_COLORS[color % LIGHT_COLORS.length] ?? '#ffe680';
-          ctx.fillRect(lx - 1, ly, 3, 3);
+          ctx.fillRect(lx - 1, ly + swing, 3, 3);
           ctx.fillStyle = '#fff6dc';
-          ctx.fillRect(lx, ly + 1, 1, 1);
+          ctx.fillRect(lx, ly + 1 + swing, 1, 1);
         }
       }
 
@@ -538,19 +712,25 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
       ctx.drawImage(sheets.ring, 0, 0);
 
       // Mrs. Claus.
-      const refDef = clausAnim(REFEREE_ANIM[sim.referee]);
-      const refFrame = still ? 0 : frameOf(refDef, now - sim.refereeAt);
+      // Before the bell she gets it ready. While a ruling is awaited she stops reading.
+      const refDef = clausAnim(
+        sim.phase === 'preparing' && sim.referee === 'idle' && CLAUS_TABLE.ready ? 'ready' : REFEREE_ANIM[sim.referee],
+      );
+      const refFrame = still || sim.phase === 'review' ? 0 : frameOf(refDef, now - sim.refereeAt);
       const refBob = still ? 0 : Math.sin(now / 610) * 0.7;
       sprite(sheets.claus, refDef.start + refFrame, manifest.cols, CLAUS_CELL, CENTER, SCENE.refY + refBob, false);
       if (sim.referee === 'bell' && !still && Math.floor(now / 220) % 2 === 0) {
         fx('ding', CENTER + 24, SCENE.refY - 108);
+      }
+      if (sim.phase === 'review') {
+        fx('question', CENTER + 22, SCENE.refY - 112 + (still ? 0 : Math.sin(now / 420) * 2));
       }
 
       // The fighters. Whoever is punching is drawn on top.
       const order: CornerId[] = info.a.lunge > 0 ? ['b', 'a'] : ['a', 'b'];
       for (const corner of order) {
         const fighter = sim.fighters[corner];
-        const { pose, frame, x, lunge, lift } = info[corner];
+        const { pose, frame, x, lunge, lift, recorded } = info[corner];
         if (pose === 'offstage') {
           continue;
         }
@@ -562,7 +742,7 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
         const cell = mascot === 'santa' ? CELL : { ...CELL, ax: CELL.w - CELL.ax };
         const walkingBack = pose === 'walk' && Math.sign(fighter.targetX - x) !== dir;
         const facing = walkingBack ? !flip : flip;
-        if (lunge > 6 && !still) {
+        if (lunge > 6 && !still && recorded) {
           // A soft after-image behind a fast punch.
           ctx.globalAlpha = 0.28;
           sprite(sheets[mascot], def.start + frame, manifest.cols, cell, x + dir * (lunge - 9), SCENE.floorY, facing);
@@ -580,7 +760,49 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
           fx('cross', x - dir * 30, headY + 4);
         } else if (pose === 'cheer') {
           fx('check', x - dir * 30, headY + 6);
+        } else if (pose === 'victory' && !still) {
+          for (let i = 0; i < 4; i += 1) {
+            const a = now / 380 + (i * Math.PI) / 2;
+            fx('star', x + Math.cos(a) * 34, headY - 6 + Math.sin(a) * 12 - lift);
+          }
         }
+        // The tag of a recorded move, in the event's own facts. Sparring never has one.
+        const tagged =
+          fighter.tag !== null &&
+          (still
+            ? sim.phase === 'fighting'
+            : // Only while the recorded move plays. It is gone before the sparring goes on.
+              busy[corner] ||
+              (sim.phase === 'fighting' &&
+                fighter.move === 'corner' &&
+                fighter.startedAt !== null &&
+                now - fighter.startedAt < 1800));
+        if (tagged && fighter.tag) {
+          ctx.font = '15px "Jersey 15", "Courier New", monospace';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'center';
+          const wide = Math.ceil(ctx.measureText(fighter.tag).width) + 10;
+          const tx = clamp(x + dir * lunge, offsetX + wide / 2 + 3, offsetX + camW - wide / 2 - 3);
+          const rise = still || fighter.startedAt === null ? 1 : smooth(0, 160, now - fighter.startedAt);
+          const ty = headY - 4 - rise * 8;
+          const bad = fighter.move === 'stumble';
+          ctx.fillStyle = '#1d0d14';
+          ctx.fillRect(Math.round(tx - wide / 2) - 1, Math.round(ty - 9), wide + 2, 17);
+          ctx.fillStyle = bad ? '#b3122b' : fighter.move === 'jab' || fighter.move === 'combo' ? '#ffd84a' : '#fff6e6';
+          ctx.fillRect(Math.round(tx - wide / 2), Math.round(ty - 8), wide, 15);
+          ctx.fillStyle = bad ? '#ffffff' : '#1d0d14';
+          ctx.fillText(fighter.tag, Math.round(tx), Math.round(ty));
+        }
+      }
+
+      // Snow shaken loose from the garland.
+      if (sim.dust.length > 0) {
+        ctx.fillStyle = '#ffffff';
+        for (const bit of sim.dust) {
+          bit.y += (bit.vy * dt) / 1000;
+          ctx.fillRect(Math.round(bit.x + Math.sin(bit.y / 9) * 2), Math.round(bit.y), 2, 2);
+        }
+        sim.dust = sim.dust.filter((bit) => bit.y < 150);
       }
 
       // Confetti for a decision that is in: it only exists in the winner and draw phases.
@@ -626,6 +848,7 @@ export function ArenaStage({ direction, eventCount, names, kindLabel, limitLabel
       typeof IntersectionObserver === 'function'
         ? new IntersectionObserver((entries) => {
             visible = entries.some((entry) => entry.isIntersecting);
+            visibleRef.current = visible;
           })
         : null;
     seen?.observe(box);

@@ -131,6 +131,15 @@ const c = (o) => ({ ...CLAUS_IDLE, ...o });
 
 export const CLAUS_ANIMS = {
   idle: { ms: 420, loop: true, frames: [c({}), c({ dy: 1 })] },
+  // Before the bell: she holds it ready and gives it a small test swing.
+  ready: {
+    ms: 380,
+    loop: true,
+    frames: [
+      c({ handR: [21, -74], bellTilt: -0.18 }),
+      c({ handR: [21, -76], bellTilt: 0.18, dy: 1 }),
+    ],
+  },
   ring: {
     ms: 110,
     loop: true,
