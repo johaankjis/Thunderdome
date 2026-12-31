@@ -1,6 +1,6 @@
 # Deployment plan for `td-ref`
 
-**State on December 31:** the Developer plan, `td-ref` with its $0.50 limit, the worker link in stand-in mode and the Box connector are in use. The site is private and real fights are off. Every further step that changes Fly.io, a connector or the public site waits for Johaan. Fly's pages were read on December 29, 2026. Amounts are Fly's list prices.
+**State at launch:** the Developer plan, `td-ref`, the worker link in stand-in mode and the Box connector are in use. Real fights are off. While it was private, `td-ref` had a $0.50 limit. For the public launch that is raised to $5, and both fighters stay at $0.18. Every step that changes Fly.io, a connector or the public site needs Johaan's approval. Fly's pages were read on December 29, 2026. Amounts are Fly's list prices.
 
 ## What Fly says today
 
