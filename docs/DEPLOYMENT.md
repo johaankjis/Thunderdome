@@ -135,10 +135,11 @@ $F sprites connectors find box -o personal -s td-ref --json          # connected
 $F sprites connectors find box -o personal -s td-fighter-a --json    # must be restricted. This wakes the fighter briefly
 ```
 
-On `td-ref`, set `BOX_GATEWAY` to the gateway address for the referee. From the deployed `backend/` directory, check it with a synthetic fight in a temporary database.
+On `td-ref`, set `BOX_GATEWAY` to the gateway address for the referee. From the deployed `backend/` directory, show the files of a synthetic fight. Johaan approves the printed `manifest_sha256`. Then check Box with exactly those files, in a temporary database.
 
 ```bash
-~/thunderdome/venv/bin/python -m thunderdome.box_check --gateway "$BOX_GATEWAY"
+~/thunderdome/venv/bin/python -m thunderdome.box_check --time 2026-12-31T02:00:00Z
+~/thunderdome/venv/bin/python -m thunderdome.box_check --time 2026-12-31T02:00:00Z --manifest "$APPROVED" --gateway "$BOX_GATEWAY"
 ```
 
 If Box uses a separate upload gateway, pass `--upload-gateway <upload-address>`. Pass `--folder <id>` to use a specific Box folder. The command prints one JSON line per check and exits with an error if any check fails. It prints the names of the synthetic folders so Johaan can remove them in Box. The duplicate check can leave an `uploading-` folder.

@@ -741,7 +741,7 @@ def test_approval_cannot_be_changed_replaced_or_deleted(database):
                 db.execute(statement)
 
 
-@pytest.mark.parametrize("failure", [None, "upload", "duplicate"])
+@pytest.mark.parametrize("failure", [None, "upload", "duplicate", "changed"])
 def test_box_check_uses_only_synthetic_files(database, box, tmp_path, failure):
     unrelated = tmp_path / "unrelated.sqlite"
     unrelated.write_bytes(b"unchanged")
@@ -749,8 +749,12 @@ def test_box_check_uses_only_synthetic_files(database, box, tmp_path, failure):
         box.errors.append((403, {}, {}))
     if failure == "duplicate":
         box.rename_conflict_status = 500
+    command = [sys.executable, "-m", "thunderdome.box_check", "--time", "2026-12-31T00:00:00Z"]
+    shown = subprocess.run(command, capture_output=True, text=True, timeout=15, check=True)
+    manifest = json.loads(shown.stdout)["manifest_sha256"] if failure != "changed" else "0" * 64
+    assert not box.folders
     done = subprocess.run(
-        [sys.executable, "-m", "thunderdome.box_check", "--gateway", os.environ["TD_BOX_GATEWAY"],
+        [*command, "--manifest", manifest, "--gateway", os.environ["TD_BOX_GATEWAY"],
          "--upload-gateway", os.environ["TD_BOX_UPLOAD_GATEWAY"], "--folder", "42"],
         env={**os.environ, "TD_DB": str(unrelated), "TD_BOX_GATEWAY": "ignored"},
         capture_output=True, text=True, timeout=15,
@@ -762,12 +766,15 @@ def test_box_check_uses_only_synthetic_files(database, box, tmp_path, failure):
     expected = {
         None: [True] * 7,
         "upload": [True, False, False, False, False, True, False],
+        "changed": [True, False, False, False, False, False, False],  # Not the files the owner approved.
         "duplicate": [True, True, True, True, False, True, True],
     }
     assert [item["ok"] for item in results] == expected[failure]
     name = results[1]["folder"]
     assert name.startswith("fight-f_box-check-")
-    if failure != "upload":
+    if failure == "changed":
+        assert not box.folders and not box.files
+    elif failure != "upload":
         assert len(box.folders) == 2 and len(box.files) == 14
         assert results[4]["staging_folder_may_remain"] == "uploading-" + name
         assert b"Synthetic Box check" in box.files[box.folders[name] + "-bug.md"]

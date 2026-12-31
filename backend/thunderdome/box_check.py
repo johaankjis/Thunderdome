@@ -1,4 +1,7 @@
-"""Check a Box gateway with a synthetic fight in a temporary database."""
+"""Check a Box gateway with a synthetic fight in a temporary database.
+
+Without --gateway it only shows the synthetic files and their manifest's SHA-256, for the owner to approve.
+"""
 import argparse
 import json
 import socket
@@ -12,7 +15,7 @@ from time import time
 from . import packages
 from .export_box import BoxClient, ExportError
 from .exports import ExportWorker
-from .storage import Database, Problem
+from .storage import Database, Problem, start_event
 
 PATCH = "diff --git a/demo.py b/demo.py\n--- a/demo.py\n+++ b/demo.py\n@@ -1 +1 @@\n-total = 1\n+total = 2\n"
 
@@ -51,14 +54,24 @@ def synthetic_database(path, fight_id, timestamp):
             (fight_id, corner, json.dumps({"patch": PATCH, "patch_status": "published", "grade": None}))
             for corner in ("a", "b")
         ])
+        database.append_events(db, fight_id, [start_event(1000)])
         require(packages.approve(database, db, fight_id), "The synthetic package could not be saved")
     return database
 
 
-def check(folder, box):
-    timestamp = datetime.now(UTC)
-    fight_id = timestamp.strftime("f_box-check-%Y%m%dT%H%M%S%fZ")
-    stamp = timestamp.isoformat().replace("+00:00", "Z")
+def identity(timestamp):
+    return timestamp.strftime("f_box-check-%Y%m%dT%H%M%SZ"), timestamp.isoformat().replace("+00:00", "Z")
+
+
+def show(folder, timestamp):
+    fight_id, stamp = identity(timestamp)
+    review = ExportWorker(synthetic_database(folder / "check.sqlite3", fight_id, stamp)).review_files(fight_id)
+    print(json.dumps(review, indent=2))
+    return 0
+
+
+def check(folder, box, timestamp, manifest):
+    fight_id, stamp = identity(timestamp)
     final_name = f"fight-{fight_id}"
     staging_name = f"uploading-{final_name}"
     path = folder / "check.sqlite3"
@@ -78,7 +91,7 @@ def check(folder, box):
 
     def approve(worker):
         review = worker.review_files(fight_id)
-        require(worker.approve(fight_id, review["manifest_sha256"])["approved"], "Approval could not be saved")
+        require(worker.approve(fight_id, manifest)["approved"], "Approval could not be saved")
         return review
 
     def before_approval():
@@ -175,16 +188,26 @@ def check(folder, box):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gateway", required=True)
+    parser.add_argument("--time", required=True, type=datetime.fromisoformat,
+                        help="when the synthetic fight took place, such as 2026-12-31T00:00:00Z")
+    parser.add_argument("--manifest", help="SHA-256 of the manifest the owner approved")
+    parser.add_argument("--gateway")
     parser.add_argument("--upload-gateway")
     parser.add_argument("--folder", default="0")
     args = parser.parse_args(argv)
-    try:
-        box = CountingBox(args.gateway, args.upload_gateway, args.folder)
-    except ValueError as error:
-        parser.error(str(error))
+    if args.time.tzinfo is None or args.time.microsecond:
+        parser.error("--time needs a time zone and whole seconds")
+    timestamp = args.time.astimezone(UTC)
+    if bool(args.gateway) != bool(args.manifest):
+        parser.error("--gateway and --manifest go together")
     with TemporaryDirectory(prefix="thunderdome-box-check-") as folder:
-        return check(Path(folder), box)
+        if not args.gateway:
+            return show(Path(folder), timestamp)
+        try:
+            box = CountingBox(args.gateway, args.upload_gateway, args.folder)
+        except ValueError as error:
+            parser.error(str(error))
+        return check(Path(folder), box, timestamp, args.manifest)
 
 
 if __name__ == "__main__":
