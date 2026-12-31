@@ -156,6 +156,21 @@ def test_cancel_reaches_the_controller_and_waits_for_it(link):
     assert (fight["status"], fight["no_contest_code"]) == ("no_contest", "cancelled")
 
 
+def test_slow_heartbeats_do_not_keep_a_finished_fight_from_being_reported(link, monkeypatch):
+    referee, client, _ = link
+    request = client.job_request
+
+    def slow(method, path, *args):
+        if path == "heartbeat":
+            time.sleep(worker.HEARTBEAT * 1.5)
+        return request(method, path, *args)
+
+    monkeypatch.setattr(client, "job_request", slow)
+    fight_id = referee.approve("good", "wrong")
+    drive(client, lambda: client.finished)
+    assert ended(referee, fight_id)["decision"]["winner"] == "a"
+
+
 @pytest.mark.parametrize("scenario", ["valid", "changed_worker", "wrong_recording"])
 def test_a_second_private_benchmark_over_the_worker_link(link, tmp_path, scenario):
     referee, client, runs = link

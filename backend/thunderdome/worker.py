@@ -656,8 +656,9 @@ class Worker:
         return status, result
 
     def heartbeat(self):
-        self.heartbeat_at = time.monotonic() + HEARTBEAT
         status, result = self.job_request("POST", "heartbeat", {"stage": self.stage, "unsafe": self.state.get("unsafe", False)})
+        # Counted from the answer. Otherwise, on a slow connection, the next one is always due and nothing is uploaded.
+        self.heartbeat_at = time.monotonic() + HEARTBEAT
         if status == 200 and isinstance(result, dict) and result.get("action") in ("continue", "stop"):
             if result["action"] == "stop":
                 self.state["stop"] = True
